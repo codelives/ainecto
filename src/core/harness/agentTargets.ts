@@ -18,10 +18,10 @@ import { AGENT_NAME_HEADER } from "../mcp/rpcClient";
 /** 설정에 쓰는 서버 이름. ⛔env 에 따라 바꾸지 않는다 — 도구 접두사가 흔들리고 --undo 가 못 찾는다. */
 export const SERVER_NAME = "ainecto";
 
-export type AgentClientId = "claude-code" | "cursor" | "codex";
+export type AgentClientId = "claude-code" | "cursor" | "codex" | "gemini";
 
 export interface AgentTarget {
-  id: Extract<AgentClientId, "claude-code" | "cursor">;
+  id: Extract<AgentClientId, "claude-code" | "cursor" | "gemini">;
   label: string;
   /** 저장소 루트 기준 상대 경로. */
   path: string;
@@ -30,6 +30,8 @@ export interface AgentTarget {
 export const AGENT_TARGETS: readonly AgentTarget[] = [
   { id: "claude-code", label: "Claude Code", path: ".mcp.json" },
   { id: "cursor", label: "Cursor", path: ".cursor/mcp.json" },
+  // .gemini/settings.json 은 Gemini 의 다른 설정도 담는다 — 다른 키·남의 항목을 보존하고 ainecto 항목만 병합한다(mergeServerEntry).
+  { id: "gemini", label: "Gemini CLI", path: ".gemini/settings.json" },
 ];
 
 export interface ServerEntryInput {
@@ -51,7 +53,7 @@ export interface McpServerEntry {
   args: string[];
 }
 
-/** 서버 주소를 직접 적는 항목(원격 MCP) — 기본. {@code type} 은 Claude Code 파일에만 붙는다. */
+/** 서버 주소를 직접 적는 항목(원격 MCP) — 기본. {@code type} 은 Claude Code·Gemini CLI 파일에만 붙는다. */
 export interface RemoteServerEntry {
   type?: "http";
   url: string;
@@ -75,12 +77,17 @@ export type AgentEntry = McpServerEntry | RemoteServerEntry;
  *   <li>Codex 0.163.0 — {@code codex mcp add <name> --url <url>} (streamable HTTP). ★add 가 서버의 OAuth 를
  *       감지하면 그 자리에서 브라우저 로그인을 시작한다(«Detected OAuth support. Starting OAuth flow»).
  *       못 마치면 {@code codex mcp login <name>}. 같은 이름은 stdio↔url 어느 쪽으로든 덮어쓴다.</li>
+ *   <li>Gemini CLI 0.70.0 — {@code gemini mcp add -s user -t http <name> <url>}({@code gemini mcp add --help}) →
+ *       {@code ~/.gemini/settings.json}·{@code .gemini/settings.json} 에 {@code {url, type:"http"}}(같은 이름은 덮어씀 — 실측).
+ *       서버의 OAuth 는 401 에서 자동 발견하고, 세션의 {@code /mcp auth <name>} 으로 브라우저 로그인한다
+ *       (패키지 docs/tools/mcp-server.md «OAuth support for remote MCP servers»).</li>
  * </ul>
  */
 export const REMOTE_SIGN_IN: Partial<Record<AgentClientId, string>> = {
   "claude-code": `Claude Code — in a session, run /mcp, pick "${SERVER_NAME}" and sign in`,
   cursor: `Cursor — sign in when "${SERVER_NAME}" asks for it in Cursor's MCP settings`,
   codex: `Codex — signs in while setup connects it (its sign-in link is printed above); if that did not finish, run \`codex mcp login ${SERVER_NAME}\``,
+  gemini: `Gemini CLI — in a session, run /mcp auth ${SERVER_NAME} and sign in in the browser`,
 };
 
 /** {@code ainecto} 항목의 모양 — 명령형(로컬 중계, stdio) 또는 주소형(원격). 지금 있는 것과 쓸 것이 같은 모양이다. */
@@ -105,7 +112,9 @@ export function desiredServerEntry(input: {
     return buildServerEntry({ env: input.env, endpoint: input.endpoint, packageSpec: input.packageSpec, agentName: input.agentName });
   }
   const headers = input.agentName === undefined ? {} : { headers: { [AGENT_NAME_HEADER]: input.agentName } };
-  return input.client === "claude-code" ? { type: "http", url: input.endpoint, ...headers } : { url: input.endpoint, ...headers };
+  return input.client === "claude-code" || input.client === "gemini"
+    ? { type: "http", url: input.endpoint, ...headers }
+    : { url: input.endpoint, ...headers };
 }
 
 /** Codex 의 폴더별 설정 — 신뢰한 저장소에서만 Codex 가 읽는다. init 이 에이전트 이름이 있을 때만 쓴다. */

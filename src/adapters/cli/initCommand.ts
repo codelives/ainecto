@@ -69,7 +69,7 @@ interface InitArgs {
  * <p>★<b>저장소 규칙만 한다.</b> 세션 역할도, 프로젝트 고르기·만들기도 없다 — 도구와 권한은 서버가
  * 사용자 권한으로 정하고, 저장소는 한 프로젝트에 묶이지 않는다. 기기 전역의 에이전트 연결은 {@code setup} 이다.
  * <ul>
- *   <li>쓰는 것: {@code .ainecto/HARNESS.md} · {@code AGENTS.md} 관리 블록(·{@code CLAUDE.md} 가 있으면) ·
+ *   <li>쓰는 것: {@code .ainecto/HARNESS.md} · {@code AGENTS.md} 관리 블록(·{@code CLAUDE.md}·{@code GEMINI.md} 가 있으면) ·
  *       {@code .ainecto/config.json}(v2) · 기록.</li>
  *   <li>MCP 설정 파일은 {@code --mcp} 일 때만 — 단 우리 항목이 이미 있으면 다시 쓴다(옛 로컬 중계 → 서버
  *       주소, {@code --local} 이면 판 고정한 로컬 중계). 옛 저장소의 이행은 이 재실행 하나다.</li>
@@ -152,9 +152,9 @@ export async function executeInitCommand(options: InitCommandOptions): Promise<n
       next: [
         `Read ${HARNESS_DOC_PATH} first. Every session sees the same AiNecto tools; your AiNecto permissions decide what they may change.`,
         mcpWritten
-          ? "Claude Code and Cursor pick up the repository's MCP config in a new session."
+          ? "Claude Code, Cursor and Gemini CLI pick up the repository's MCP config in a new session (Gemini CLI only in a folder it trusts)."
           : "To connect your coding agents on this machine, run `ainecto setup` once"
-            + " (or re-run init with --mcp to also write this repository's .mcp.json and .cursor/mcp.json).",
+            + " (or re-run init with --mcp to also write this repository's .mcp.json, .cursor/mcp.json and .gemini/settings.json).",
         // 서버 주소를 썼으면 에이전트가 따로 로그인한다 — setup 과 같은 안내 표 하나.
         ...(mcpWritten && !args.local
           ? [`Each agent signs in to AiNecto by itself the first time: ${AGENT_TARGETS.map((target) => REMOTE_SIGN_IN[target.id]).filter(Boolean).join("; ")}.`]
@@ -174,7 +174,7 @@ export async function executeInitCommand(options: InitCommandOptions): Promise<n
 function fallbackNotes(documents: HarnessDocuments, dryRun: boolean): string[] {
   const filesOf: Record<string, string> = {
     [DOC_KEY]: HARNESS_DOC_PATH,
-    [AGENT_NOTE_KEY]: "AGENTS.md / CLAUDE.md",
+    [AGENT_NOTE_KEY]: "AGENTS.md / CLAUDE.md / GEMINI.md",
   };
   const caveat = dryRun ? " — the real run may write the server's version instead" : "";
   const reasons: Record<string, string> = documents.unavailableReason

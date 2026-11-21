@@ -132,7 +132,8 @@ function agentCheck(agent: AgentState, cliVersion: string): DoctorCheck {
       item,
       level: "warn",
       detail: `someone else's "${SERVER_NAME}" entry${agent.scope ? ` (${agent.scope})` : ""} — AiNecto setup leaves it alone`,
-      fix: agent.client === "claude-code" ? `claude mcp get ${SERVER_NAME}` : "keep it, or remove it and run `ainecto setup`",
+      fix: agent.client === "claude-code" ? `claude mcp get ${SERVER_NAME}`
+        : agent.client === "gemini" ? "gemini mcp list" : "keep it, or remove it and run `ainecto setup`",
     };
   }
   if (agent.client === "claude-code" && agent.scope !== "user") {

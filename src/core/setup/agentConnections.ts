@@ -15,7 +15,8 @@ import {
 import { lastLine, type CommandRunner } from "./commandRunner";
 
 /**
- * ★기기 전역의 에이전트 연결 — Claude Code(사용자 범위) · Cursor(전역 {@code ~/.cursor/mcp.json}) · Codex.
+ * ★기기 전역의 에이전트 연결 — Claude Code(사용자 범위) · Cursor(전역 {@code ~/.cursor/mcp.json}) · Codex ·
+ * Gemini CLI(사용자 범위 {@code ~/.gemini/settings.json}).
  * setup 이 쓰고(connect/disconnect), status·doctor 가 읽는다(inspect). 셋이 같은 판정을 쓴다.
  *
  * <p>★기본은 서버 주소(원격 MCP)를 직접 등록한다 — 판 고정이 없고 로그인은 에이전트 자신의 OAuth 다.
@@ -24,21 +25,23 @@ import { lastLine, type CommandRunner } from "./commandRunner";
  * {@code desiredServerEntry}·{@code isOurEntry} 하나다(init 과 같다). 기록 파일을 따로 두지 않는다. 남의 {@code ainecto} 항목
  * (다른 주소·다른 명령)은 건드리지 않고 그대로 보고한다.
  *
- * <p>Claude Code·Codex 는 그 도구의 CLI({@code claude mcp …}·{@code codex mcp …})로만 고친다 — 설정 파일
- * 형식을 우리가 쓰지 않는다. Cursor 는 CLI 가 없어 우리가 JSON 을 병합한다(남의 항목·다른 키 보존).
+ * <p>Claude Code·Codex·Gemini CLI 는 그 도구의 CLI({@code claude mcp …}·{@code codex mcp …}·{@code gemini mcp …})로만
+ * 고친다 — 설정 파일 형식을 우리가 쓰지 않는다(Gemini 는 읽기만 settings.json 을 직접 본다). Cursor 는 CLI 가 없어
+ * 우리가 JSON 을 병합한다(남의 항목·다른 키 보존).
  */
 
 export const AGENT_CLIENT_LABELS: Record<AgentClientId, string> = {
   "claude-code": "Claude Code",
   cursor: "Cursor",
   codex: "Codex",
+  gemini: "Gemini CLI",
 };
 
 
 export interface AgentState {
   client: AgentClientId;
   installed: boolean;
-  /** 항목이 있는 범위 — Claude: user·local·project / Cursor·Codex: global. */
+  /** 항목이 있는 범위 — Claude: user·local·project / Cursor·Codex: global / Gemini: user. */
   scope?: string;
   entry?: AgentEntry;
   /** 우리 항목인가 — 우리 브리지 또는 우리 서버 주소. */
@@ -78,7 +81,8 @@ export interface AgentContext {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function inspectAgents(context: AgentContext): Promise<AgentState[]> {
-  return [await inspectClaude(context), await inspectCursor(context), await inspectCodex(context)];
+  return [await inspectClaude(context), await inspectCursor(context), await inspectCodex(context),
+    await inspectGemini(context)];
 }
 
 const NOT_FOUND = /No MCP server named/i;
@@ -152,6 +156,34 @@ export async function inspectCodex({ runner, endpoint }: AgentContext): Promise<
   } catch {
     return { ...base, installed: true, problem: "codex mcp get --json did not return JSON" };
   }
+}
+
+/**
+ * Gemini CLI. 설치 여부는 {@code gemini} 가 PATH 에 있나({@code gemini --version}), 항목은 사용자 설정
+ * {@code ~/.gemini/settings.json} 의 {@code mcpServers.ainecto} 를 읽는다({@code gemini mcp list} 는 사람용 글이라 읽지 않는다).
+ */
+export async function inspectGemini({ runner, home, endpoint }: AgentContext): Promise<AgentState> {
+  const base = { client: "gemini" as const, ours: false, carriesRole: false, scope: "user" };
+  const version = await runner("gemini", ["--version"]);
+  if (version.missing) {
+    return { ...base, installed: false };
+  }
+  let content: string | undefined;
+  try {
+    content = await readFile(geminiConfigPath(home), "utf8");
+  } catch (error) {
+    if (!isNodeError(error, "ENOENT")) {
+      return { ...base, installed: true, problem: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  if (content !== undefined && content.trim()) {
+    try {
+      JSON.parse(content);
+    } catch {
+      return { ...base, installed: true, problem: `${geminiConfigPath(home)} is not valid JSON` };
+    }
+  }
+  return { ...base, installed: true, ...describe(toEntry(readServerEntry(content)), endpoint) };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -260,6 +292,10 @@ export function cursorConfigPath(home: string): string {
   return join(home, ".cursor", "mcp.json");
 }
 
+export function geminiConfigPath(home: string): string {
+  return join(home, ".gemini", "settings.json");
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 내부
 // ─────────────────────────────────────────────────────────────────────────────
@@ -279,10 +315,19 @@ function writeCommands(client: AgentClientId, entry: AgentEntry, updating: boole
     // codex mcp add 는 같은 이름을 덮어쓴다(0.163 실측, stdio↔url 양쪽).
     return [["codex", "mcp", "add", SERVER_NAME, ...("url" in entry ? ["--url", entry.url] : ["--", entry.command, ...entry.args])]];
   }
+  if (client === "gemini") {
+    // gemini mcp add 는 같은 이름을 덮어쓴다(0.70.0 실측 «updated in user settings»). stdio 인자는 -- 뒤(옵션으로 읽히지 않게).
+    return [["gemini", "mcp", "add", "-s", "user", ...("url" in entry
+      ? ["-t", "http", SERVER_NAME, entry.url]
+      : [SERVER_NAME, entry.command, "--", ...entry.args])]];
+  }
   return [];
 }
 
 function removeCommand(client: Exclude<AgentClientId, "cursor">): string[] {
+  if (client === "gemini") {
+    return ["gemini", "mcp", "remove", "-s", "user", SERVER_NAME];
+  }
   return client === "claude-code"
     ? ["claude", "mcp", "remove", "-s", "user", SERVER_NAME]
     : ["codex", "mcp", "remove", SERVER_NAME];
@@ -316,9 +361,12 @@ function toEntry(raw: unknown): AgentEntry | undefined {
   if (typeof raw !== "object" || raw === null) {
     return undefined;
   }
-  const { command, args, url } = raw as { command?: unknown; args?: unknown; url?: unknown };
+  const { command, args, url, httpUrl } = raw as { command?: unknown; args?: unknown; url?: unknown; httpUrl?: unknown };
   if (typeof url === "string" && url) {
     return { url };
+  }
+  if (typeof httpUrl === "string" && httpUrl) {   // Gemini CLI 문서의 Streamable HTTP 키
+    return { url: httpUrl };
   }
   if (typeof command === "string") {
     return { command, args: Array.isArray(args) ? args.filter((arg): arg is string => typeof arg === "string") : [] };

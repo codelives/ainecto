@@ -57,8 +57,13 @@ import { createHash } from "node:crypto";
 
 /** 규칙 블록을 넣을 지침 파일. 없으면 만드는 것과 있을 때만 고치는 것을 구분한다. */
 const NOTE_TARGETS = [
-  { path: "AGENTS.md", createIfMissing: true },
-  { path: "CLAUDE.md", createIfMissing: false },
+  { path: "AGENTS.md", createIfMissing: true, skipped: "" },
+  { path: "CLAUDE.md", createIfMissing: false, skipped: "AGENTS.md already reaches this agent." },
+  // Gemini CLI 는 기본으로 GEMINI.md 만 읽는다(context.fileName 으로 바꿀 수 있다 — 패키지 docs/cli/gemini-md.md).
+  {
+    path: "GEMINI.md", createIfMissing: false,
+    skipped: "Gemini CLI reads GEMINI.md by default — to give it AGENTS.md, set \"context\": {\"fileName\": [\"AGENTS.md\", \"GEMINI.md\"]} in .gemini/settings.json.",
+  },
 ] as const;
 
 export const MANAGED_PATHS: readonly string[] = [
@@ -422,7 +427,7 @@ export function planInit(input: PlanInitInput): InitPlan {
   for (const target of NOTE_TARGETS) {
     const existing = input.files.get(target.path);
     if (existing === undefined && !target.createIfMissing) {
-      notes.push(`${target.path} not found — skipped; AGENTS.md already reaches this agent.`);
+      notes.push(`${target.path} not found — skipped; ${target.skipped}`);
       continue;
     }
     const blockNow = existing === undefined ? undefined : existingMarkerBlock(existing);

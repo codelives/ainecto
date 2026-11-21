@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 
 /**
- * 외부 명령({@code claude}·{@code codex}) 실행의 ★단일 지점. setup·status·doctor 가 모두 이것만 부른다 —
+ * 외부 명령({@code claude}·{@code codex}·{@code gemini}) 실행의 ★단일 지점. setup·status·doctor 가 모두 이것만 부른다 —
  * 시험은 가짜 실행기(또는 PATH 앞의 기록 스크립트)를 넣는다.
  *
  * <p>셸을 거치지 않는다(인자 그대로). 실행 파일이 없으면 {@code missing} 이고 예외가 아니다 —
