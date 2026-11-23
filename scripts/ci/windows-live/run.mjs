@@ -1,5 +1,5 @@
 // windows-live — 실제 PC(Windows 러너 · 또는 macOS)에서 후보 CLI 를 dev 서버에 붙여 끝까지 돈다(설계 _workspace/design/windows-pc/ecobit/windows-live-ci.md).
-// 가입 → CLI 로그인 → PC 연결 → 웹 터미널(2차 확인·짝짓기) → 세션 둘 입력·출력·전환 → 끊기·재연결 → 데몬 강제 종료·복원 → 정리.
+// 가입 → CLI 로그인 → PC 연결 → 웹 터미널(2차 확인·브라우저 등록) → 세션 둘 입력·출력·전환 → 끊기·재연결 → 데몬 강제 종료·복원 → 정리.
 // 단계마다 증적(화면·CLI 출력·로그)을 OUT 에 남기고, 실패하면 그 단계 이름으로 끝난다. 계정은 실패해도 탈퇴한다.
 //
 // 입력(env — 시험 틀 전용):
@@ -305,7 +305,10 @@ try {
     await newSession("live-b");
     await openSession("live-b");
     await typeLine(`echo ${MARK}-B 한글`);
-    await expectOnScreen(`${MARK}-B 한글`, "echo B on screen");
+    await expectOnScreen(`${MARK}-B`, "echo B on screen");
+    // 한글 출력은 셸·코드 페이지에 달렸다(Windows cmd 949/65001/437) — 판정이 아니라 측정으로 남긴다(사람 확인 manual-verify 3-3).
+    const korean = (await screenText()).includes(`${MARK}-B 한글`);
+    log(`  measure korean-echo ${korean ? "shown" : "NOT shown"} · screen tail ${JSON.stringify((await screenText()).trim().split("\n").slice(-3))}`);
     await openSession("live-a");
     await expectOnScreen(`${MARK}-A`, "switch back to A");
     const names = JSON.parse(await ok(["term", "ls", "--json"])).data.sessions.map((x) => x.name);

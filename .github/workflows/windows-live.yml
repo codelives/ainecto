@@ -1,0 +1,103 @@
+# Windows 실제 PC 종단 시험 — 후보 CLI 를 Windows 러너(x64·arm64)에서 dev 서버에 붙여 끝까지 돈다.
+# 설계 `_workspace/design/windows-pc/ecobit/windows-live-ci.md`. 시험 틀 = scripts/ci/windows-live/run.mjs.
+# ★수동 실행(workflow_dispatch)만 — push·PR 로는 돌지 않는다. job 은 환경 dev-live(필수 승인자)를 걸어 그 환경의 secret 만 받는다.
+#   포크는 이 저장소의 dispatch 를 할 수 없고 secret 도 받지 않는다. 게시와 무관하다(게시는 publish.yml 뿐).
+name: windows-live
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: 후보 tgz (typecheck + build — windows.yml 과 같은 방식)
+        run: npm run typecheck && npm run build && mkdir out && npm pack --ignore-scripts --pack-destination out
+      - name: 같은 SHA 표지
+        run: |
+          (cd out && sha256sum *.tgz > SHA256SUMS)
+          echo "$GITHUB_SHA" > out/SOURCE_SHA
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-tgz-live
+          path: out/
+          if-no-files-found: error
+
+  live:
+    needs: pack
+    environment: dev-live
+    strategy:
+      fail-fast: false
+      max-parallel: 1 # dev 서버·시험 계정에 한 번에 하나씩
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: src
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-tgz-live
+          path: out
+      - name: 같은 SHA · 같은 해시
+        run: |
+          if ((Get-Content out\SOURCE_SHA).Trim() -ne $env:GITHUB_SHA) { throw "tgz 의 SOURCE_SHA 가 이 실행의 SHA 와 다르다" }
+          foreach ($line in Get-Content out\SHA256SUMS) {
+            $want, $file = $line -split '\s+', 2
+            $have = (Get-FileHash -Algorithm SHA256 (Join-Path out $file.TrimStart('*'))).Hash.ToLower()
+            if ($have -ne $want) { throw "해시가 다르다: $file" }
+          }
+          "TGZ=$((Get-ChildItem out\*.tgz).FullName)" >> $env:GITHUB_ENV
+      - name: 시험 틀 의존성(node-pty — 저장소 lock 그대로)
+        working-directory: src
+        run: npm ci
+      - name: 브라우저(Playwright — CLI 의존성에 넣지 않고 따로 폴더에)
+        run: |
+          New-Item -ItemType Directory pw | Out-Null
+          Push-Location pw
+          npm init -y | Out-Null
+          npm install --no-audit --no-fund playwright@1.59.1
+          if ($LASTEXITCODE -ne 0) { throw "playwright install failed" }
+          npx playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw "chromium install failed" }
+          Pop-Location
+          "PW=$((Resolve-Path pw).Path)" >> $env:GITHUB_ENV
+      - name: 종단 시험(dev)
+        env:
+          AINECTO_LIVE_TGZ: ${{ env.TGZ }}
+          AINECTO_LIVE_PLAYWRIGHT: ${{ env.PW }}
+          AINECTO_LIVE_OUT: ${{ github.workspace }}\live-out
+          DEV_LIVE_SIGNUP_CODE: ${{ secrets.DEV_LIVE_SIGNUP_CODE }}
+        run: node src\scripts\ci\windows-live\run.mjs
+      - name: 증적
+        if: always()
+        run: |
+          cmd /c ver
+          node -p "JSON.stringify({ node: process.version, arch: process.arch })"
+          "image=$env:ImageOS $env:ImageVersion"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-live-${{ matrix.os }}
+          path: live-out/
+          if-no-files-found: warn

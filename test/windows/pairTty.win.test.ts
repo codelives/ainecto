@@ -9,7 +9,7 @@ import { ROOT, TSX, until, WINDOWS } from "./winRig";
 
 /**
  * `ainecto pair` 의 코드 주고받기(openDevTty)가 Windows 콘솔에서 된다 — 0.15.0 은 `/dev/tty` 를 열어(Node 가 `C:\dev\tty` 로 풀어 ENOENT)
- * Windows 에서 짝짓기가 늘 PAIR_NO_TTY 였다 → 웹 터미널을 Windows PC 에 못 붙였다.
+ * Windows 에서 브라우저 등록(`ainecto pair`)이 늘 PAIR_NO_TTY 였다 → 웹 터미널을 Windows PC 에 못 붙였다.
  * ① ConPTY(사람이 보는 콘솔과 같음) 안에서: 코드 줄이 화면에 보이고, 친 줄을 받는다 — 표준 입력을 NUL 로 돌려도 콘솔에서 읽는다(파이프로 흘러가지 않음).
  * ② 콘솔이 없는 프로세스(detached = DETACHED_PROCESS): PAIR_NO_TTY(Unix 데몬과 같다).
  */
