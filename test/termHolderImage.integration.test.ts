@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { termPaths } from "../src/core/term/paths";
+import { nodePtyNativeDirs, termPaths } from "../src/core/term/paths";
 import { LONG, ownResidents, ROOT, until } from "./termRig";
 
 /**
@@ -73,8 +73,11 @@ describe("holder 자기 사본 — 실물(빌드한 배포물)", () => {
     const image = join(paths.holderImages, images[0]!);
     expect(images[0]).toMatch(/^[0-9a-f]{16}$/);
     expect(holderArgs()).toEqual([expect.stringContaining(join(image, "ainecto.js"))]);
-    const helper = join(image, `node_modules/node-pty/prebuilds/${process.platform}-${process.arch}/spawn-helper`);
-    expect(statSync(helper).mode & 0o100).toBe(0o100);
+    // 사본의 네이티브 폴더 = node-pty 가 불러오는 후보 중 처음 있는 것(제품과 같은 목록). spawn-helper 는 macOS 에만 있다 —
+    // node-pty binding.gyp 가 OS=="mac" 에서만 만들고 linux prebuild 에는 pty.node 만 있다(리눅스 PTY 는 forkpty).
+    const native = nodePtyNativeDirs().map((dir) => join(image, "node_modules/node-pty", dir)).find((dir) => existsSync(join(dir, "pty.node")));
+    expect(native).toBeDefined();
+    if (process.platform === "darwin") expect(statSync(join(native!, "spawn-helper")).mode & 0o100).toBe(0o100);
     expect(existsSync(join(image, ".complete"))).toBe(true);
     const started = readFileSync(paths.holderLog, "utf8").split("\n").filter((line) => line.includes(`"holder_image"`)).map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(started).toEqual([expect.objectContaining({ fingerprint: images[0], removed: ["0000000000000000"] })]);

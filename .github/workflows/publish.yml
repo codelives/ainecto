@@ -32,6 +32,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # prepack 시험 termDaemonUpgrade 가 옛 구조 데몬(0.16.6 커밋)을 git archive 로 꺼내 돌린다 — 얕은 체크아웃이면 그 커밋이 없다.
+          fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
