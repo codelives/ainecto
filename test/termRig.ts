@@ -49,7 +49,12 @@ export function useTermRig(): void {
   afterEach(async () => {
     // 바깥과 holder 둘 다 — holder 가 남으면 세션(PTY)이 시험 HOME 을 붙잡는다.
     for (const pid of [...daemonPids(), ...holderPids()]) {
-      process.kill(pid, "SIGKILL");
+      // 목록을 읽은 뒤 스스로 끝난 프로세스는 ESRCH — 이미 없는 것이니 넘긴다(아래 until 이 «다 없음»을 다시 본다).
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
     }
     await until(() => daemonPids().length + holderPids().length === 0, "daemons gone");
     await rm(rig.home, { recursive: true, force: true });
