@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { parseAddressFile } from "../../src/core/term/ipc";
 import { alive, cli, daemonLog, forceKill, holderPid, LONG, ok, outerPid, rig, until, useWinRig, WINDOWS } from "./winRig";
@@ -8,6 +8,13 @@ import { alive, cli, daemonLog, forceKill, holderPid, LONG, ok, outerPid, rig, u
  * 잠금 경쟁(A/B/C)은 test/termLock.test.ts 가 같은 CI 에서 본다.
  * 세션 유지 구조(0.16.8~): 잠금·주소 파일·증명은 바깥(term daemon)의 것이고 세션은 holder 에 산다 — 바깥만 강제로 꺼도 세션은 남는다.
  */
+const PIPE_DIR = "\\\\.\\pipe\\";
+
+/** 그 pipe 이름이 아직 있는가 — Windows 는 `\\.\pipe\` 를 폴더처럼 나열한다(인스턴스가 하나라도 남아 있으면 이름이 보인다). */
+async function pipeExists(address: string): Promise<boolean> {
+  return (await readdir(PIPE_DIR)).includes(address.slice(PIPE_DIR.length));
+}
+
 describe.runIf(WINDOWS)("Windows term 데몬 — named pipe · 주소 파일 · 증명", () => {
   useWinRig();
 
@@ -42,10 +49,17 @@ describe.runIf(WINDOWS)("Windows term 데몬 — named pipe · 주소 파일 · 
   it("사칭: 강제 종료 뒤 옛 pipe 이름을 남이 다시 만들어도 클라이언트는 hello 한 줄만 보내고, 새 데몬으로 붙는다", async () => {
     await ok("term", "new", "s1", "--", rig.shell);
     const stale = parseAddressFile(await readFile(rig.paths.socket, "utf8"));
+    expect(stale?.address.startsWith(PIPE_DIR)).toBe(true);
     const first = outerPid();
     expect(first).toBeDefined();
     forceKill(first);
     await until(() => !alive(first!), "first outer gone");
+    // ★끝 코드가 정해진 것(alive=false — libuv 는 GetExitCodeProcess 만 본다)과 그 프로세스의 핸들이 다 닫힌 것은 다른 때다.
+    //   TerminateProcess 는 비동기라 pipe 인스턴스가 잠깐 남는다(run 46374658632 x64 EADDRINUSE). 이름이 실제로 비기를 기다리고 그 시간을 남긴다.
+    //   10초 넘게 남으면 누가 쥐고 있는 것이다 — 시간 초과가 아니라 그 사실로 떨어진다.
+    const exited = Date.now();
+    await until(async () => !(await pipeExists(stale!.address)), `old outer pipe released: ${stale!.address}`, 10_000);
+    console.log(JSON.stringify({ measure: "outer-pipe-release-after-exit", ms: Date.now() - exited }));
     // 강제 종료라 주소 파일은 남았다 — 같은 이름으로 가짜 서버를 세운다(답은 틀린 증명).
     const received: string[] = [];
     const impostor = createServer((socket: Socket) => {
@@ -57,7 +71,13 @@ describe.runIf(WINDOWS)("Windows term 데몬 — named pipe · 주소 파일 · 
         }
       });
     });
-    await new Promise<void>((resolve) => impostor.listen(stale?.address ?? "", resolve));
+    await new Promise<void>((resolve, reject) => {
+      impostor.once("error", reject);
+      impostor.listen(stale!.address, () => {
+        impostor.off("error", reject);
+        resolve();
+      });
+    });
     try {
       const run = await cli("term", "new", "s2", "--json", "--", rig.shell);
       expect(run.code, run.stderr).toBe(0);
