@@ -103,6 +103,24 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "node-pty load check ($mode) failed" }
             Pop-Location
           }
+      # ★holder 는 설치본이 아니라 자기 사본(~/.ainecto/term/holder/<지문>)에서 돈다 — 위 확인은 설치본만 봐서 0.16.8 사본의 conpty.node 빠짐을 못 잡았다
+      #   (설치본은 build/Release 에 없으면 prebuilds 로 넘어간다). 후보 CLI 로 세션 하나를 열어 사본을 만들고, 그 사본에서 같은 확인을 한다.
+      - name: holder 사본에서 node-pty 실제 로드 · PTY 한 번
+        working-directory: cand-scripts
+        run: |
+          $holderHome = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "holder-home")).FullName
+          $env:USERPROFILE = $holderHome
+          $env:HOME = $holderHome
+          npx --no-install ainecto term new pty-copy-check -- $env:ComSpec /d /c "exit 0"
+          "term new exit=$LASTEXITCODE"
+          $copy = Get-ChildItem (Join-Path $holderHome ".ainecto\term\holder") -Directory | Where-Object { Test-Path (Join-Path $_.FullName ".complete") } | Select-Object -First 1
+          if (-not $copy) { throw "holder 사본이 없다" }
+          Push-Location $copy.FullName
+          node (Join-Path $env:GITHUB_WORKSPACE "src\scripts\ci\pty-load-check.cjs") "windows-holder-copy"
+          $check = $LASTEXITCODE
+          Pop-Location
+          npx --no-install ainecto term kill-server
+          if ($check -ne 0) { throw "node-pty load check (holder copy) failed" }
       - name: 후보 CLI — 판 · 빌드 SHA
         working-directory: cand-scripts
         run: |

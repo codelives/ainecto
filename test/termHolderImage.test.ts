@@ -29,6 +29,31 @@ describe("holder 사본 파일 목록(imageFiles) · 지문", () => {
     expect((await imageFiles("/x/ainecto.js", undefined)).map((file) => file.to)).toEqual(["ainecto.js", "package.json"]);
   });
 
+  it("★0.16.8 Windows conpty.node 없음 — npm 설치 스크립트가 prebuild 를 쓰고도 build/Release/conpty/(dll·exe) 를 만든 설치본: 사본엔 .node 가 있는 prebuilds/win32-x64 · build 에서 만들었으면 build/Release", async () => {
+    // node-pty 1.2.0-beta.18 설치 = install: scripts/prebuild.js(prebuilds/win32-x64 있음 → 빌드 안 함) · postinstall: scripts/post-install.js(win32 x64·arm64 면
+    // build/Release/conpty/ 를 만들고 third_party 의 conpty.dll·OpenConsole.exe 를 복사) — 그 뒤 폴더 모양.
+    const root = await mkdtemp(join(tmpdir(), "aterm-winpty-"));
+    try {
+      const put = async (path: string) => {
+        await mkdir(dirname(join(root, path)), { recursive: true });
+        await writeFile(join(root, path), "x");
+      };
+      for (const path of ["package.json", "lib/utils.js", "lib/windowsPtyAgent.js", "build/Release/conpty/conpty.dll", "build/Release/conpty/OpenConsole.exe",
+        "prebuilds/win32-x64/conpty.node", "prebuilds/win32-x64/conpty_console_list.node", "prebuilds/win32-x64/conpty/conpty.dll"]) await put(path);
+      const windows = (await imageFiles("C:\\x\\ainecto.js", root, nodePtyNativeDirs("win32", "x64"))).map((file) => file.to);
+      expect(windows).toEqual(expect.arrayContaining(["node_modules/node-pty/prebuilds/win32-x64/conpty.node",
+        "node_modules/node-pty/prebuilds/win32-x64/conpty_console_list.node", "node_modules/node-pty/prebuilds/win32-x64/conpty/conpty.dll"]));
+      expect(windows.filter((to) => to.includes("/build/")), ".node 없는 build/Release 는 넣지 않는다").toEqual([]);
+      // 소스에서 빌드한 설치본(node-gyp rebuild)은 build/Release 에 .node 가 있다 — node-pty 가 먼저 부르는 그 폴더.
+      await put("build/Release/conpty.node");
+      const built = (await imageFiles("C:\\x\\ainecto.js", root, nodePtyNativeDirs("win32", "x64"))).map((file) => file.to);
+      expect(built).toContain("node_modules/node-pty/build/Release/conpty.node");
+      expect(built.filter((to) => to.includes("/prebuilds/"))).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("지문 = 경로·내용 — 같으면 같고, 번들 내용이 한 바이트 바뀌면 다르다", async () => {
     const dir = await mkdtemp(join(tmpdir(), "aterm-image-"));
     try {
