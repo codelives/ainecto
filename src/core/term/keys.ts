@@ -13,8 +13,34 @@
 export interface KeyContext {
   /** 세션 화면의 DECCKM. */
   applicationCursorKeys: boolean;
-  /** 휠(`wheel-up`·`wheel-down`)을 바이트로 바꿀 때 보는 화면 상태 — 없으면 휠 이름을 모른다. */
+  /** 휠(`wheel-up`·`wheel-down`)을 바이트로 바꿀 때 보는 화면 상태 — 없으면 휠 이름을 모른다. 클릭도 같은 마우스 상태를 본다. */
   wheel?: WheelContext;
+  /** 클릭 이름이 가리키는 지금 화면의 칸(0부터) — 그 줄이 화면 밖이거나 글이 달라졌으면 undefined. 없으면 클릭 이름을 모른다. */
+  click?: (target: ClickTarget) => { col: number; row: number } | undefined;
+}
+
+/**
+ * 원격 웹의 짧은 클릭 한 번(Ryan 11-30 «Jump to bottom (click)» 이 안 눌림) — 이름 `click:<아래에서 몇째 줄>:<그 줄 글 위치>:<그 줄 글 SHA-256>`.
+ * 줄은 웹이 받은 줄 목록(뒤쪽 빈 줄을 걷은 것)의 마지막 줄을 0 으로 위로 센다(웹이 커서 자리까지 덧댄 아래 빈 줄은 음수).
+ * 글 위치는 그 줄 글(UTF-16)의 위치 — 칸 번호는 화면 쪽이 xterm 칸을 걸어 정한다(넓은 글자 폭을 웹이 짐작하지 않는다).
+ * ★줄 글 원문은 싣지 않는다(키 이름은 로그에 남는다) — 지문으로 «웹이 본 그 줄이 아직 거기 있는가»만 본다.
+ */
+export interface ClickTarget {
+  fromBottom: number;
+  offset: number;
+  lineHash: string;
+}
+
+const CLICK_NAME = /^click:(-?\d+):(\d+):([0-9a-f]{64})$/;
+
+/** 클릭 이름 → 대상. 모양이 아니면 undefined. */
+export function clickTarget(name: string): ClickTarget | undefined {
+  const match = CLICK_NAME.exec(name);
+  if (!match) return undefined;
+  const [, bottom, at, lineHash] = match;
+  const fromBottom = Number(bottom);
+  const offset = Number(at);
+  return lineHash && Number.isSafeInteger(fromBottom) && Number.isSafeInteger(offset) ? { fromBottom, offset, lineHash } : undefined;
 }
 
 /** 휠 한 칸을 무엇으로 보낼지 — 앱이 켠 마우스 추적·인코딩과 화면. */
@@ -120,7 +146,32 @@ export function keyBytes(raw: string, context: KeyContext): string | undefined {
   if (name === "wheel-up" || name === "wheel-down") {
     return wheelBytes(name === "wheel-up", context);
   }
+  const target = clickTarget(name);
+  if (target) {
+    return clickBytes(target, context);
+  }
   return comboBytes(name);
+}
+
+/**
+ * 클릭 한 번 → 왼쪽 단추 누름 + 뗌(추적 9 = X10 은 누름만) — 인코딩은 휠과 같은 판단(SGR `CSI < 0;x;y M/m`, 아니면 옛 `CSI M` + 세 바이트, 뗌 = 단추 3).
+ * ★누를 칸이 없으면(화면 밖·글이 달라짐·추적이 꺼짐·옛 인코딩이 못 적는 칸 >223) 빈 바이트 — 다른 곳을 누르지 않고, 거절(채널 닫힘)도 하지 않는다.
+ * 화면 상태를 모르면(휠·칸 찾기가 없으면) 모르는 이름.
+ */
+function clickBytes(target: ClickTarget, context: KeyContext): string | undefined {
+  const { wheel, click } = context;
+  if (!wheel || !click) return undefined;
+  if (wheel.mouseTracking === "none") return "";
+  const cell = click(target);
+  if (!cell) return "";
+  const x = cell.col + 1;
+  const y = cell.row + 1;
+  if (!wheel.sgrMouse && Math.max(x, y) > 223) return "";
+  const report = (button: number, release: boolean): string => wheel.sgrMouse
+    ? `\x1b[<${button};${x};${y}${release ? "m" : "M"}`
+    : `\x1b[M${String.fromCharCode(32 + button, 32 + x, 32 + y)}`;
+  const press = report(0, false);
+  return wheel.mouseTracking === "x10" ? press : press + report(wheel.sgrMouse ? 0 : 3, true);
 }
 
 /** 수식 조합 — 이름을 수식(각 한 번)과 기본 키 하나로 나눠 표준 바이트로. 모르는 조합은 undefined. */

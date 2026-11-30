@@ -24,7 +24,7 @@ export interface ViewerLink {
  */
 export interface FrameBody {
   d: string;
-  modes?: { altScreen: boolean; appCursor: boolean; bracketedPaste: boolean; mouse?: boolean };
+  modes?: { altScreen: boolean; appCursor: boolean; bracketedPaste: boolean; mouse?: boolean; click?: boolean };
   styles?: CellStyle[];
   runs?: number[][];
   cursor?: ScreenCursor;

@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import type { IBuffer, IBufferCell, IModes, Terminal } from "@xterm/headless";
+import type { ClickTarget } from "./keys";
 
 /**
  * 헤드리스 화면에서 글자를 꺼내는 순수 함수들 — `read`·`wait` 가 같은 함수를 쓴다(설계 2-3).
@@ -101,6 +103,41 @@ export function styledScreen(buffer: IBuffer, rows: number, range: ReadRange, cu
     runs: runs.slice(from, kept),
     ...(cursorVisible && cursorRow >= 0 ? { cursor: { row: cursorRow, col: cursorColumn(buffer, cell) } } : {}),
   };
+}
+
+/** 줄 글의 지문 — 원격 웹의 클릭 이름이 «본 줄»을 이것으로 싣는다(SHA-256 hex, 글은 UTF-8). */
+export function lineHash(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+/**
+ * 클릭 대상 → 지금 화면의 칸(0부터). 줄 = {@link styledScreen} 과 같은 규칙(화면 끝까지 · 뒤쪽 빈 줄 걷음)의 마지막 줄에서 위로 `fromBottom` 째 —
+ * 보이는 화면 밖(지난 줄)이거나 그 줄 글의 지문이 다르면(그사이 화면이 바뀜) undefined. 칸 = 줄 글 위치를 xterm 칸을 걸어 되돌린 것
+ * ({@link cursorColumn} 의 역 — 넓은 글자는 첫 칸, 글 뒤는 한 글자 = 한 칸).
+ */
+export function clickCell(buffer: IBuffer, cols: number, rows: number, target: ClickTarget): { col: number; row: number } | undefined {
+  let bottom = buffer.baseY + rows - 1;
+  while (bottom >= 0 && (buffer.getLine(bottom)?.translateToString(true) ?? "") === "") bottom -= 1;
+  const index = bottom - target.fromBottom;
+  const row = index - buffer.baseY;
+  if (row < 0 || row >= rows) return undefined;
+  const line = buffer.getLine(index);
+  const text = line?.translateToString(true) ?? "";
+  if (lineHash(text) !== target.lineHash) return undefined;
+  const cell = buffer.getNullCell();
+  let offset = 0;
+  let column = 0;
+  for (; line && column < line.length && offset < text.length; column += 1) {
+    line.getCell(column, cell);
+    if (cell.getWidth() === 0) continue;
+    const length = (cell.getChars() || " ").length;
+    if (target.offset < offset + length) return { col: column, row };
+    offset += length;
+  }
+  // 넓은 글자로 끝난 줄 — 둘째 칸(0 글자)을 건너 글 뒤 첫 칸에서 센다.
+  while (line && column < line.length && (line.getCell(column, cell), cell.getWidth() === 0)) column += 1;
+  const col = column + (target.offset - offset);
+  return col < cols ? { col, row } : undefined;
 }
 
 /** 커서 칸 → 그 줄 글의 위치(넓은 글자의 둘째 칸은 0 글자, 빈칸은 한 글자). */

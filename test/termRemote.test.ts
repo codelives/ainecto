@@ -618,6 +618,34 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     expect((await run.done).exitCode).toBe(0);
   }, LONG);
 
+  it("Ryan 11-30 클릭 — 웹 클릭 이름(front 고정값) → 봉인 key → 바깥 → holder → 계산 → PTY → 마우스 켠 앱이 받은 바이트·칸(한글 두 칸 뒤) · 옛 화면 지문은 아무것도 안 누르고 채널 그대로", async () => {
+    // 앱: 전체 화면 + 마우스(1000) + SGR(1006) · 받은 바이트를 뗌(m)까지 모아 화면에 repr 로.
+    const app = "import os,tty; tty.setraw(0); os.write(1, b'\\x1b[?1049h\\x1b[?1000h\\x1b[?1006hready\\r\\n'"
+      + " + '가나 Jump to bottom'.encode() + b'\\r\\n')\ngot=b''\nwhile b'm' not in got: got += os.read(0, 64)\n"
+      + "os.write(1, b'got ' + repr(got).encode() + b'\\r\\n')\nimport time; time.sleep(600)";
+    await ok("term", "new", "click", "--", "python3", "-c", app);
+    await ok("term", "wait", "click", "--match", "Jump", "--timeout", "10");
+    const browser = await web();
+    const run = start();
+    await until(() => fake.ops().includes("open"), "open");
+    const channel = await browser.connect();
+    channel.watch("click");
+    const shown = await frameWhere(channel, "click", (frame) => frame.text.includes("Jump"), "click frame");
+    expect(shown.modes).toMatchObject({ altScreen: true, mouse: true, click: true });
+    // ★front terminalClick.test.ts 와 같은 고정값 — 줄 ["ready","가나 Jump to bottom"] 의 1번 줄 «J»(글 위치 3)를 누름.
+    expect(lines(shown.text)).toEqual(["ready", "가나 Jump to bottom"]);
+    const JUMP_CLICK = "click:0:3:ff8ff5d5610be6ad87cb581916fb254cb91d06da47af33d3ec1e6a07286497f1";
+    // 그사이 화면이 바뀐 클릭(다른 줄 글의 지문) — 아무것도 안 누르고(빈 바이트) 채널도 닫지 않는다.
+    await channel.key("click", shown.instance, `click:0:3:${"0".repeat(64)}`);
+    await channel.key("click", shown.instance, JUMP_CLICK);
+    // 가(1·2칸) 나(3·4칸) 빈칸(5) J = 6번째 칸 · 2번째 줄 — 누름 M + 뗌 m 만(옛 지문 클릭의 바이트는 없다).
+    const got = await frameWhere(channel, "click", (frame) => frame.text.includes("got "), "app got the click");
+    expect(lines(got.text).find((line) => line.startsWith("got "))).toBe("got b'\\x1b[<0;6;2M\\x1b[<0;6;2m'");
+    expect(channel.closedReason()).toBeUndefined();
+    run.stop.abort();
+    expect((await run.done).exitCode).toBe(0);
+  }, LONG);
+
   it("PC 설정 끔 → remoteEnabled=false·세션 0 으로 열고 hello 는 REMOTE_OFF 로 닫는다(이중 거절) · 다리는 계속", async () => {
     await ok("term", "new", "a", "--", "cat");
     const browser = await web();

@@ -363,8 +363,8 @@ export function appliedSize(data: unknown): { cols: number; rows: number } | und
   return undefined;
 }
 
-/** `read` 응답의 화면 모드 — 옛 데몬이면 칸이 없어 undefined. mouse 는 그보다 새 데몬만 준다(없으면 빼고 돌려준다). */
-export function readModes(data: unknown): { altScreen: boolean; appCursor: boolean; bracketedPaste: boolean; mouse?: boolean } | undefined {
+/** `read` 응답의 화면 모드 — 옛 데몬이면 칸이 없어 undefined. mouse 는 그보다 새 데몬만, click(클릭 이름을 아는 계산)은 0.16.9 계산부터 준다(없으면 빼고 돌려준다). */
+export function readModes(data: unknown): { altScreen: boolean; appCursor: boolean; bracketedPaste: boolean; mouse?: boolean; click?: boolean } | undefined {
   if (!data || typeof data !== "object" || !("modes" in data)) return undefined;
   const modes = data.modes;
   if (!modes || typeof modes !== "object") return undefined;
@@ -372,8 +372,9 @@ export function readModes(data: unknown): { altScreen: boolean; appCursor: boole
   const appCursor = "appCursor" in modes ? modes.appCursor : undefined;
   const bracketedPaste = "bracketedPaste" in modes ? modes.bracketedPaste : undefined;
   const mouse = "mouse" in modes ? modes.mouse : undefined;
+  const click = "click" in modes ? modes.click : undefined;
   return typeof altScreen === "boolean" && typeof appCursor === "boolean" && typeof bracketedPaste === "boolean"
-    ? { altScreen, appCursor, bracketedPaste, ...(typeof mouse === "boolean" ? { mouse } : {}) }
+    ? { altScreen, appCursor, bracketedPaste, ...(typeof mouse === "boolean" ? { mouse } : {}), ...(typeof click === "boolean" ? { click } : {}) }
     : undefined;
 }
 

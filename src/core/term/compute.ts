@@ -1,7 +1,7 @@
 import type { Terminal } from "@xterm/headless";
 import { CLI_VERSION_LABEL } from "../version";
 import { keyBytes, pasteBytes } from "./keys";
-import { screenLines, styledScreen, terminalResetSequence, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
+import { clickCell, lineHash, screenLines, styledScreen, terminalResetSequence, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
 import { XTERM_VERSION } from "./xtermVersion";
 
 /**
@@ -27,6 +27,8 @@ export interface ScreenModes {
   bracketedPaste: boolean;
   /** 앱이 마우스 추적을 켰는가 — 원격 웹이 휠을 앱에 보낼지(`wheel-up`·`wheel-down`) 본다. 옛 데몬은 이 칸이 없다(웹은 휠을 보내지 않는다). */
   mouse: boolean;
+  /** 이 계산이 원격 웹의 클릭 이름(`click:…`, keys.ts)을 안다 — 웹은 이 칸이 true 이고 mouse 도 true 일 때만 클릭을 보낸다(옛 계산은 모르는 이름에 채널이 닫힌다). */
+  click: boolean;
 }
 
 /** 자기 시험 한 장 — 이 크기의 빈 화면에 `output` 을 쓴 뒤 각 함수의 답이 기댓값과 같아야 한다. 기댓값이 없는 함수는 보지 않는다. */
@@ -78,6 +80,7 @@ export const compute: ComputeModule = {
     appCursor: view.terminal.modes.applicationCursorKeysMode,
     bracketedPaste: view.terminal.modes.bracketedPasteMode,
     mouse: view.terminal.modes.mouseTrackingMode !== "none",
+    click: true,
   }),
   key: (view, name) => keyBytes(name, {
     applicationCursorKeys: view.terminal.modes.applicationCursorKeysMode,
@@ -88,6 +91,7 @@ export const compute: ComputeModule = {
       cols: view.terminal.cols,
       rows: view.terminal.rows,
     },
+    click: (target) => clickCell(view.terminal.buffer.active, view.terminal.cols, view.terminal.rows, target),
   }),
   paste: (view, text) => pasteBytes(text, view.terminal.modes.bracketedPasteMode),
   reset: (view) => terminalResetSequence(view.terminal.modes, alternate(view)),
@@ -102,8 +106,8 @@ export const compute: ComputeModule = {
         range: { scrollback: false },
         screen: { lines: ["hello", "red dim"], styles: [{ fg: 1 }, { dim: true }], runs: [[], [0, 3, 0, 4, 7, 1]], cursor: { row: 1, col: 7 } },
       },
-      modes: { altScreen: false, appCursor: false, bracketedPaste: false, mouse: false },
-      keys: { enter: "\r", "ctrl-c": "\x03", up: "\x1b[A", "wheel-up": "", "no-such-key": null },
+      modes: { altScreen: false, appCursor: false, bracketedPaste: false, mouse: false, click: true },
+      keys: { enter: "\r", "ctrl-c": "\x03", up: "\x1b[A", "wheel-up": "", [`click:0:0:${lineHash("red dim")}`]: "", "no-such-key": null },
       paste: { text: "a\nb", bytes: "a\nb" },
       reset: "\x1b[0m\x1b[?25h",
     },
@@ -113,7 +117,7 @@ export const compute: ComputeModule = {
       rows: 24,
       output: "\x1b[?1049h\x1b[?1h\x1b[?2004h\x1b[?25l",
       styled: { range: { scrollback: false }, screen: { lines: [], styles: [], runs: [] } },
-      modes: { altScreen: true, appCursor: true, bracketedPaste: true, mouse: false },
+      modes: { altScreen: true, appCursor: true, bracketedPaste: true, mouse: false, click: true },
       keys: { up: "\x1bOA", "wheel-down": "\x1bOB" },
       paste: { text: "x", bytes: "\x1b[200~x\x1b[201~" },
       reset: "\x1b[0m\x1b[?2004l\x1b[?1l\x1b[?1049l\x1b[?25h",
@@ -123,7 +127,7 @@ export const compute: ComputeModule = {
       cols: 80,
       rows: 24,
       output: "\x1b[?1000h\x1b[?1016h",
-      modes: { altScreen: false, appCursor: false, bracketedPaste: false, mouse: true },
+      modes: { altScreen: false, appCursor: false, bracketedPaste: false, mouse: true, click: true },
       keys: { "wheel-up": X10_WHEEL_UP_80x24 },
     },
     {
@@ -132,6 +136,17 @@ export const compute: ComputeModule = {
       rows: 24,
       output: "\x1b[?1000h\x1b[?1006h\x1b[?1016h",
       keys: { "wheel-up": "\x1b[<64;40;12M", "wheel-down": "\x1b[<65;40;12M" },
+    },
+    {
+      // 원격 웹 클릭(Ryan 11-30) — 한글 두 칸 뒤 «O» = 6번째 칸 · 줄 글의 지문이 다르면(그사이 화면이 바뀜) 누르지 않는다(빈 바이트).
+      name: "click (SGR · wide characters · stale line)",
+      cols: 20,
+      rows: 5,
+      output: "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2;1H가나 OK",
+      keys: {
+        [`click:0:3:${lineHash("가나 OK")}`]: "\x1b[<0;6;2M\x1b[<0;6;2m",
+        [`click:0:3:${lineHash("가나 NO")}`]: "",
+      },
     },
   ],
 };
