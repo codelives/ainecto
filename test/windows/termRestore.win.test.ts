@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readManifest } from "../../src/core/term/manifest";
-import { cli, daemonLog, LONG, ok, rig, until, useWinRig, WINDOWS } from "./winRig";
+import { cli, holderLog, LONG, ok, rig, until, useWinRig, WINDOWS } from "./winRig";
 
 /**
  * 재부팅·로그오프 뒤 복원(manual-verify 8-2) — Windows 의 node-pty 는 끝남 신호를 주지 않아(늘 0) 0.15.0 은 바깥에서 끝난 세션도
@@ -21,7 +21,8 @@ async function sessionPid(name: string): Promise<number> {
 async function exitRecord(name: string): Promise<Record<string, unknown>> {
   let record: Record<string, unknown> | undefined;
   await until(async () => {
-    record = (await daemonLog()).find((line) => line.event === "session_exit" && line.name === name);
+    // 세션 유지 구조(0.16.8~) — 세션은 holder 에 살아 끝 기록도 holder.log 에 남는다.
+    record = (await holderLog()).find((line) => line.event === "session_exit" && line.name === name);
     return record !== undefined;
   }, `session_exit ${name}`);
   return record ?? {};

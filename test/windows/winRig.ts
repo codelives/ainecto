@@ -3,6 +3,7 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { termPaths, type TermPaths } from "../../src/core/term/paths";
+import { readHolderInfo } from "../../src/core/term/residentInfo";
 
 /**
  * Windows 실물 시험 틀 — 진짜 CLI(tsx 로 소스)·진짜 데몬·진짜 named pipe·진짜 ConPTY. Windows CI(windows.yml)에서만 돈다.
@@ -32,9 +33,10 @@ export function useWinRig(): void {
     rig = { home, env, paths: termPaths(home), shell };
   });
   afterEach(async () => {
+    // 상주는 바깥(term daemon)과 holder 둘 — holder 가 남으면 세션(PTY)이 시험 폴더를 붙잡는다. kill-server 로 끝나기를 기다리고 남은 것만 끈다.
+    const before = residents();
     await cli("term", "kill-server");
-    const pid = await daemonPid();
-    if (pid !== undefined && alive(pid)) process.kill(pid);
+    for (const pid of await stillAlive(before)) forceKill(pid);
     await rm(rig.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
   });
 }
@@ -65,16 +67,40 @@ export async function ok(...args: string[]): Promise<string> {
   return run.stdout;
 }
 
-export async function daemonPid(): Promise<number | undefined> {
-  try {
-    const value: unknown = JSON.parse(await readFile(rig.paths.daemonInfo, "utf8"));
-    return value && typeof value === "object" && "pid" in value && typeof value.pid === "number" ? value.pid : undefined;
-  } catch {
-    return undefined;
-  }
+/**
+ * 상주 pid — 세션 유지 구조(0.16.8~)는 holder.json(holder 가 쓴다: 자기 pid · 임대를 쥔 바깥 pid)에만 적는다.
+ * ★daemon.json 은 옛 구조(데몬 한 벌)의 파일이라 새 구조는 쓰지 않는다 — 그것을 읽던 옛 틀은 늘 «없음»을 받았다.
+ */
+export function outerPid(): number | undefined {
+  return readHolderInfo(rig.paths)?.outerPid;
+}
+
+export function holderPid(): number | undefined {
+  return readHolderInfo(rig.paths)?.pid;
+}
+
+function residents(): number[] {
+  return [outerPid(), holderPid()].filter((pid): pid is number => pid !== undefined && alive(pid));
+}
+
+async function stillAlive(pids: number[], ms: number = 15_000): Promise<number[]> {
+  const deadline = Date.now() + ms;
+  while (pids.some(alive) && Date.now() < deadline) await new Promise((wake) => setTimeout(wake, 100));
+  return pids.filter(alive);
+}
+
+/**
+ * 시험이 상주 하나를 강제로 끈다. ★pid 가 없으면(0·undefined) 던진다 — Windows 의 process.kill(0) 은 «그룹»이 아니라
+ * 자기 자신(libuv uv_kill: pid 0 = GetCurrentProcess)이라 vitest 작업자가 죽는다(run 46372771761 «Channel closed»).
+ */
+export function forceKill(pid: number | undefined): void {
+  if (pid === undefined || !Number.isInteger(pid) || pid <= 0) throw new Error(`forceKill: no pid (${String(pid)})`);
+  process.kill(pid);
 }
 
 export function alive(pid: number): boolean {
+  // 0 은 «없음» — Windows 에서 kill(0, 0) 은 자기 자신을 보고 늘 살아 있다고 답한다.
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -110,7 +136,17 @@ export async function until(check: () => boolean | Promise<boolean>, what: strin
   throw new Error(`timed out waiting for: ${what}`);
 }
 
+/** 바깥·CLI 의 기록(daemon.log — ipc_impostor 등). */
 export async function daemonLog(): Promise<Record<string, unknown>[]> {
-  const text = await readFile(rig.paths.log, "utf8").catch(() => "");
+  return await jsonLines(rig.paths.log);
+}
+
+/** holder 의 기록(holder.log — 세션이 holder 에 살아 session_start·session_exit 는 여기). */
+export async function holderLog(): Promise<Record<string, unknown>[]> {
+  return await jsonLines(rig.paths.holderLog);
+}
+
+async function jsonLines(file: string): Promise<Record<string, unknown>[]> {
+  const text = await readFile(file, "utf8").catch(() => "");
   return text.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line) as Record<string, unknown>);
 }
