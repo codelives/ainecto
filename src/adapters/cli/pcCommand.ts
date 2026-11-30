@@ -167,10 +167,16 @@ export async function executePcStart(deps: PcDeps): Promise<number> {
   }
 
   if ((await upgradeDaemon(deps, note, key)) === "kept-old") {
-    // ★옛 구조를 그대로 뒀으면 PC 연결도 그대로 — 갈아끼우면(stopPc) N 을 답한 사람의 연결이 바뀐다(리뷰 r1 P0-2).
+    // ★옛 구조를 그대로 뒀으면 떠 있는 PC 연결도 그대로 — 갈아끼우면(stopPc) 유지를 고른 사람의 연결이 바뀐다(리뷰 r1 P0-2).
     const [pc] = runningPcs(await listed(deps));
-    return withNotes(deps, later, print(deps, { connected: pc !== undefined, switched: false, ...(pc ? pcView(deps, pc) : {}) },
-      pcResultText({ kind: "kept-old" })));
+    if (pc) {
+      return withNotes(deps, later, print(deps, { connected: true, switched: false, ...pcView(deps, pc) }, pcResultText({ kind: "kept-old" })));
+    }
+    // ★PC 연결이 꺼져 있으면(`ainecto stop` 뒤 등) 옛 데몬에 이 판의 PC 연결만 다시 띄운다 — 세션은 손대지 않는다(Edwin 11-30 «유지를 골랐는데 웹에서 끊김»).
+    //   옛 데몬도 새 판 pc 세션을 받는다(자동 업그레이드 swap 과 같은 길 · 다리는 옛 구조를 그대로 둔다 — pullOuterHandover).
+    note("Your open terminal sessions stay open (the AiNecto terminal service keeps its old structure). The PC connection was not running — starting it…");
+    await prepare(deps);
+    return await withRegistration(deps, key, userId, withNotes(deps, later, await launchPc(deps)));
   }
   const action = pcAction(runningPcs(await listed(deps)), deps.cliVersion);
   if (action.kind === "already") {
@@ -200,8 +206,8 @@ export type DaemonUpgrade = "ready" | "kept-old";
  * term 데몬을 이 판으로 맞춘다({@link daemonPlan} — 세션 유지 구조 3-4·3-6·5절). 판·구조는 살아 있는 바깥에게 묻는다(G4).
  *   handover — 이 판의 바깥을 띄우면 옛 바깥에게서 넘겨받는다. 세션은 닫히지 않아 묻지 않는다.
  *   retire   — holder 말이 모자라고 사용자 세션 0: PC 연결 세션째 holder 를 끝낸다. 뒤의 pcAction 이 새 판으로 다시 띄운다.
- *   switch   — 옛 구조 첫 전환: 열린 세션이 모두 한 번 닫힌다. ★대화형 «예» 한 번으로만(세션 0 이어도 — 설계 5절 · 리뷰 r1 P0-2).
- *              비대화·«아니오»면 kept-old. 묻는 동안 새 세션이 생겼으면 그것까지 보여 다시 묻는다(리뷰 r1 P0-3).
+ *   switch   — 옛 구조 첫 전환: 열린 세션이 모두 한 번 닫힌다. ★대화형 «유지할까요?»에 n 한 번으로만(세션 0 이어도 — 설계 5절 · 리뷰 r1 P0-2).
+ *              비대화·유지(Enter·Y)면 kept-old. 묻는 동안 새 세션이 생겼으면 그것까지 보여 다시 묻는다(리뷰 r1 P0-3).
  *   옛 구조인데 터미널 세션 안(keep)도 kept-old — 첫 전환을 하지 않으니 연결도 갈지 않는다.
  */
 export async function upgradeDaemon(deps: PcDeps, note: (line: string) => void, destination: string | undefined): Promise<DaemonUpgrade> {
@@ -237,7 +243,8 @@ export async function upgradeDaemon(deps: PcDeps, note: (line: string) => void, 
       let before: readonly ListedSession[] = sessions;
       for (;;) {
         note(switchQuestion(shown));
-        if (!yes(await promptLine(deps.io, "Switch now? [y/N]: "), false)) return "kept-old";
+        // 기본(Enter·Y) = 유지 · n = 새 구조로 전환(Edwin 11-30 안).
+        if (yes(await promptLine(deps.io, "Keep your open terminal sessions? [Y/n]: "), true)) return "kept-old";
         // ★동의한 것과 닫는 것이 같아야 한다 — 묻는 동안 생긴 세션은 보여 주고 다시 묻는다(옛 데몬은 생성을 막을 수 없다).
         const now = await listed(deps);
         const late = now.filter((session) => !before.some((seen) => sameSession(seen, session)));
@@ -256,11 +263,12 @@ export async function upgradeDaemon(deps: PcDeps, note: (line: string) => void, 
 /** 첫 전환 질문 — 닫힐 세션 이름(PC 연결은 표시) · 0 이면 닫힐 것이 없다고. */
 function switchQuestion(sessions: ReadonlyArray<Pick<ListedSession, "name" | "kind">>): string {
   if (sessions.length === 0) {
-    return "The terminal structure on this PC changed. No terminal sessions are open, so none will close. From the next update on they stay open.";
+    return "The terminal structure on this PC changed. No terminal sessions are open, so switching to it closes none. "
+      + "From then on, updates keep sessions open.";
   }
   const names = sessions.map((session) => (session.kind === "pc-bridge" ? `${session.name} (PC connection)` : session.name));
-  return `The terminal structure on this PC changed, so this one time the ${sessions.length} open terminal session(s) will close: `
-    + `${names.join(", ")}. From the next update on they stay open.`;
+  return `The terminal structure on this PC changed. Switching to it (answer n) closes the ${sessions.length} open terminal session(s) this one time: `
+    + `${names.join(", ")}. From then on, updates keep sessions open.`;
 }
 
 /** 같은 세션인가 — uuid 가 있으면 그것으로, 없으면(uuid 전 옛 데몬) 이름·pid 로. */

@@ -7,12 +7,16 @@ import { createConnection } from "node:net";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { executePcStart, type PcDeps } from "../src/adapters/cli/pcCommand";
+import { executePcStart, executePcStop, type PcDeps } from "../src/adapters/cli/pcCommand";
 import { SERVE_CONNECTED_PREFIX } from "../src/core/agent/serve";
 import type { MachineStatus } from "../src/core/setup/machineStatus";
 import { systemCommandRunner } from "../src/core/setup/commandRunner";
 import { accountKey, loadPcSettings, savePcSettings, withConsent } from "../src/core/pc/pcSettings";
 import { daemonCaps, termRequest } from "../src/core/term/client";
+import { createPcNotifier } from "../src/core/pc/pcNotify";
+import { createRemoteHttp, openRemoteLog, runRemoteBridge } from "../src/core/term/remote";
+import { FakeRemoteServer } from "./support/fakeRemoteServer";
+import { FakeWeb, type OpenedFrame } from "./support/fakeWeb";
 import { termPaths } from "../src/core/term/paths";
 import { daemonPids, holderPids, json, LONG, ok, rig, ROOT, sessions, startOuterAt, TERM_AT, TSX, until, useTermRig } from "./termRig";
 
@@ -29,7 +33,7 @@ vi.mock("../src/core/term/client", async (importOriginal) => {
 /**
  * term 데몬을 이 판으로 맞추기(upgradeDaemon — 연결 명령·자동 업데이트의 앞단계 · 세션 유지 구조 3-4·5절) — 실물.
  *   새 구조: 바깥이 낮은 판이면 묻지 않고 넘겨받는다 — 세션(PTY PID·uuid) 그대로.
- *   옛 구조(진짜 0.16.6 — 이 가지의 바탕 커밋 코드를 꺼내 돌린다): 세션이 있으면 첫 전환은 대화형 «예» 한 번으로만 · 비대화면 그대로 ·
+ *   옛 구조(진짜 0.16.6 — 이 가지의 바탕 커밋 코드를 꺼내 돌린다): 세션이 있으면 첫 전환은 대화형 «유지할까요?»에 n 한 번으로만 · 비대화면 그대로 ·
  *   바꾸면 옛 데몬이 끝나고 daemon.json 이 지워지고 다음 명령이 새 구조로 띄운다.
  * 이 시험의 «CLI» 는 fixtures/termAt.ts upgrade(판은 $HOME/term-version) — 넘기기에서 띄우는 바깥도 같은 진입·같은 판이다.
  */
@@ -100,13 +104,15 @@ const CONNECTED = `console.log(${JSON.stringify(`${SERVE_CONNECTED_PREFIX}test-h
 const GRACEFUL = "if (process.argv.includes('--version')) process.exit(0);"
   + `process.on('SIGINT', () => process.exit(0)); ${CONNECTED} setInterval(() => undefined, 1000);`;
 
-/** 연결 명령(executePcStart) 하나 — 이 PC 는 이미 동의했다(묻는 것은 첫 전환뿐). pc 세션 명령은 대역(Ctrl+C 에 0 으로 끝남). */
-async function pcStart(interactive: boolean, answer?: string, stopDeadlineMs = 10_000): Promise<{ code: number; out: string; err: string }> {
+/** 첫 전환 질문 — Edwin 11-30 안(기본 = 유지 · n = 새 구조로 전환). */
+const QUESTION = "Keep your open terminal sessions? [Y/n]";
+
+/** 연결 명령의 의존성 — 이 PC 는 이미 동의했다(묻는 것은 첫 전환뿐). pc 세션 명령은 대역(Ctrl+C 에 0 으로 끝남 · 판 0.16.8). */
+async function pcHarness(interactive: boolean, stopDeadlineMs = 10_000) {
   const settingsPath = join(rig.home, ".ainecto", "pc.json");
   await savePcSettings(settingsPath, withConsent(await loadPcSettings(settingsPath, "test-host"), KEY, true, new Date()));
   const stdin = new PassThrough();
-  let out = "";
-  let err = "";
+  const seen = { out: "", err: "" };
   const env = Object.fromEntries(Object.entries(rig.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
   const signedIn: MachineStatus = {
     cliVersion: "0.16.8", endpoint: ENDPOINT, env: "dev", token: { state: "signed-in" },
@@ -115,8 +121,8 @@ async function pcStart(interactive: boolean, answer?: string, stopDeadlineMs = 1
   const deps: PcDeps = {
     io: {
       stdin: stdin as unknown as NodeJS.ReadStream,
-      stdout: { write: (text: string) => { out += text; return true; } } as unknown as NodeJS.WriteStream,
-      stderr: { write: (text: string) => { err += text; return true; } } as unknown as NodeJS.WriteStream,
+      stdout: { write: (text: string) => { seen.out += text; return true; } } as unknown as NodeJS.WriteStream,
+      stderr: { write: (text: string) => { seen.err += text; return true; } } as unknown as NodeJS.WriteStream,
     },
     json: false, interactive, paths: termPaths(rig.home), settingsPath, keysPath: join(rig.home, ".ainecto", "pc-keys.json"),
     hostName: "test-host", endpoint: ENDPOINT, cwd: rig.home, sessionEnv: env, flags: { env: "dev" }, cliVersion: "0.16.8",
@@ -125,12 +131,26 @@ async function pcStart(interactive: boolean, answer?: string, stopDeadlineMs = 1
     agentLog: join(rig.home, ".ainecto/agent/agent.log"), stopDeadlineMs, readyDeadlineMs: 10_000,
     machine: async () => signedIn, account: async () => ({ userId: "u1", displayName: "Ryan" }), setup: async () => 0,
   };
+  return { deps, stdin, seen };
+}
+
+/** 연결 명령(executePcStart) 하나 — `answer` 가 있으면 첫 전환 질문에 그 답을 준다. */
+async function pcStart(interactive: boolean, answer?: string, stopDeadlineMs = 10_000): Promise<{ code: number; out: string; err: string }> {
+  const { deps, stdin, seen } = await pcHarness(interactive, stopDeadlineMs);
   const done = executePcStart(deps);
   if (answer !== undefined) {
-    await until(() => err.includes("Switch now? [y/N]"), `switch question\n--- stderr ---\n${err}`);
+    await until(() => seen.err.includes(QUESTION), `switch question\n--- stderr ---\n${seen.err}`);
     stdin.write(`${answer}\n`);
   }
-  return { code: await done, out, err };
+  const code = await done;
+  return { code, out: seen.out, err: seen.err };
+}
+
+/** `ainecto stop`(executePcStop) 하나 — 사람에게 보인 줄. */
+async function pcStop(): Promise<string> {
+  const { deps, seen } = await pcHarness(false);
+  expect(await executePcStop(deps, [])).toBe(0);
+  return seen.out;
 }
 
 /** 옛 구조 데몬(진짜 0.16.6)에 사용자 세션 keep + 옛 판 PC 연결(종류 pc-bridge · @ainecto/mcp@0.16.6) — 그 PC 연결의 pid·uuid. */
@@ -152,7 +172,7 @@ const alive = (pid: number): boolean => {
   }
 };
 
-const ASK = "The terminal structure on this PC changed, so this one time the 1 open terminal session(s) will close: legacy. From the next update on they stay open.";
+const ASK = "The terminal structure on this PC changed. Switching to it (answer n) closes the 1 open terminal session(s) this one time: legacy. From then on, updates keep sessions open.";
 
 describe("term 데몬을 이 판으로(upgradeDaemon) — 실물", () => {
   it("새 구조 · 바깥이 낮은 판 → 묻지 않고 넘겨받는다(비대화 · 사용자 세션이 있어도) — PTY PID·uuid 그대로 · 같은 판이면 아무것도 안 함", async () => {
@@ -170,7 +190,7 @@ describe("term 데몬을 이 판으로(upgradeDaemon) — 실물", () => {
     expect(found.daemon && found.caps?.version).toBe("0.16.8");
   }, LONG);
 
-  it("옛 구조(진짜 0.16.6) · 세션이 있으면 비대화는 그대로 · 대화형 «아니오»도 그대로 · «예»면 한 번 닫히고 daemon.json 을 지운 뒤 새 구조로", async () => {
+  it("옛 구조(진짜 0.16.6) · 세션이 있으면 비대화는 그대로 · 대화형 유지(y)도 그대로 · n 이면 한 번 닫히고 daemon.json 을 지운 뒤 새 구조로", async () => {
     expect((await oldCli("term", "new", "legacy", "--", "/bin/sh")).code).toBe(0);
     const paths = termPaths(rig.home);
     expect(existsSync(paths.daemonInfo)).toBe(true);
@@ -178,11 +198,11 @@ describe("term 데몬을 이 판으로(upgradeDaemon) — 실물", () => {
     expect(await daemonCaps(paths)).toEqual({ daemon: true, caps: undefined });
 
     expect(await upgradeAt("0.16.8")).toEqual([]);
-    expect(await upgradeAt("0.16.8", "n")).toEqual([ASK]);
+    expect(await upgradeAt("0.16.8", "y")).toEqual([ASK]);
     expect(alive(oldDaemon!)).toBe(true);
     expect((await sessions()).map((session) => session.name)).toEqual(["legacy"]);
 
-    expect(await upgradeAt("0.16.8", "y")).toEqual([ASK, "Switching the AiNecto terminal service on this PC to the new structure…"]);
+    expect(await upgradeAt("0.16.8", "n")).toEqual([ASK, "Switching the AiNecto terminal service on this PC to the new structure…"]);
     await until(() => !alive(oldDaemon!), "old daemon gone");
     expect(existsSync(paths.daemonInfo)).toBe(false);
 
@@ -193,23 +213,95 @@ describe("term 데몬을 이 판으로(upgradeDaemon) — 실물", () => {
     expect(listed.sessions).toEqual([expect.objectContaining({ name: "fresh", kind: "user", instance: expect.stringMatching(/^[0-9a-f-]{36}$/) })]);
   }, LONG);
 
-  it("★리뷰 r1 P0-2 — 연결 명령에서 첫 전환에 «아니오» · 비대화면 옛 데몬도 옛 PC 연결(pid·uuid)도 그대로 · «바뀐 것 없음»을 알린다", async () => {
+  it("★리뷰 r1 P0-2 — 연결 명령에서 첫 전환에 유지(y) · 비대화면 옛 데몬도 옛 PC 연결(pid·uuid)도 그대로 · «바뀐 것 없음»을 알린다", async () => {
     const before = await oldDaemonWithPc();
     const [oldDaemon] = daemonPids();
 
-    const declined = await pcStart(true, "n");
+    const declined = await pcStart(true, "y");
     expect(declined.code).toBe(0);
     expect(declined.out).toContain("Nothing was changed — the AiNecto terminal service on this PC keeps its old structure");
     expect(declined.err).not.toContain("Replacing the PC connection");
     const quiet = await pcStart(false);
     expect(quiet.code).toBe(0);
-    expect(quiet.err).not.toContain("Switch now?");
+    expect(quiet.err).not.toContain(QUESTION);
     expect(quiet.out).toContain("Nothing was changed");
 
     expect(alive(oldDaemon!)).toBe(true);
     const pc = (await sessions()).find((session) => session.name === "ainecto-pc") as { pid: number; instance?: string } | undefined;
     expect({ pid: pc?.pid, instance: pc?.instance }).toEqual(before);
     expect((await sessions()).map((session) => session.name).sort()).toEqual(["ainecto-pc", "keep"]);
+  }, LONG);
+
+  it("Edwin 11-30 — `ainecto stop`(PC 연결만 끔) 뒤 첫 전환에서 유지(Enter)를 고르면 옛 데몬·세션은 그대로 · 이 판의 PC 연결을 옛 데몬에 다시 띄운다", async () => {
+    await oldDaemonWithPc();
+    const [oldDaemon] = daemonPids();
+    const keep = (await sessions()).find((session) => session.name === "keep") as { pid: number; instance?: string } | undefined;
+
+    expect(await pcStop()).toContain("ainecto-pc");
+    expect((await sessions()).map((session) => session.name)).toEqual(["keep"]);
+
+    const kept = await pcStart(true, "");
+    expect(kept.code).toBe(0);
+    expect(kept.err).toContain("Your open terminal sessions stay open (the AiNecto terminal service keeps its old structure).");
+    expect(kept.out).toContain("This PC is now connected to AiNecto.");
+    expect(kept.out).not.toContain("Nothing was changed");
+
+    expect(alive(oldDaemon!)).toBe(true);
+    expect(await daemonCaps(termPaths(rig.home))).toEqual({ daemon: true, caps: undefined });
+    const after = (await sessions()) as Array<{ name: string; pid: number; instance?: string; kind?: string; command?: string[] }>;
+    const sameKeep = after.find((session) => session.name === "keep");
+    expect({ pid: sameKeep?.pid, instance: sameKeep?.instance }).toEqual({ pid: keep?.pid, instance: keep?.instance });
+    const pc = after.find((session) => session.name === "ainecto-pc");
+    expect(pc?.kind).toBe("pc-bridge");
+    expect(pc?.command).toContain("@ainecto/mcp@0.16.8");
+  }, LONG);
+
+  it("Edwin 11-30 ② — 옛 데몬(진짜 0.16.6)에 이 판의 다리가 붙는다 · 웹에서 같은 세션에 명령 → 실제 응답(진짜 암호 · 서버 대역 · 시험 브라우저)", async () => {
+    expect((await oldCli("term", "new", "keep", "--", "/bin/sh")).code).toBe(0);
+    const [oldDaemon] = daemonPids();
+    const paths = termPaths(rig.home);
+    expect(await daemonCaps(paths)).toEqual({ daemon: true, caps: undefined });
+    const fake = new FakeRemoteServer();
+    await fake.start();
+    const stop = new AbortController();
+    try {
+      const userId = "5b1f2c9e-0a7d-4e63-8f41-9c2d7b6a3e10";
+      const pcId = "6f2c1d3e-0000-4000-8000-000000000001";
+      const keysPath = join(rig.home, ".ainecto", "pc-keys.json");
+      const key = accountKey(fake.endpoint, userId);
+      const web = await FakeWeb.create(fake, { userId, pcId, keysPath, accountKey: key });
+      const log = openRemoteLog(paths);
+      const done = runRemoteBridge({
+        paths, log, pcId, hostName: "test-host", cliVersion: "0.16.9", remoteEnabled: true,
+        http: createRemoteHttp({ endpoint: fake.endpoint, tokenProvider: { getAccessToken: async () => "t", refreshAfterUnauthorized: async () => "t" }, log }),
+        trust: { keysPath, accountKey: key, userId }, destination: key,
+        notifier: createPcNotifier({ log, platform: "darwin", run: async () => undefined }),
+        sessionEnv: Object.fromEntries(Object.entries(rig.env).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
+        appHome: join(rig.home, "app"), signal: stop.signal, print: () => undefined,
+      });
+      await until(() => fake.listedNames().includes("keep"), "keep listed by the bridge");
+      const channel = await web.connect();
+      channel.watch("keep");
+      const frame = async (check: (opened: OpenedFrame) => boolean, what: string): Promise<OpenedFrame> => {
+        let found: OpenedFrame | undefined;
+        await until(async () => {
+          found = (await channel.frames()).filter((opened) => opened.session === "keep").find(check);
+          return found !== undefined;
+        }, what);
+        return found!;
+      };
+      const first = await frame(() => true, "first frame of keep");
+      // 입력 글자에는 없는 응답(6*7=42)이 화면에 와야 «실행됐다»
+      await channel.input("keep", first.instance, "echo $((6*7))-PONG\r");
+      const answered = await frame((opened) => opened.text.split("\r\n").some((line) => line.trim() === "42-PONG"), "keep answers 42-PONG");
+      expect(answered.instance).toBe(first.instance);
+      stop.abort();
+      expect((await done).exitCode).toBe(0);
+      expect(alive(oldDaemon!)).toBe(true);
+    } finally {
+      stop.abort();
+      await fake.stop();
+    }
   }, LONG);
 
   it("★리뷰 r1 P0-2 — 세션 0 인 옛 데몬(연결 하나가 붙잡고 있음)도 비대화면 그대로 · 대화형이면 묻는다", async () => {
@@ -223,29 +315,29 @@ describe("term 데몬을 이 판으로(upgradeDaemon) — 실물", () => {
       expect(await sessions()).toEqual([]);
       expect(await upgradeAt("0.16.8")).toEqual([]);
       expect(alive(oldDaemon!)).toBe(true);
-      expect(await upgradeAt("0.16.8", "n")).toEqual(["The terminal structure on this PC changed. No terminal sessions are open, so none will close. From the next update on they stay open."]);
+      expect(await upgradeAt("0.16.8", "y")).toEqual(["The terminal structure on this PC changed. No terminal sessions are open, so switching to it closes none. From then on, updates keep sessions open."]);
       expect(alive(oldDaemon!)).toBe(true);
     } finally {
       holdOpen.destroy();
     }
   }, LONG);
 
-  it("★리뷰 r1 P0-3 — 묻는 동안 생긴 세션은 이름을 보이고 다시 묻는다 · «예»면 동의한 둘 다 끝 기록(새 holder 의 책)", async () => {
+  it("★리뷰 r1 P0-3 — 묻는 동안 생긴 세션은 이름을 보이고 다시 묻는다 · n(전환)이면 동의한 둘 다 끝 기록(새 holder 의 책)", async () => {
     expect((await oldCli("term", "new", "early", "--", "/bin/sh")).code).toBe(0);
     const [oldDaemon] = daemonPids();
     writeFileSync(join(rig.home, "term-destination"), "https://example.test/mcp#u1\n");
     const run = upgradeLive("0.16.8");
-    await run.seen("Switch now? [y/N]", 1);
+    await run.seen(QUESTION, 1);
     expect((await oldCli("term", "new", "late", "--", "/bin/sh")).code).toBe(0);
-    run.say("y");
-    await run.seen("Switch now? [y/N]", 2);
-    run.say("y");
+    run.say("n");
+    await run.seen(QUESTION, 2);
+    run.say("n");
     const result = await run.done;
     expect(result.outcome).toBe("ready");
     expect(result.notes).toEqual([
-      "The terminal structure on this PC changed, so this one time the 1 open terminal session(s) will close: early. From the next update on they stay open.",
+      "The terminal structure on this PC changed. Switching to it (answer n) closes the 1 open terminal session(s) this one time: early. From then on, updates keep sessions open.",
       "While you were answering, 1 more terminal session(s) opened: late.",
-      "The terminal structure on this PC changed, so this one time the 2 open terminal session(s) will close: early, late. From the next update on they stay open.",
+      "The terminal structure on this PC changed. Switching to it (answer n) closes the 2 open terminal session(s) this one time: early, late. From then on, updates keep sessions open.",
       "Switching the AiNecto terminal service on this PC to the new structure…",
     ]);
     await until(() => !alive(oldDaemon!), "old daemon gone");
@@ -261,7 +353,7 @@ describe("term 데몬을 이 판으로(upgradeDaemon) — 실물", () => {
     const [oldDaemon] = daemonPids();
     writeFileSync(join(rig.home, "term-destination"), "https://example.test/mcp#u1\n");
 
-    await upgradeAt("0.16.8", "y");
+    await upgradeAt("0.16.8", "n");
     await until(() => !alive(oldDaemon!), "old daemon gone");
     await ok("term", "new", "fresh", "--", "/bin/sh");
     const ended = ((await json("term", "ls")).data as { ended?: Array<Record<string, unknown>> }).ended ?? [];
@@ -287,7 +379,7 @@ describe("term 데몬을 이 판으로(upgradeDaemon) — 실물", () => {
     const [oldDaemon] = daemonPids();
     writeFileSync(join(rig.home, "term-destination"), `${B}\n`);
 
-    await upgradeAt("0.16.8", "y");
+    await upgradeAt("0.16.8", "n");
     await until(() => !alive(oldDaemon!), "old daemon gone");
     expect(await endedAfterSwitch()).toEqual([
       expect.objectContaining({ instance: seenByA, name: "seen-by-a", to: A }),
@@ -303,7 +395,7 @@ describe("term 데몬을 이 판으로(upgradeDaemon) — 실물", () => {
 
     fault.dropKillServer = true;
     try {
-      await expect(pcStart(true, "y", 1_500)).rejects.toThrow(/is still running and did not stop/);
+      await expect(pcStart(true, "n", 1_500)).rejects.toThrow(/is still running and did not stop/);
     } finally {
       fault.dropKillServer = false;
     }
@@ -330,7 +422,7 @@ describe("term 데몬을 이 판으로(upgradeDaemon) — 실물", () => {
     const [oldDaemon] = daemonPids();
     writeFileSync(join(rig.home, "term-destination"), `${B}\n`);
 
-    await upgradeAt("0.16.8", "y");
+    await upgradeAt("0.16.8", "n");
     await until(() => !alive(oldDaemon!), "old daemon gone");
     expect(await endedAfterSwitch()).toEqual([
       expect.objectContaining({ instance: prev, name: "prev", to: A }),

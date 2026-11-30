@@ -52,7 +52,7 @@ export function pcResultText(result: PcResult): string {
   if (result.kind === "kept-old") {
     return "Nothing was changed — the AiNecto terminal service on this PC keeps its old structure, and its terminal sessions and "
       + "PC connection stay as they are. To switch, run `npx -y ainecto@latest` in a terminal on this PC (not inside an AiNecto "
-      + "terminal session) and answer y.";
+      + "terminal session) and answer n.";
   }
   if (result.kind === "already") {
     return `This PC is already connected to AiNecto (folder ${result.folder}, version ${result.version}). ${STOP} Log: ${result.log}`;
