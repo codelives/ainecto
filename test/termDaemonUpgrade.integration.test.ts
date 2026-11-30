@@ -33,7 +33,7 @@ vi.mock("../src/core/term/client", async (importOriginal) => {
 /**
  * term 데몬을 이 판으로 맞추기(upgradeDaemon — 연결 명령·자동 업데이트의 앞단계 · 세션 유지 구조 3-4·5절) — 실물.
  *   새 구조: 바깥이 낮은 판이면 묻지 않고 넘겨받는다 — 세션(PTY PID·uuid) 그대로.
- *   옛 구조(진짜 0.16.6 — 이 가지의 바탕 커밋 코드를 꺼내 돌린다): 세션이 있으면 첫 전환은 대화형 «유지할까요?»에 n 한 번으로만 · 비대화면 그대로 ·
+ *   옛 구조(진짜 0.16.6 — 이 가지의 바탕 커밋 코드를 꺼내 돌린다): 세션이 있으면 첫 전환은 대화형 «유지할까요?»에 Enter 로 끝난 n 으로만 · 비대화면 그대로 ·
  *   바꾸면 옛 데몬이 끝나고 daemon.json 이 지워지고 다음 명령이 새 구조로 띄운다.
  * 이 시험의 «CLI» 는 fixtures/termAt.ts upgrade(판은 $HOME/term-version) — 넘기기에서 띄우는 바깥도 같은 진입·같은 판이다.
  */
@@ -62,8 +62,8 @@ function oldCli(...args: string[]): Promise<{ code: number; stdout: string; stde
   });
 }
 
-/** 판 `version` 의 CLI 로 upgradeDaemon 하나 — 안내 줄들. `answer` 가 있으면 대화형으로 그 답을 준다. */
-function upgradeAt(version: string, answer?: string): Promise<string[]> {
+/** 판 `version` 의 CLI 로 upgradeDaemon 하나 — 안내 줄들. `answer` 가 있으면 대화형으로 그 답을 준다(`enter` 가 거짓이면 Enter 없이 입력을 끝낸다 — EOF). */
+function upgradeAt(version: string, answer?: string, enter = true): Promise<string[]> {
   writeFileSync(join(rig.home, "term-version"), `${version}\n`);
   return new Promise((done, fail) => {
     const child = execFile(process.execPath, ["--import", TSX, `--conditions=${rig.marker}`, TERM_AT, "upgrade", ...(answer !== undefined ? ["--interactive"] : [])],
@@ -71,7 +71,7 @@ function upgradeAt(version: string, answer?: string): Promise<string[]> {
         if (error) fail(new Error(`upgrade ${version} failed: ${stderr}`));
         else done((JSON.parse(stdout.trim().split("\n").pop()!) as { notes: string[] }).notes);
       });
-    child.stdin?.end(answer !== undefined ? `${answer}\n` : "");
+    child.stdin?.end(answer !== undefined ? `${answer}${enter ? "\n" : ""}` : "");
   });
 }
 
@@ -173,6 +173,8 @@ const alive = (pid: number): boolean => {
 };
 
 const ASK = "The terminal structure on this PC changed. Switching to it (answer n) closes the 1 open terminal session(s) this one time: legacy. From then on, updates keep sessions open.";
+/** 모르는 답에 한 번 다시 물을 때(첫 전환 리뷰 r1 P0). */
+const AGAIN = "Please answer y (keep your sessions) or n (switch and close them).";
 
 describe("term 데몬을 이 판으로(upgradeDaemon) — 실물", () => {
   it("새 구조 · 바깥이 낮은 판 → 묻지 않고 넘겨받는다(비대화 · 사용자 세션이 있어도) — PTY PID·uuid 그대로 · 같은 판이면 아무것도 안 함", async () => {
@@ -211,6 +213,31 @@ describe("term 데몬을 이 판으로(upgradeDaemon) — 실물", () => {
     expect(holderPids()).toHaveLength(1);
     const listed = (await json("term", "ls")).data as { sessions: Array<{ name: string; instance?: string; kind?: string }> };
     expect(listed.sessions).toEqual([expect.objectContaining({ name: "fresh", kind: "user", instance: expect.stringMatching(/^[0-9a-f-]{36}$/) })]);
+  }, LONG);
+
+  it.each([["yse", true], ["x", true], ["x", false], ["n", false]] as const)(
+    "첫 전환 리뷰 r1 P0 — 답 %j(Enter %s)는 전환하지 않는다 · 모르는 답은 한 번 더 묻고 · 옛 데몬과 세션(pid·uuid) 그대로", async (answer, enter) => {
+      expect((await oldCli("term", "new", "legacy", "--", "/bin/sh")).code).toBe(0);
+      const [oldDaemon] = daemonPids();
+      const before = await sessions();
+      expect(await upgradeAt("0.16.8", answer, enter)).toEqual(enter ? [ASK, AGAIN] : [ASK]);
+      expect(alive(oldDaemon!)).toBe(true);
+      expect(await sessions()).toEqual(before);
+    }, LONG);
+
+  it("첫 전환 리뷰 r1 P0 — 모르는 답(x) 뒤 다시 물어 n 이면 그때 전환", async () => {
+    expect((await oldCli("term", "new", "legacy", "--", "/bin/sh")).code).toBe(0);
+    const [oldDaemon] = daemonPids();
+    const run = upgradeLive("0.16.8");
+    await run.seen(QUESTION, 1);
+    run.say("x");
+    await run.seen(QUESTION, 2);
+    expect(alive(oldDaemon!)).toBe(true);
+    run.say("n");
+    const result = await run.done;
+    expect(result.outcome).toBe("ready");
+    expect(result.notes).toEqual([ASK, AGAIN, "Switching the AiNecto terminal service on this PC to the new structure…"]);
+    await until(() => !alive(oldDaemon!), "old daemon gone");
   }, LONG);
 
   it("★리뷰 r1 P0-2 — 연결 명령에서 첫 전환에 유지(y) · 비대화면 옛 데몬도 옛 PC 연결(pid·uuid)도 그대로 · «바뀐 것 없음»을 알린다", async () => {

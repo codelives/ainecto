@@ -49,7 +49,7 @@ import {
 } from "../../core/term/e2e";
 import { readFile } from "node:fs/promises";
 import type { CliIO } from "./ainectoCli";
-import { promptLine } from "./destructiveConfirmation";
+import { type ConfirmationIO, promptAnswer, promptLine } from "./destructiveConfirmation";
 import { processGroupAlive, processGroupOf, processGroupUnavailableHint } from "../../core/os/launch";
 import { CliCommandError } from "./errors";
 import { pinBrowser } from "./pairCommand";
@@ -206,8 +206,8 @@ export type DaemonUpgrade = "ready" | "kept-old";
  * term 데몬을 이 판으로 맞춘다({@link daemonPlan} — 세션 유지 구조 3-4·3-6·5절). 판·구조는 살아 있는 바깥에게 묻는다(G4).
  *   handover — 이 판의 바깥을 띄우면 옛 바깥에게서 넘겨받는다. 세션은 닫히지 않아 묻지 않는다.
  *   retire   — holder 말이 모자라고 사용자 세션 0: PC 연결 세션째 holder 를 끝낸다. 뒤의 pcAction 이 새 판으로 다시 띄운다.
- *   switch   — 옛 구조 첫 전환: 열린 세션이 모두 한 번 닫힌다. ★대화형 «유지할까요?»에 n 한 번으로만(세션 0 이어도 — 설계 5절 · 리뷰 r1 P0-2).
- *              비대화·유지(Enter·Y)면 kept-old. 묻는 동안 새 세션이 생겼으면 그것까지 보여 다시 묻는다(리뷰 r1 P0-3).
+ *   switch   — 옛 구조 첫 전환: 열린 세션이 모두 한 번 닫힌다. ★대화형 «유지할까요?»에 Enter 로 끝난 n 으로만(세션 0 이어도 — 설계 5절 · 리뷰 r1 P0-2 ·
+ *              첫 전환 리뷰 r1 P0 — {@link readKeepAnswer}). 비대화·유지(Enter·Y)·모르는 답 두 번·Enter 없는 EOF 면 kept-old. 묻는 동안 새 세션이 생겼으면 그것까지 보여 다시 묻는다(리뷰 r1 P0-3).
  *   옛 구조인데 터미널 세션 안(keep)도 kept-old — 첫 전환을 하지 않으니 연결도 갈지 않는다.
  */
 export async function upgradeDaemon(deps: PcDeps, note: (line: string) => void, destination: string | undefined): Promise<DaemonUpgrade> {
@@ -243,8 +243,8 @@ export async function upgradeDaemon(deps: PcDeps, note: (line: string) => void, 
       let before: readonly ListedSession[] = sessions;
       for (;;) {
         note(switchQuestion(shown));
-        // 기본(Enter·Y) = 유지 · n = 새 구조로 전환(Edwin 11-30 안).
-        if (yes(await promptLine(deps.io, "Keep your open terminal sessions? [Y/n]: "), true)) return "kept-old";
+        // 기본(Enter·Y) = 유지 · Enter 로 끝난 n 만 새 구조로 전환(Edwin 11-30 안 · 리뷰 r1 P0 — 오타가 세션을 닫지 않게).
+        if ((await keepAnswer(deps.io, note)) === "keep") return "kept-old";
         // ★동의한 것과 닫는 것이 같아야 한다 — 묻는 동안 생긴 세션은 보여 주고 다시 묻는다(옛 데몬은 생성을 막을 수 없다).
         const now = await listed(deps);
         const late = now.filter((session) => !before.some((seen) => sameSession(seen, session)));
@@ -258,6 +258,27 @@ export async function upgradeDaemon(deps: PcDeps, note: (line: string) => void, 
       }
     }
   }
+}
+
+/** 첫 전환 «유지할까요?» — 모르는 답이면 한 번 다시 묻고, 그래도 모르면 유지. */
+export async function keepAnswer(io: ConfirmationIO, note: (line: string) => void): Promise<KeepAnswer> {
+  const ask = async (): Promise<KeepAnswer | undefined> => readKeepAnswer(await promptAnswer(io, "Keep your open terminal sessions? [Y/n]: "));
+  const first = await ask();
+  if (first !== undefined) return first;
+  note("Please answer y (keep your sessions) or n (switch and close them).");
+  return (await ask()) ?? "keep";
+}
+
+export type KeepAnswer = "keep" | "switch";
+
+/**
+ * 첫 전환 «유지할까요?» 답 판정 — 세션을 닫는(switch) 것은 Enter 로 끝난 n·no(대소문자 무관) 하나뿐.
+ * 빈 답·y·yes 와 Enter 없이 끝난 입력(EOF)은 유지 · 그 밖은 모름(undefined — 다시 묻는다). 다른 y/N 질문은 {@link yes} 그대로.
+ */
+function readKeepAnswer(answer: { line: string; entered: boolean }): KeepAnswer | undefined {
+  const value = answer.line.trim().toLowerCase();
+  if (!answer.entered || value === "" || value === "y" || value === "yes") return "keep";
+  return value === "n" || value === "no" ? "switch" : undefined;
 }
 
 /** 첫 전환 질문 — 닫힐 세션 이름(PC 연결은 표시) · 0 이면 닫힐 것이 없다고. */
