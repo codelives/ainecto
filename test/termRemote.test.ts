@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -618,29 +618,73 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     expect((await run.done).exitCode).toBe(0);
   }, LONG);
 
-  it("Ryan 11-30 클릭 — 웹 클릭 이름(front 고정값) → 봉인 key → 바깥 → holder → 계산 → PTY → 마우스 켠 앱이 받은 바이트·칸(한글 두 칸 뒤) · 옛 화면 지문은 아무것도 안 누르고 채널 그대로", async () => {
-    // 앱: 전체 화면 + 마우스(1000) + SGR(1006) · 받은 바이트를 뗌(m)까지 모아 화면에 repr 로.
-    const app = "import os,tty; tty.setraw(0); os.write(1, b'\\x1b[?1049h\\x1b[?1000h\\x1b[?1006hready\\r\\n'"
-      + " + '가나 Jump to bottom'.encode() + b'\\r\\n')\ngot=b''\nwhile b'm' not in got: got += os.read(0, 64)\n"
-      + "os.write(1, b'got ' + repr(got).encode() + b'\\r\\n')\nimport time; time.sleep(600)";
-    await ok("term", "new", "click", "--", "python3", "-c", app);
-    await ok("term", "wait", "click", "--match", "Jump", "--timeout", "10");
+  it("Ryan 11-30 클릭 — 웹 클릭 이름(front 고정값) → 봉인 key → 바깥 → holder → 계산 → PTY → 마우스 켠 앱이 받은 바이트 · 리뷰 r1 반례(같은 문구·1016·빈 화면·폭 축소)는 다른 곳을 안 누르고 채널 그대로", async () => {
+    // 앱: 전체 화면 + 마우스(1000) + SGR(1006). 받은 바이트는 화면이 아니라 파일에 한 줄씩(repr) — 화면은 시험이 정한 그대로 둔다.
+    // 받은 글자 x = 아래에 두 줄 더 · p = 1016(픽셀) 켬 · q = 1016 끄고 1006 다시 · 화면 지움 · 커서 3행.
+    const got = join(rig.home, "click-got.txt");
+    const app = "import os,sys,tty\ntty.setraw(0)\nlog=open(sys.argv[1],'ab',0)\nw=lambda b: os.write(1,b)\n"
+      + "w(b'\\x1b[?1049h\\x1b[?1000h\\x1b[?1006h\\x1b[H' + 'ready\\r\\n가나 Jump to bottom\\r\\nOK\\r\\nitem B\\r\\nOK'.encode())\n"
+      + "while True:\n  b=os.read(0,256)\n  log.write(repr(b).encode()+b'\\n')\n"
+      + "  if b'x' in b: w(b'\\x1b[6;1Hitem C\\r\\nmore')\n"
+      + "  if b'p' in b: w(b'\\x1b[?1016h\\x1b[7;1Hpixel')\n"
+      + "  if b'q' in b: w(b'\\x1b[?1016l\\x1b[?1006h\\x1b[2J\\x1b[3;1H')\n";
+    await ok("term", "new", "click", "--", "python3", "-c", app, got);
+    await ok("term", "wait", "click", "--match", "item B", "--timeout", "10");
+    const received = () => (existsSync(got) ? readFileSync(got, "utf8").split("\n").filter((line) => line !== "") : []);
+    /** front terminalClick.ts clickKeyName 과 같은 규칙 — 받은 줄 목록의 index 줄 · 글 위치 → 이름(행 = index − top). */
+    const webClick = (frame: OpenedFrame, index: number, offset: number) =>
+      `click:${frame.view}:${index - frame.top!}:${offset}:${createHash("sha256").update(lines(frame.text)[index] ?? "", "utf8").digest("hex")}`;
+    /** 아무것도 누르지 않았다 — 뒤에 보낸 표지 글자가 그 클릭 뒤 첫 입력(그사이 마우스 바이트가 없다). */
+    const nothingThen = async (frame: OpenedFrame, marker: string) => {
+      const before = received().length;
+      await channel.input("click", frame.instance, marker);
+      await until(() => received().length > before, `marker ${marker}`);
+      expect(received().slice(before)).toEqual([`b'${marker}'`]);
+    };
     const browser = await web();
     const run = start();
     await until(() => fake.ops().includes("open"), "open");
     const channel = await browser.connect();
     channel.watch("click");
-    const shown = await frameWhere(channel, "click", (frame) => frame.text.includes("Jump"), "click frame");
+    const shown = await frameWhere(channel, "click", (frame) => frame.text.includes("item B"), "click frame");
     expect(shown.modes).toMatchObject({ altScreen: true, mouse: true, click: true });
-    // ★front terminalClick.test.ts 와 같은 고정값 — 줄 ["ready","가나 Jump to bottom"] 의 1번 줄 «J»(글 위치 3)를 누름.
-    expect(lines(shown.text)).toEqual(["ready", "가나 Jump to bottom"]);
-    const JUMP_CLICK = "click:0:3:ff8ff5d5610be6ad87cb581916fb254cb91d06da47af33d3ec1e6a07286497f1";
+    expect(lines(shown.text)).toEqual(["ready", "가나 Jump to bottom", "OK", "item B", "OK"]);
+    expect({ view: shown.view, top: shown.top }).toEqual({ view: "a80x24@0", top: 0 });
+    // ★front terminalClick.test.ts 와 같은 고정값 — 1번 줄 «J»(글 위치 3).
+    const JUMP_CLICK = "click:a80x24@0:1:3:ff8ff5d5610be6ad87cb581916fb254cb91d06da47af33d3ec1e6a07286497f1";
+    expect(webClick(shown, 1, 3)).toBe(JUMP_CLICK);
     // 그사이 화면이 바뀐 클릭(다른 줄 글의 지문) — 아무것도 안 누르고(빈 바이트) 채널도 닫지 않는다.
-    await channel.key("click", shown.instance, `click:0:3:${"0".repeat(64)}`);
+    await channel.key("click", shown.instance, `click:a80x24@0:1:3:${"0".repeat(64)}`);
+    await nothingThen(shown, "s");
     await channel.key("click", shown.instance, JUMP_CLICK);
-    // 가(1·2칸) 나(3·4칸) 빈칸(5) J = 6번째 칸 · 2번째 줄 — 누름 M + 뗌 m 만(옛 지문 클릭의 바이트는 없다).
-    const got = await frameWhere(channel, "click", (frame) => frame.text.includes("got "), "app got the click");
-    expect(lines(got.text).find((line) => line.startsWith("got "))).toBe("got b'\\x1b[<0;6;2M\\x1b[<0;6;2m'");
+    // 가(1·2칸) 나(3·4칸) 빈칸(5) J = 6번째 칸 · 2번째 줄 — 누름 M + 뗌 m.
+    await until(() => received().length >= 2, "jump click");
+    expect(received()[1]).toBe("b'\\x1b[<0;6;2M\\x1b[<0;6;2m'");
+    // P0-1 — 위 «OK»(3행)를 누른 이름. 아래에 줄이 늘어도 3행을 누른다(5행의 같은 «OK» 가 아니다).
+    const firstOk = webClick(shown, 2, 0);
+    await channel.input("click", shown.instance, "x");
+    await frameWhere(channel, "click", (frame) => frame.text.includes("more"), "more lines");
+    await channel.key("click", shown.instance, firstOk);
+    await until(() => received().length >= 4, "ok click");
+    expect(received()[3]).toBe("b'\\x1b[<0;1;3M\\x1b[<0;1;3m'");
+    // P0-6 — 1016(픽셀)을 켜면 click: false · 이름을 보내도 아무것도 안 누른다.
+    await channel.input("click", shown.instance, "p");
+    const pixel = await frameWhere(channel, "click", (frame) => frame.text.includes("pixel"), "pixel mode");
+    expect(pixel.modes).toMatchObject({ mouse: true, click: false });
+    await channel.key("click", pixel.instance, webClick(pixel, 2, 0));
+    await nothingThen(pixel, "t");
+    // P0-4 — 글자가 하나도 없는 화면(커서 3행) · 웹이 3행(index 2 = 커서 자리까지 덧댄 줄)을 누르면 3행.
+    await channel.input("click", shown.instance, "q");
+    const empty = await frameWhere(channel, "click", (frame) => frame.text === "" && frame.modes?.click === true, "empty screen");
+    expect({ top: empty.top, cursor: empty.cursor?.row }).toEqual({ top: 0, cursor: 2 });
+    await channel.key("click", empty.instance, webClick(empty, 2, 0));
+    await until(() => received().length >= 8, "empty click");
+    expect(received()[7]).toBe("b'\\x1b[<0;1;3M\\x1b[<0;1;3m'");
+    // P0-3 — 폭을 줄인 뒤 옛 화면에서 만든 이름은 누르지 않는다.
+    await channel.resize("click", empty.instance, 40, 24);
+    await frameWhere(channel, "click", (frame) => frame.view === "a40x24@0", "narrow");
+    await channel.key("click", empty.instance, webClick(empty, 2, 0));
+    await nothingThen(empty, "u");
     expect(channel.closedReason()).toBeUndefined();
     run.stop.abort();
     expect((await run.done).exitCode).toBe(0);

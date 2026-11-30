@@ -16,6 +16,9 @@ export interface OpenedFrame {
   styles?: Record<string, unknown>[];
   runs?: number[][];
   cursor?: { row: number; col: number };
+  /** 본 화면·화면 첫 행(0.16.9 계산) — 웹 클릭 이름이 싣는다. */
+  view?: string;
+  top?: number;
   instance: string;
   executedThrough: number;
 }
@@ -179,6 +182,8 @@ export class WebChannel {
         ...(body.styles ? { styles: body.styles as Record<string, unknown>[] } : {}),
         ...(body.runs ? { runs: body.runs as number[][] } : {}),
         ...(body.cursor ? { cursor: body.cursor as { row: number; col: number } } : {}),
+        ...(typeof body.view === "string" ? { view: body.view } : {}),
+        ...(typeof body.top === "number" ? { top: body.top } : {}),
         instance: String(body.instance),
         executedThrough: Number(body.executedThrough),
       });

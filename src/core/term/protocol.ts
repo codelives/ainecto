@@ -363,7 +363,7 @@ export function appliedSize(data: unknown): { cols: number; rows: number } | und
   return undefined;
 }
 
-/** `read` 응답의 화면 모드 — 옛 데몬이면 칸이 없어 undefined. mouse 는 그보다 새 데몬만, click(클릭 이름을 아는 계산)은 0.16.9 계산부터 준다(없으면 빼고 돌려준다). */
+/** `read` 응답의 화면 모드 — 옛 데몬이면 칸이 없어 undefined. mouse 는 그보다 새 데몬만, click(지금 클릭을 앱에 보낼 수 있음)은 0.16.9 계산부터 준다(없으면 빼고 돌려준다). */
 export function readModes(data: unknown): { altScreen: boolean; appCursor: boolean; bracketedPaste: boolean; mouse?: boolean; click?: boolean } | undefined {
   if (!data || typeof data !== "object" || !("modes" in data)) return undefined;
   const modes = data.modes;
@@ -380,10 +380,10 @@ export function readModes(data: unknown): { altScreen: boolean; appCursor: boole
 
 /**
  * `read`(styles) 응답의 글자 속성 — 줄마다 구간이 하나씩 있어야 쓴다(모양이 어긋나면 undefined → 글자만 보낸다). 옛 데몬은 칸이 없다.
- * 구간·커서의 값은 데몬이 만든 것을 그대로 옮긴다(웹이 다시 검사한다).
+ * 구간·커서의 값은 데몬이 만든 것을 그대로 옮긴다(웹이 다시 검사한다). 본 화면(view)·화면 첫 행(top)은 0.16.9 계산부터 — 둘 다 있을 때만 옮긴다(웹 클릭).
  */
 export function readStyles(data: unknown, lineCount: number):
-  { styles: CellStyle[]; runs: number[][]; cursor?: ScreenCursor } | undefined {
+  { styles: CellStyle[]; runs: number[][]; cursor?: ScreenCursor; view?: string; top?: number } | undefined {
   if (!data || typeof data !== "object" || !("styles" in data) || !("runs" in data)) return undefined;
   const { styles, runs } = data;
   if (!Array.isArray(styles) || !styles.every((style) => style && typeof style === "object" && !Array.isArray(style))) return undefined;
@@ -392,7 +392,9 @@ export function readStyles(data: unknown, lineCount: number):
   const cursor = "cursor" in data ? data.cursor : undefined;
   const at = cursor && typeof cursor === "object" && "row" in cursor && "col" in cursor
     && Number.isInteger(cursor.row) && Number.isInteger(cursor.col) ? { row: cursor.row as number, col: cursor.col as number } : undefined;
-  return { styles: styles as CellStyle[], runs: runs as number[][], ...(at ? { cursor: at } : {}) };
+  const view = "view" in data && typeof data.view === "string" ? data.view : undefined;
+  const top = "top" in data && Number.isInteger(data.top) ? data.top as number : undefined;
+  return { styles: styles as CellStyle[], runs: runs as number[][], ...(at ? { cursor: at } : {}), ...(view !== undefined && top !== undefined ? { view, top } : {}) };
 }
 
 /** `read`·`new` 응답의 세션 인스턴스 id — 옛 데몬이면 칸이 없어 undefined. */

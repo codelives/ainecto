@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { IBuffer, IBufferCell, IModes, Terminal } from "@xterm/headless";
+import type { IBuffer, IBufferCell, IBufferLine, IModes, Terminal } from "@xterm/headless";
 import type { ClickTarget } from "./keys";
 
 /**
@@ -53,6 +53,10 @@ export interface StyledScreen {
   styles: CellStyle[];
   runs: number[][];
   cursor?: ScreenCursor;
+  /** 화면 첫 행의 줄 번호(돌려준 줄 목록 기준 — 위를 덜어 냈으면 음수) — 원격 웹이 클릭한 줄을 «화면 위에서 몇째 행»으로 바꾼다. */
+  top: number;
+  /** 본 화면({@link screenView}) — 계산 모듈이 붙인다. 원격 웹 클릭 이름이 그대로 되돌려 준다. */
+  view?: string;
 }
 
 export function styledScreen(buffer: IBuffer, rows: number, range: ReadRange, cursorVisible: boolean): StyledScreen {
@@ -96,12 +100,14 @@ export function styledScreen(buffer: IBuffer, rows: number, range: ReadRange, cu
   let kept = lines.length;
   while (kept > 0 && lines[kept - 1] === "") kept -= 1;
   const from = range.lines === undefined ? 0 : Math.max(0, kept - range.lines);
-  const cursorRow = buffer.baseY + buffer.cursorY - start - from;
+  const top = buffer.baseY - start - from;
+  const cursorRow = top + buffer.cursorY;
   return {
     lines: lines.slice(from, kept),
     styles,
     runs: runs.slice(from, kept),
     ...(cursorVisible && cursorRow >= 0 ? { cursor: { row: cursorRow, col: cursorColumn(buffer, cell) } } : {}),
+    top,
   };
 }
 
@@ -111,33 +117,52 @@ export function lineHash(text: string): string {
 }
 
 /**
- * 클릭 대상 → 지금 화면의 칸(0부터). 줄 = {@link styledScreen} 과 같은 규칙(화면 끝까지 · 뒤쪽 빈 줄 걷음)의 마지막 줄에서 위로 `fromBottom` 째 —
- * 보이는 화면 밖(지난 줄)이거나 그 줄 글의 지문이 다르면(그사이 화면이 바뀜) undefined. 칸 = 줄 글 위치를 xterm 칸을 걸어 되돌린 것
- * ({@link cursorColumn} 의 역 — 넓은 글자는 첫 칸, 글 뒤는 한 글자 = 한 칸).
+ * 본 화면 — 버퍼 종류(a = alt · n = 일반) · 크기 · 스크롤 위치(baseY). 원격 웹 클릭은 이 값이 그대로일 때만 누른다(alt 전환·크기 변경·스크롤이 끼면
+ * 누르지 않는다 — 리뷰 r1 P0-1). ★키 이름 정규화(소문자·`+`→`-`)에 바뀌지 않는 글자만 쓴다.
+ */
+export function screenView(buffer: IBuffer, cols: number, rows: number): string {
+  return `${buffer.type === "alternate" ? "a" : "n"}${cols}x${rows}@${buffer.baseY}`;
+}
+
+/**
+ * 클릭 대상 → 지금 화면의 칸(0부터). 본 화면이 지금과 다르거나 · 행이 화면 밖이거나 · 그 행 글의 지문이 다르거나(그사이 화면이 바뀜) ·
+ * 칸이 지금 너비 밖이면 undefined. 칸 = 줄 글 위치를 xterm 칸을 걸어 되돌린 것({@link cursorColumn} 의 역 — 넓은 글자는 첫 칸, 글 뒤는 한 글자 = 한 칸).
  */
 export function clickCell(buffer: IBuffer, cols: number, rows: number, target: ClickTarget): { col: number; row: number } | undefined {
-  let bottom = buffer.baseY + rows - 1;
-  while (bottom >= 0 && (buffer.getLine(bottom)?.translateToString(true) ?? "") === "") bottom -= 1;
-  const index = bottom - target.fromBottom;
-  const row = index - buffer.baseY;
-  if (row < 0 || row >= rows) return undefined;
-  const line = buffer.getLine(index);
+  const { row } = target;
+  if (screenView(buffer, cols, rows) !== target.view || row < 0 || row >= rows) return undefined;
+  const line = buffer.getLine(buffer.baseY + row);
   const text = line?.translateToString(true) ?? "";
   if (lineHash(text) !== target.lineHash) return undefined;
-  const cell = buffer.getNullCell();
+  const col = textColumn(line, text, target.offset, buffer.getNullCell());
+  return col < cols ? { col, row } : undefined;
+}
+
+/** 줄 글 위치 → 칸. 글 뒤는 한 글자 = 한 칸(넓은 글자로 끝난 줄은 둘째 칸을 건너 센다). */
+function textColumn(line: IBufferLine | undefined, text: string, target: number, cell: IBufferCell): number {
   let offset = 0;
   let column = 0;
   for (; line && column < line.length && offset < text.length; column += 1) {
     line.getCell(column, cell);
     if (cell.getWidth() === 0) continue;
     const length = (cell.getChars() || " ").length;
-    if (target.offset < offset + length) return { col: column, row };
+    if (target < offset + length) return column;
     offset += length;
   }
-  // 넓은 글자로 끝난 줄 — 둘째 칸(0 글자)을 건너 글 뒤 첫 칸에서 센다.
   while (line && column < line.length && (line.getCell(column, cell), cell.getWidth() === 0)) column += 1;
-  const col = column + (target.offset - offset);
-  return col < cols ? { col, row } : undefined;
+  return column + (target - offset);
+}
+
+/**
+ * xterm 이 지금 마우스를 어떤 인코딩으로 적는가(`DEFAULT` · `SGR` · `SGR_PIXELS` …) — 공개 API 에 없어 내부 칸을 읽는다. 못 읽으면 undefined(클릭을 보내지 않는다).
+ * ★판은 계산 모듈의 xterm 판으로 묶이고, 자기 시험(compute checks)이 이 값으로 클릭 바이트를 맞춰 본다 — 칸이 사라지면 시험이 떨어져 holder 가 그 모듈을 쓰지 않는다.
+ * holder 의 파서 훅(sgrMouse)은 1016 을 모르고 1016 끔도 못 본다 — 클릭은 xterm 자신의 값을 본다(휠은 0.16.3 호환대로 둔다).
+ */
+export function mouseEncoding(terminal: Terminal): string | undefined {
+  const core: unknown = Reflect.get(terminal, "_core");
+  const service: unknown = core && typeof core === "object" ? Reflect.get(core, "coreMouseService") : undefined;
+  const encoding: unknown = service && typeof service === "object" ? Reflect.get(service, "activeEncoding") : undefined;
+  return typeof encoding === "string" ? encoding : undefined;
 }
 
 /** 커서 칸 → 그 줄 글의 위치(넓은 글자의 둘째 칸은 0 글자, 빈칸은 한 글자). */

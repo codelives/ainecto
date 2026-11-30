@@ -231,7 +231,8 @@ export class RemoteViewer {
       let box: { n: number; c: string };
       try {
         box = await this.deps.seal({
-          d: frame.d, ...sealed, ...(frame.runs ? { runs: frame.runs } : {}), ...(frame.cursor ? { cursor: frame.cursor } : {}), executedThrough,
+          d: frame.d, ...sealed, ...(frame.runs ? { runs: frame.runs } : {}), ...(frame.cursor ? { cursor: frame.cursor } : {}),
+          ...(frame.view !== undefined && frame.top !== undefined ? { view: frame.view, top: frame.top } : {}), executedThrough,
         });
       } catch (error) {
         this.stop();

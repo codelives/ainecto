@@ -14,7 +14,11 @@ export interface ScreenFrame {
   runs?: number[][];
   /** 커서 — 줄 번호는 덜어 낸 뒤의 번호. 덜어 낸 줄에 있었으면 없다. */
   cursor?: ScreenCursor;
-  /** 글자·속성·커서의 sha256 — 바뀐 때만 올린다. */
+  /** 본 화면 — 웹 클릭 이름이 그대로 되돌려 준다(screen.screenView). 0.16.9 계산부터. */
+  view?: string;
+  /** 화면 첫 행의 줄 번호 — 덜어 낸 뒤의 번호(음수일 수 있다). view 와 함께만. */
+  top?: number;
+  /** 글자·속성·커서·본 화면의 sha256 — 바뀐 때만 올린다. */
   hash: string;
   /** 본문 상한에 맞추려고 위(오래된 쪽)에서 덜어 낸 줄 수. */
   dropped: number;
@@ -25,6 +29,8 @@ export interface ScreenAttributes {
   styles: CellStyle[];
   runs: number[][];
   cursor?: ScreenCursor;
+  view?: string;
+  top?: number;
 }
 
 /**
@@ -38,8 +44,11 @@ export function screenFrame(lines: readonly string[], maxD: number, attributes?:
   const runSizes = runs ? runs.map((row) => JSON.stringify(row).length + 1) : [];
   let start = 0;
   let bytes = sizes.reduce((sum, size) => sum + size, 0) + Math.max(0, lines.length - 1) * 2;
-  // `,"runs":[` + `]` 와 `,"cursor":{"row":…,"col":…}` 를 가장 길게.
-  const fixed = runs ? 10 + CURSOR_BYTES : 0;
+  // `,"runs":[` + `]` 와 `,"cursor":{"row":…,"col":…}` 와 `,"view":…,"top":…` 를 가장 길게.
+  const viewBytes = attributes?.view !== undefined && attributes.top !== undefined
+    ? Buffer.byteLength(JSON.stringify({ view: attributes.view, top: -(2 ** 32 - 1) }), "utf8")
+    : 0;
+  const fixed = runs ? 10 + CURSOR_BYTES + viewBytes : 0;
   let runBytes = runSizes.reduce((sum, size) => sum + size, 0);
   while (start < lines.length && base64Length(bytes) + fixed + runBytes > maxD) {
     bytes -= (sizes[start] ?? 0) + (start < lines.length - 1 ? 2 : 0);
@@ -50,12 +59,14 @@ export function screenFrame(lines: readonly string[], maxD: number, attributes?:
   const kept = runs?.slice(start);
   const cursorRow = attributes?.cursor ? attributes.cursor.row - start : -1;
   const cursor = attributes?.cursor && cursorRow >= 0 ? { row: cursorRow, col: attributes.cursor.col } : undefined;
+  const at = kept && attributes?.view !== undefined && attributes.top !== undefined ? { view: attributes.view, top: attributes.top - start } : undefined;
   const hash = createHash("sha256").update(text, "utf8");
-  if (kept) hash.update(JSON.stringify([attributes?.styles, kept, cursor ?? null]), "utf8");
+  if (kept) hash.update(JSON.stringify([attributes?.styles, kept, cursor ?? null, ...(at ? [at] : [])]), "utf8");
   return {
     d: Buffer.from(text, "utf8").toString("base64"),
     ...(kept ? { runs: kept } : {}),
     ...(cursor ? { cursor } : {}),
+    ...(at ?? {}),
     hash: hash.digest("hex"),
     dropped: start,
   };
