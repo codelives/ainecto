@@ -352,9 +352,9 @@ async function withRegistration(deps: PcDeps, key: string, userId: string, code:
 }
 
 /**
- * 브라우저 자동 등록(설계 auto-register-0.15.2 §1·§1-1·§2·§4·§11) — 대화형 · 터미널 세션 밖 · 원격 허용일 때. 이 PC 에 등록한 브라우저가 0 일 때만.
- * 이미 있으면 묻지 않고 안내 한 줄(«다른 브라우저는 등록된 브라우저에서 허용») — KAN-1615, Ryan 11-27 «묻지 않고 안내»
- * (0.15.3 결재 c8558683 의 «[y/N] 기본 N» 질문을 바꿈).
+ * 브라우저 자동 등록(설계 auto-register-0.15.2 §1·§1-1·§2·§4·§11) — 대화형 · 터미널 세션 밖 · 원격 허용일 때(= PC 앞 · `pc run` 자동 재기동은 세션 안이라 해당 없음).
+ * 등록한 브라우저가 이미 있어도 묻지 않고 한 번 연다 · 다른 등록은 그대로 — KAN-1738, Ryan 12-02 «다시 등록 길 열기»(KAN-1615 «묻지 않고 안내»를 바꿈):
+ * 등록 브라우저가 핀을 잃으면(저장소 지움·pcId 바뀜) 허용해 줄 브라우저가 없어 빠져나갈 길이 없었다. 이미 이 PC 를 믿는 브라우저인지는 웹이 본다(TerminalPairing).
  * ssh 처럼 브라우저를 못 여는 곳에서는 등록한 브라우저가 0 일 때만 안내 한 줄(이미 있으면 조용히 끝낸다).
  * 일회용 비밀 S(32바이트)를 만들어 `https://<엔드포인트 origin>/api/v1/public/term-register#1.<pcId>.<tag>.<S>` 를 기본 브라우저로 열고
  * (분석 도구 없는 api 페이지 — S 를 앱 주소에 싣지 않는다), 같은 S 로
@@ -378,10 +378,6 @@ export async function registerBrowserOnStart(
   const noBrowser = "This PC can't open a browser here (for example over ssh). Run `npx -y ainecto@latest` in a terminal on this PC's own screen to register your browser.";
   if (register.overSsh) {
     if (registered === 0) note(noBrowser);
-    return;
-  }
-  if (registered > 0) {
-    note(`This PC trusts ${registered} browser${registered === 1 ? "" : "s"}. To use another browser, allow it from a registered browser.`);
     return;
   }
   const userId = transcriptUserId(account.userId);
@@ -428,12 +424,14 @@ export async function registerBrowserOnStart(
   }
   const { browser, doneError } = outcome;
   if (doneError !== undefined) {
-    // ★핀을 거둔다 — 남기면 등록 브라우저가 1 로 남아 `ainecto` 를 다시 실행해도 자동 등록이 돌지 않는다(그 브라우저는 PC 를 믿지 않는다).
+    // ★핀을 거둔다 — 그 브라우저는 done 을 못 받아 이번 등록을 믿지 않는다. 같은 브라우저의 이전 등록이 있었으면 그것을 되살린다
+    //   (KAN-1738 — 등록 브라우저가 있어도 열게 되어, 다시 등록이 실패하면 원래 믿음까지 지우던 것을 막는다).
+    const before = stored?.browsers.find((item) => item.keyId === browser.keyId);
     await updatePcKeys(deps.keysPath, (keys) => {
       const current = keys.accounts[account.key];
       if (!current?.browsers.some((item) => item.keyId === browser.keyId && item.pairedAt === writtenAt)) return undefined;
-      return { accounts: { ...keys.accounts, [account.key]: { ...current,
-        browsers: current.browsers.filter((item) => !(item.keyId === browser.keyId && item.pairedAt === writtenAt)) } } };
+      const kept = current.browsers.filter((item) => !(item.keyId === browser.keyId && item.pairedAt === writtenAt));
+      return { accounts: { ...keys.accounts, [account.key]: { ...current, browsers: before ? [...kept, before] : kept } } };
     });
     note(`The browser "${browser.name}" did not get the confirmation (${doneError}), so nothing was kept. ${REGISTER_AGAIN}`);
     return;

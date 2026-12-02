@@ -52,7 +52,8 @@ async function approve(remoteTerminal = true): Promise<string> {
 
 /** 연 주소를 받아 S 로 움직이는 브라우저 + 중계. */
 function secretBrowser() {
-  const state: { url?: string; done: boolean; macP: boolean } = { done: false, macP: false };
+  /** browserKey = 이 브라우저의 서명 키 — 처음 offer 때 만들고, 같은 브라우저가 다시 등록하는 시험은 미리 채운다. */
+  const state: { url?: string; done: boolean; macP: boolean; browserKey?: Awaited<ReturnType<typeof generateSigningJwk>> } = { done: false, macP: false };
   let commit: Uint8Array | undefined;
   let pcPub: Uint8Array | undefined;
   let transcript: Uint8Array | undefined;
@@ -65,7 +66,8 @@ function secretBrowser() {
       const [version, , , s] = (state.url?.split("#")[1] ?? "").split(".");
       if (version !== "1" || !s) throw new Error("bad register url");
       keys = await registerKeys(new Uint8Array(Buffer.from(s, "base64url")));
-      ownPub = publicRawFromJwk(publicJwkOf(await generateSigningJwk()));
+      state.browserKey ??= await generateSigningJwk();
+      ownPub = publicRawFromJwk(publicJwkOf(state.browserKey));
       const keyId = await browserKeyIdOf(ownPub);
       const name = "Chrome · macOS";
       const macB = await registerOfferMac(keys.browser, { userId: USER_ID.toLowerCase(), pcId: (state.url?.split("#")[1] ?? "").split(".")[1] ?? "",
@@ -166,24 +168,37 @@ describe("브라우저 자동 등록 — registerBrowserOnStart(§1-1 조건 넷
     await nothing(deps());
   });
 
-  it("KAN-1615(Ryan 11-27 «묻지 않고 안내» — 0.15.3 결재 c8558683 의 [y/N] 질문을 바꿈) — 등록한 브라우저가 이미 있으면 묻지 않고 안내 한 줄 · 열지 않음", async () => {
-    await approve();
+  // KAN-1738(Ryan 12-02 «다시 등록 길 열기») — 등록한 브라우저가 있어도 PC 앞(대화형·ssh 아님·세션 밖)이면 묻지 않고 자동 등록을 한 번 연다.
+  //   전에는 «This PC trusts N browser…» 한 줄뿐이라, 그 등록 브라우저가 핀을 잃으면(저장소 지움·pcId 바뀜) 빠져나갈 길이 없었다.
+  it("KAN-1738 — 다른 브라우저 등록이 있어도 PC 앞이면 묻지 않고 자동 등록을 연다 · 기존 등록은 그대로 둔다", async () => {
+    const pcId = await approve();
     const pcKey = await generateSigningJwk();
     await updatePcKeys(keysPath(), (keys) => withBrowser(keys, KEY, pcKey,
-      { keyId: "c0495cf983e314e307b0406063614409", publicJwk: publicJwkOf(pcKey), name: "Safari · macOS", pairedAt: "2026-11-22T00:00:00Z" }));
-    const one = deps({}, {}, "y");
-    await registerBrowserOnStart(one.deps, { key: KEY, userId: USER_ID });
-    expect(one.err(), "입력을 읽지 않는다 — y 를 쳐도 열지 않음").toBe("This PC trusts 1 browser. To use another browser, allow it from a registered browser.\n");
-    expect(one.opened).toEqual([]);
+      { keyId: "d0495cf983e314e307b0406063614409", publicJwk: publicJwkOf(pcKey), name: "Chrome · Windows", pairedAt: "2026-11-23T00:00:00Z" }));
+    const run = deps();
+    await registerBrowserOnStart(run.deps, { key: KEY, userId: USER_ID });
+    expect(run.opened).toHaveLength(1);
+    expect(run.opened[0]).toContain(`#1.${pcId}.`);
+    expect(run.err()).not.toContain("trusts");
+    expect(run.browser.state.done).toBe(true);
+    const stored = (await loadPcKeys(keysPath())).accounts[KEY];
+    expect(stored?.browsers.map((item) => item.name)).toEqual(["Chrome · Windows", "Chrome · macOS"]);
+    expect(stored?.pcKey.d, "PC 키는 그대로 — 다른 브라우저의 핀이 깨지지 않는다").toBe(pcKey.d);
+    expect(run.out()).toContain('Registered "Chrome · macOS"');
+  });
 
-    const pcKey2 = await generateSigningJwk();
-    await updatePcKeys(keysPath(), (keys) => withBrowser(keys, KEY, pcKey2,
-      { keyId: "d0495cf983e314e307b0406063614409", publicJwk: publicJwkOf(pcKey2), name: "Chrome · Windows", pairedAt: "2026-11-23T00:00:00Z" }));
-    const two = deps();
-    await registerBrowserOnStart(two.deps, { key: KEY, userId: USER_ID });
-    expect(two.err()).toBe("This PC trusts 2 browsers. To use another browser, allow it from a registered browser.\n");
-    expect(two.opened).toEqual([]);
-    expect((await loadPcKeys(keysPath())).accounts[KEY]?.browsers.map((item) => item.name)).toEqual(["Safari · macOS", "Chrome · Windows"]);
+  it("KAN-1738 — 이미 등록된 브라우저가 다시 등록하다 done 을 못 보내면 그 브라우저의 원래 등록을 되살린다(지우지 않는다)", async () => {
+    await approve();
+    const run = deps();
+    await registerBrowserOnStart(run.deps, { key: KEY, userId: USER_ID });
+    const first = (await loadPcKeys(keysPath())).accounts[KEY]?.browsers ?? [];
+    expect(first).toHaveLength(1);
+    const again = deps({}, { now: () => new Date("2026-12-02T09:00:00Z") });
+    again.browser.state.browserKey = run.browser.state.browserKey; // 같은 브라우저(같은 키 → 같은 keyId)
+    again.browser.transport.done = async () => { throw new Error("relay closed"); };
+    await registerBrowserOnStart(again.deps, { key: KEY, userId: USER_ID });
+    expect(again.opened).toHaveLength(1);
+    expect((await loadPcKeys(keysPath())).accounts[KEY]?.browsers).toEqual(first);
   });
 
   it("ssh 이거나 브라우저를 못 열면 — «PC 화면의 터미널에서 npx 다시» 한 줄만(pair 아님 · 종료 없음 · 던지지 않음)", async () => {
