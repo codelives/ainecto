@@ -35,7 +35,7 @@ import { listedSessions, readLines, sessionInstance, type ListedSession } from "
 import { waitForMatch } from "../../core/term/wait";
 import { isNodeError } from "../../core/fs/privateFiles";
 import { serveStartLines } from "../../core/agent/log";
-import { loadPcKeys, updatePcKeys, withoutBrowser, withoutEndpointKeys, type PcGroup } from "../../core/pc/pcKeys";
+import { loadPcKeys, updatePcKeys, withoutBrowser, withoutEndpointKeys, type PairedBrowser, type PcGroup } from "../../core/pc/pcKeys";
 import { runPairing, type PairOutcome, type PairTransport } from "../../core/pc/pcPairing";
 import {
   generateSigningJwk,
@@ -386,6 +386,8 @@ export async function registerBrowserOnStart(
   let outcome: PairOutcome;
   /** 이 시도가 쓴 핀의 시각 — 되돌릴 때 이 항목만 거둔다(그 사이 새 기기 허용으로 다시 쓰인 같은 키는 남긴다). */
   let writtenAt = "";
+  /** 이 시도의 핀이 같은 잠금 안에서 덮어쓴 같은 브라우저의 직전 행 — 거둘 때 이것을 되살린다(KAN-1738 리뷰 r1 P0-1). */
+  let replaced: PairedBrowser | undefined;
   try {
     const tag = await registerTag((await registerKeys(secret)).account, userId);
     const url = `${new URL(deps.endpoint).origin}${REGISTER_PATH}#${registerFragment({ pcId: settings.pcId, tag, secret })}`;
@@ -406,7 +408,9 @@ export async function registerBrowserOnStart(
       pcKey,
       transport: await register.transport(settings.pcId),
       confirm: { kind: "secret", secret },
-      pin: (browser) => pinBrowser({ keysPath: deps.keysPath, key: account.key, pcKey, browser, now: pinnedAt }),
+      pin: async (browser) => {
+        replaced = await pinBrowser({ keysPath: deps.keysPath, key: account.key, pcKey, browser, now: pinnedAt });
+      },
       waitMs: register.waitMs,
       cancel: interrupt.signal,
     });
@@ -424,14 +428,14 @@ export async function registerBrowserOnStart(
   }
   const { browser, doneError } = outcome;
   if (doneError !== undefined) {
-    // ★핀을 거둔다 — 그 브라우저는 done 을 못 받아 이번 등록을 믿지 않는다. 같은 브라우저의 이전 등록이 있었으면 그것을 되살린다
+    // ★핀을 거둔다 — 그 브라우저는 done 을 못 받아 이번 등록을 믿지 않는다. 이 핀이 덮어쓴 같은 브라우저의 직전 행이 있었으면 그것을 되살린다
     //   (KAN-1738 — 등록 브라우저가 있어도 열게 되어, 다시 등록이 실패하면 원래 믿음까지 지우던 것을 막는다).
-    const before = stored?.browsers.find((item) => item.keyId === browser.keyId);
+    //   ★직전 행은 핀을 쓴 잠금 안에서 잡은 것(replaced) — 브라우저를 열기 전에 읽은 행(stored)이면 그사이 다른 실행이 끝낸 같은 브라우저 등록을 지운다(리뷰 r1 P0-1).
     await updatePcKeys(deps.keysPath, (keys) => {
       const current = keys.accounts[account.key];
       if (!current?.browsers.some((item) => item.keyId === browser.keyId && item.pairedAt === writtenAt)) return undefined;
       const kept = current.browsers.filter((item) => !(item.keyId === browser.keyId && item.pairedAt === writtenAt));
-      return { accounts: { ...keys.accounts, [account.key]: { ...current, browsers: before ? [...kept, before] : kept } } };
+      return { accounts: { ...keys.accounts, [account.key]: { ...current, browsers: replaced ? [...kept, replaced] : kept } } };
     });
     note(`The browser "${browser.name}" did not get the confirmation (${doneError}), so nothing was kept. ${REGISTER_AGAIN}`);
     return;

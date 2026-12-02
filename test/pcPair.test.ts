@@ -103,7 +103,7 @@ async function registerOnce(own?: EcPrivateJwk) {
   const pcKey = await pcKeyOf();
   const result = runPairing({
     userId: USER_ID.toLowerCase(), pcId: PC_ID, pcKey, transport: browser.transport, confirm: { kind: "secret", secret: browser.secret }, waitMs: 10_000,
-    pin: (matched) => pinBrowser({ keysPath: keysPath(), key: KEY, pcKey, browser: matched, now: NOW }),
+    pin: async (matched) => { await pinBrowser({ keysPath: keysPath(), key: KEY, pcKey, browser: matched, now: NOW }); },
   });
   return { browser, result, keyId: browser.keyId };
 }

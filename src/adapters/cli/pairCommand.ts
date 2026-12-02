@@ -67,9 +67,12 @@ export async function executePair(deps: PairDeps, argv: string[]): Promise<numbe
  * ★짝짓는 동안 다른 실행이 이 계정의 PC 키를 바꿨으면 저장하지 않는다(브라우저가 받은 키와 어긋난다).
  * ★이 브라우저(같은 keyId)의 철회가 아직 끝나지 않았으면 저장하지 않는다 — 그 철회의 완료가 이 핀의 나중 철회까지 끝난 것으로
  *   치우지 않게(리뷰 impl-4 #2). 던지면 done 을 보내지 않으니 브라우저는 PC 핀을 저장하지 않는다.
+ * 돌려주는 값 = 같은 잠금 안에서 이 핀이 덮어쓴 같은 브라우저(keyId)의 직전 행(없으면 undefined) — done 실패로 거둘 때 되살릴 행
+ *   (브라우저를 열기 전에 읽은 행이 아니다: 그사이 다른 실행이 끝낸 같은 브라우저 등록을 지우지 않게 · KAN-1738 리뷰 r1 P0-1).
  */
-export async function pinBrowser(input: { keysPath: string; key: string; pcKey: EcPrivateJwk; browser: MatchedBrowser; now: Date }): Promise<void> {
+export async function pinBrowser(input: { keysPath: string; key: string; pcKey: EcPrivateJwk; browser: MatchedBrowser; now: Date }): Promise<PairedBrowser | undefined> {
   const { key, pcKey, browser } = input;
+  let replaced: PairedBrowser | undefined;
   await updatePcKeys(input.keysPath, (latest) => {
     const stored = latest.accounts[key]?.pcKey;
     if (stored && stored.d !== pcKey.d) {
@@ -79,8 +82,10 @@ export async function pinBrowser(input: { keysPath: string; key: string; pcKey: 
       throw new CliCommandError("PAIR_REMOVE_PENDING", `This browser's earlier removal has not finished. Nothing was saved — `
         + `run \`ainecto pair --remove ${browser.keyId}\` first, then \`npx -y ainecto@latest\` again.`);
     }
+    replaced = latest.accounts[key]?.browsers.find((item) => item.keyId === browser.keyId);
     return withBrowser(latest, key, pcKey, { ...browser, pairedAt: input.now.toISOString() });
   });
+  return replaced;
 }
 
 async function listBrowsers(deps: PairDeps): Promise<number> {

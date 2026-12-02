@@ -201,6 +201,35 @@ describe("브라우저 자동 등록 — registerBrowserOnStart(§1-1 조건 넷
     expect((await loadPcKeys(keysPath())).accounts[KEY]?.browsers).toEqual(first);
   });
 
+  // 리뷰 r1 P0-1 — A 가 브라우저를 연 뒤 B(같은 PC 의 다른 실행)가 같은 브라우저를 먼저 등록·완료하고, A 가 같은 키를 쓰고 done 에 실패하면
+  //   A 는 자기가 덮어쓴 B 의 행으로 되돌린다(브라우저를 열기 전에 읽은 «없음»으로 되돌려 B 의 성공을 지우지 않는다).
+  it("KAN-1738 — 다른 실행이 그사이 같은 브라우저 등록을 끝냈으면 이 시도의 done 실패가 그 등록을 지우지 않는다", async () => {
+    await approve();
+    const pcKey = await generateSigningJwk();
+    await updatePcKeys(keysPath(), (keys) => withBrowser(keys, KEY, pcKey,
+      { keyId: "d0495cf983e314e307b0406063614409", publicJwk: publicJwkOf(pcKey), name: "Chrome · Windows", pairedAt: "2026-11-23T00:00:00Z" }));
+    const browserKey = await generateSigningJwk(); // 같은 브라우저(같은 키 → 같은 keyId)
+    const a = deps({}, { now: () => new Date("2026-12-02T09:00:05Z") });
+    const b = deps({}, { now: () => new Date("2026-12-02T09:00:01Z") });
+    a.browser.state.browserKey = browserKey;
+    b.browser.state.browserKey = browserKey;
+    a.browser.transport.done = async () => { throw new Error("relay closed"); };
+    const openA = a.deps.register!.openBrowser;
+    a.deps.register!.openBrowser = async (url) => {
+      await openA(url);
+      await registerBrowserOnStart(b.deps, { key: KEY, userId: USER_ID }); // A 가 브라우저를 연 사이 B 가 끝난다
+    };
+    await registerBrowserOnStart(a.deps, { key: KEY, userId: USER_ID });
+    expect(b.out()).toContain('Registered "Chrome · macOS"');
+    expect(a.err()).toContain("did not get the confirmation (relay closed)");
+    const stored = (await loadPcKeys(keysPath())).accounts[KEY];
+    expect(stored?.browsers.map((item) => [item.name, item.pairedAt])).toEqual([
+      ["Chrome · Windows", "2026-11-23T00:00:00Z"],
+      ["Chrome · macOS", "2026-12-02T09:00:01.000Z"],
+    ]);
+    expect(stored?.pcKey.d).toBe(pcKey.d);
+  });
+
   it("ssh 이거나 브라우저를 못 열면 — «PC 화면의 터미널에서 npx 다시» 한 줄만(pair 아님 · 종료 없음 · 던지지 않음)", async () => {
     await approve();
     const ssh = deps({}, { overSsh: true });
