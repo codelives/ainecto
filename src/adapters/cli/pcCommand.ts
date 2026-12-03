@@ -453,9 +453,27 @@ function withNotes(deps: PcDeps, notes: readonly string[], code: number): number
   return code;
 }
 
-/** pc 세션을 띄우고 «연결됨»을 기다린다 — start·갈아끼우기·원격 설정 반영이 같은 길. */
+/**
+ * pc 세션을 띄우고 «연결됨»을 기다린다 — start·갈아끼우기·원격 설정 반영이 같은 길.
+ * ★같이 친 다른 start 가 그 이름을 먼저 잡았으면(TERM_SESSION_EXISTS · W46) 실패가 아니다 — 그 PC 연결 세션의 결과를 같이 기다린다.
+ *   holder 는 띄우는 동안 이름만 잡고 목록에는 아직 없다 — 목록에 없으면 {@link STOP_CONFIRM_POLL_MS} 뒤 다시(먼저 잡은 쪽이 실패했으면
+ *   이쪽이 띄운다) · 기한(readyDeadlineMs)까지. 같은 이름이 PC 연결이 아니면(사람이 만든 세션) 그 오류 그대로.
+ */
 async function launchPc(deps: PcDeps): Promise<number> {
-  return reportOutcome(deps, await startPcSession(deps));
+  const startedAt = new Date().toISOString();
+  const deadline = Date.now() + deps.readyDeadlineMs;
+  for (;;) {
+    try {
+      return reportOutcome(deps, await startPcSession(deps));
+    } catch (error) {
+      if (!(error instanceof TermError && error.code === "TERM_SESSION_EXISTS")) throw error;
+      const sessionsNow = await listed(deps);
+      const [other] = runningPcs(sessionsNow);
+      if (other) return reportOutcome(deps, await pcSessionOutcome(deps, other.instance, startedAt));
+      if (sessionsNow.some((session) => session.name === PC_SESSION_NAME) || Date.now() >= deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, STOP_CONFIRM_POLL_MS));
+    }
+  }
 }
 
 /**
@@ -520,7 +538,11 @@ export async function startPcSession(deps: PcDeps): Promise<PcStartOutcome> {
     kind: "pc-bridge",
   }, { start: true });
   // 준비 증거는 «방금 만든 그 인스턴스»의 화면만 — 그 사이 같은 이름으로 다시 만든 세션의 줄로 «연결됨»을 찍지 않는다(옛 데몬은 칸 없음 → 이름만).
-  const instance = created.daemon ? sessionInstance(created.data) : undefined;
+  return await pcSessionOutcome(deps, created.daemon ? sessionInstance(created.data) : undefined, startedAt);
+}
+
+/** 띄운 pc 세션(그 인스턴스 · 옛 데몬이면 이름)의 결과를 기다린다 — {@link startPcSession} 과 겹친 start(W46)가 같은 길. */
+async function pcSessionOutcome(deps: PcDeps, instance: string | undefined, startedAt: string): Promise<PcStartOutcome> {
   let line: string;
   try {
     line = (await waitForMatch(deps.paths, PC_SESSION_NAME, PC_OUTCOME_PATTERN, { scrollback: true }, deps.readyDeadlineMs, instance)).line;
