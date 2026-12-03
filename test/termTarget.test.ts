@@ -2,8 +2,8 @@ import { pickTarget } from "../src/core/term/target";
 import type { ListedSession } from "../src/core/term/protocol";
 
 /** `<uuid|이름>` 풀기(세션 유지 구조 원칙 2 · G7) — uuid 면 그것, 이름이면 정확히 하나일 때만. */
-const row = (name: string, instance?: string): ListedSession =>
-  ({ name, pid: 1, clients: 0, cols: 80, rows: 24, cwd: "/", command: null, ...(instance !== undefined ? { instance } : {}) });
+const row = (name: string, instance?: string, label?: string): ListedSession =>
+  ({ name, pid: 1, clients: 0, cols: 80, rows: 24, cwd: "/", command: null, ...(instance !== undefined ? { instance } : {}), ...(label !== undefined ? { label } : {}) });
 const A = "00000000-0000-4000-8000-00000000000a";
 const B = "00000000-0000-4000-8000-00000000000b";
 
@@ -18,5 +18,12 @@ describe("pickTarget", () => {
   it("이름이 여럿이면 «uuid 로 지정» · 없으면 «세션 없음»", () => {
     expect(() => pickTarget([row("a", A), row("a", B)], "a")).toThrow(expect.objectContaining({ code: "TERM_AMBIGUOUS_NAME" }));
     expect(() => pickTarget([row("a", A)], "z")).toThrow(expect.objectContaining({ code: "TERM_NO_SESSION" }));
+  });
+
+  it("W03 — 앱에서 바꾼 이름(label)으로도 찾는다 · 데몬 이름은 그대로 싣는다 · 이름·label 을 합쳐 둘 이상이면 «uuid 로 지정»", () => {
+    expect(pickTarget([row("dev", A, "api 서버"), row("b", B)], "api 서버")).toEqual({ name: "dev", instance: A });
+    expect(pickTarget([row("dev", A, "dev")], "dev")).toEqual({ name: "dev", instance: A });   // 이름 = label 인 한 세션
+    expect(() => pickTarget([row("dev", A), row("x", B, "dev")], "dev")).toThrow(expect.objectContaining({ code: "TERM_AMBIGUOUS_NAME" }));
+    expect(() => pickTarget([row("a", A, "web"), row("b", B, "web")], "web")).toThrow(expect.objectContaining({ code: "TERM_AMBIGUOUS_NAME" }));
   });
 });
