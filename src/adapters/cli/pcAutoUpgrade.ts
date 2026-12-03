@@ -1,6 +1,7 @@
 import { spawnDetached } from "../../core/os/launch";
 import type { AgentLogRecord } from "../../core/agent/log";
-import { pcIdle, upgradeTarget, type CliTags } from "../../core/pc/pcUpgrade";
+import { pcIdle, upgradeTarget } from "../../core/pc/pcUpgrade";
+import type { BridgeAnswer } from "../../core/term/remote";
 import type { LaunchFlags } from "../../core/pc/pcSession";
 import type { DaemonLog } from "../../core/term/daemonLog";
 
@@ -8,6 +9,8 @@ import type { DaemonLog } from "../../core/term/daemonLog";
  * pc run 의 자동 업그레이드 감시(KAN-738 next.10) — 원격 다리의 서버 응답(open·poll)마다 목표를 다시 본다(비교는 싸다).
  * 목표가 있고 한가하면(Agent 할 일 없음 + 웹이 보는 세션 0) 도우미를 한 번 띄운다. ★같은 목표는 이 프로세스에서 한 번만 —
  * 실패·거절한 목표는 꼬리표가 다른 판으로 바뀔 때까지 다시 안 한다(되돌려 띄운 pc 는 {@code skip} 으로 그 목표를 받는다).
+ * ★웹에서 원격을 끈 동안(off-by-web)은 미룬다(W07) — 끔은 이 프로세스가 사는 동안만이라, 새 판 프로세스가 설정값으로 원격을 다시 켠다.
+ *   다시 켜지면(on) 그때 한다. PC 에서 끈 것(off-by-pc)은 설정값이라 새 프로세스도 꺼진 채다.
  */
 export function upgradeWatch(input: {
   current: string;
@@ -15,9 +18,10 @@ export function upgradeWatch(input: {
   skip: string | undefined;
   agentBusy: () => boolean;
   launch: (target: string) => void;
-}): (answer: { tags: CliTags | undefined; watching: number }) => void {
+}): (answer: BridgeAnswer) => void {
   const tried = new Set<string>(input.skip ? [input.skip] : []);
-  return ({ tags, watching }) => {
+  return ({ tags, watching, remote }) => {
+    if (remote === "off-by-web") return;
     const target = upgradeTarget({ current: input.current, release: input.release, tags, tried });
     if (!target || !pcIdle({ agentBusy: input.agentBusy(), watching })) return;
     tried.add(target);
