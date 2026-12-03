@@ -371,7 +371,7 @@ describe("ainecto pair — 끝나지 않은 철회가 있는 동안의 등록(�
     const error = await expectCli(again.result, "PAIR_REMOVE_PENDING");
     expect(error.message).toContain(`ainecto pair --remove ${first.keyId}`);
     expect(again.browser.state.done).toBe(0);
-    expect(again.browser.state.aborts).toEqual(["error"]);
+    expect(again.browser.state.aborts, "보류 사유를 웹에 그대로(W38)").toEqual(["remove-pending"]);
     expect(await account()).toMatchObject({ browsers: [], pendingTurnOff: pending });
 
     expect(await executePair(deps({}).deps, ["--remove", first.keyId])).toBe(0);

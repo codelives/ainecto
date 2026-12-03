@@ -1,6 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import { killTree, spawnPiped, type KillResult } from "../os/launch";
+import type { AgentDetection } from "./agents";
 import { AGENT_STOP_WAIT_MS } from "./limits";
 
 /** Agent 프로그램 띄우기 — 시험은 가짜 프로세스로 바꾼다. 실행 파일 이름(claude·codex)은 어댑터가 준다. */
@@ -215,15 +216,19 @@ export async function runToEnd(
   });
 }
 
-/** 설치 감지 — `<command> --version` 이 0 으로 끝나면 설치됨, 첫 줄이 판. */
+/**
+ * 설치 감지 — `<command> --version` 이 0 으로 끝나면 설치됨, 첫 줄이 판. 아니면 설치 안 됨 — 그중 ENOENT(명령이 없음)만 «설치 안 됨»이고
+ * 그 밖(종료 코드 ≠ 0 · 시간 초과 · EACCES 등)은 명령은 있으나 실행이 안 된 것(broken — 깨진 설치, W50).
+ */
 export async function detectByVersion(
   spawnImpl: AgentSpawn,
   command: string,
   options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number },
-): Promise<{ installed: boolean; version?: string; detail?: string }> {
+): Promise<AgentDetection> {
   const run = await runToEnd(spawnImpl, command, ["--version"], options);
   if (run.spawnError || run.timedOut || run.code !== 0) {
-    return { installed: false, detail: run.spawnError ?? (run.timedOut ? "timed out" : `exit ${run.code}`) };
+    return { installed: false, broken: run.spawnError !== "ENOENT",
+      detail: run.spawnError ?? (run.timedOut ? "timed out" : `exit ${run.code}`) };
   }
   return { installed: true, version: run.stdout.trim().split("\n")[0]?.trim() };
 }

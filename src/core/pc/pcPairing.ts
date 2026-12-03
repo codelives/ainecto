@@ -64,8 +64,11 @@ export interface PairTransport {
    * 서명은 2단계 공개키로 {@link pairApproveInput}(T) 를 검증한다(여기서는 받기만).
    */
   deviceConsent?(signal: AbortSignal): Promise<Uint8Array | undefined>;
-  /** 짝짓지 못하고 끝났다(틀림·기한·취소·오류) — 브라우저에 알린다(최선 — 던지지 않는다). done 을 보냈으면 아무것도 안 한다. */
-  abort(reason: "code-mismatch" | "timeout" | "cancelled" | "error"): Promise<void>;
+  /**
+   * 짝짓지 못하고 끝났다(틀림·기한·취소·오류 · remove-pending = 이 브라우저의 앞선 해제가 덜 끝나 핀 저장을 보류 — 웹이 PC 터미널의 명령을
+   * 먼저 하라고 안내한다 · W38) — 브라우저에 알린다(최선 — 던지지 않는다). done 을 보냈으면 아무것도 안 한다.
+   */
+  abort(reason: "code-mismatch" | "timeout" | "cancelled" | "error" | "remove-pending"): Promise<void>;
 }
 
 /** macB 가 맞았을 때 핀할 브라우저. */
@@ -147,14 +150,19 @@ export async function runPairing(input: {
     }
   };
   let outcome: PairOutcome | undefined;
+  let failed: "error" | "remove-pending" = "error";
   try {
     outcome = await pairOnce();
     if (cancelled && outcome.kind === "timeout") outcome = { kind: "cancelled" };
     return outcome;
+  } catch (error) {
+    // 핀 저장 보류(pinBrowser 의 PAIR_REMOVE_PENDING — 이 브라우저의 앞선 해제가 덜 끝남)만 따로 알린다(W38). 오류는 그대로 던진다.
+    if (error instanceof Error && (error as Error & { code?: unknown }).code === "PAIR_REMOVE_PENDING") failed = "remove-pending";
+    throw error;
   } finally {
     clearTimeout(timer);
     input.cancel?.removeEventListener("abort", onCancel);
-    if (outcome?.kind !== "paired") await input.transport.abort(outcome?.kind ?? "error");
+    if (outcome?.kind !== "paired") await input.transport.abort(outcome?.kind ?? failed);
   }
 
   async function pairOnce(): Promise<PairOutcome> {

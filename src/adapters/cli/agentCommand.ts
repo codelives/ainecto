@@ -20,7 +20,7 @@ import { createAgentTools } from "../../core/agent/tools";
 import { NO_AGENTS_REASON, openAgentLog } from "../../core/agent/log";
 import { agentPaths } from "../../core/agent/paths";
 import { AgentRunLog } from "../../core/agent/runs";
-import { agentStartRecords, checkAgents, openAgents } from "../../core/agent/readiness";
+import { agentStartRecords, checkAgents, noAgentToRun, openAgents } from "../../core/agent/readiness";
 import { AGENT_MISSING_LINE, runAgentServe } from "../../core/agent/serve";
 import { agentOwner, AgentSessionMap } from "../../core/agent/sessions";
 import { CLI_BUILD, CLI_RELEASE, CLI_VERSION, CLI_VERSION_LABEL } from "../../core/version";
@@ -112,7 +112,8 @@ export async function executeAgentServe(input: {
       schema: agentReplySchema }),
   ];
   const checks = await checkAgents(all, log);
-  const started = agentStartRecords(checks, (id) => all.find((adapter) => adapter.id === id)?.displayName ?? id, (id) => BILLED_TO[id]);
+  const nameOf = (id: AgentId) => all.find((adapter) => adapter.id === id)?.displayName ?? id;
+  const started = agentStartRecords(checks, nameOf, (id) => BILLED_TO[id]);
   log.write({ event: "serve_start", pid: process.pid, version: CLI_VERSION_LABEL, endpoint: input.endpoint, host, agents: started });
   // Agent 마다 한 줄 — 어느 길(Agent·다리만·아무것도 없음)로 가든 먼저 찍는다. `ainecto start` 를 친 터미널은 serve_start 의 같은 줄을 옮긴다.
   for (const agent of started) input.io.stderr.write(`${agent.line}\n`);
@@ -121,8 +122,7 @@ export async function executeAgentServe(input: {
   const remote = await pcRemoteSetup({ endpoint: input.endpoint, auth: input.auth, account: () => readAccount(client()), io: input.io });
   const plan = pcPlan({ agents: agents.length, remoteEnabled: remote.remoteEnabled });
   if (plan === "nothing") {
-    throw new Error("None of Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`) is on PATH, and terminals from the web are off on this PC. "
-      + "Install one and sign in, or allow terminals from the web with `ainecto remote on`, then run `ainecto` again.");
+    throw new Error(noAgentToRun(checks, nameOf));
   }
   // ★자동 업그레이드(KAN-738 next.10) — 다리의 서버 응답마다 목표·한가를 보고, 한가할 때 도우미를 띄운다. 로컬 빌드는 절대 안 함.
   let agentBusy: () => boolean = () => false;

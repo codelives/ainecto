@@ -1,7 +1,8 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentSpawn } from "../src/core/agent/child";
+import { spawn } from "node:child_process";
+import { detectByVersion, type AgentSpawn } from "../src/core/agent/child";
 import { claudeCodeAdapter } from "../src/core/agent/claudeCode";
 import { codexAdapter } from "../src/core/agent/codex";
 import type { AgentLogRecord } from "../src/core/agent/log";
@@ -65,6 +66,53 @@ describe("serve 시작 때 Agent 준비 확인(모델 호출 0)", () => {
   });
 });
 
+describe("W50 — 설치 안 됨(ENOENT)과 설치돼 있으나 실행 실패(깨진 설치)를 나눈다", () => {
+  /** 그 명령이 `--version` 에 코드 1 로 끝난다(깨진 설치 흉내) — 나머지는 가짜 그대로. */
+  const brokenClaude: AgentSpawn = (command, args, opts) =>
+    command === "claude" && args[0] === "--version"
+      ? spawn(process.execPath, ["-e", "process.exit(1)"], { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] })
+      : fakeSpawn(command, args, opts);
+
+  it("`--version` 이 코드 1 이면 broken · ENOENT 면 broken 아님 — 둘 다 open 에선 빠진다", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agent-detect-"));
+    const options = { cwd: dir, env: process.env, timeoutMs: 5_000 };
+    expect(await detectByVersion(brokenClaude, "claude", options)).toEqual({ installed: false, broken: true, detail: "exit 1" });
+    expect(await detectByVersion(fakeSpawn, "ainecto-no-such-binary-for-test", options))
+      .toEqual({ installed: false, broken: false, detail: "ENOENT" });
+    const w = world({}, brokenClaude);
+    const checks = await checkAgents(w.adapters, w.log);
+    expect(checks[0]).toEqual({ id: "claude-code", installed: false, broken: true, ready: false, detail: "exit 1" });
+    expect(openAgents(checks)).toEqual([{ id: "codex", ready: true, auth: "subscription" }]);
+  });
+
+  it("시작 글 — 깨진 설치는 «있으나 실행 안 됨 · 다시 설치», ENOENT 는 «설치 안 됨 · PATH»(서로의 말을 섞지 않는다)", async () => {
+    const { agentStartLine } = await import("../src/core/agent/readiness");
+    const broken = agentStartLine({ id: "claude-code", installed: false, broken: true, ready: false, detail: "exit 1" }, "Claude Code", "Anthropic");
+    expect(broken).toBe("Claude Code is on this PC, but it did not run (exit 1) — the install may be broken. "
+      + "Reinstall it, then reconnect this PC (`ainecto stop`, then `ainecto start`).");
+    const missing = agentStartLine({ id: "claude-code", installed: false, broken: false, ready: false, detail: "ENOENT" }, "Claude Code", "Anthropic");
+    expect(missing).toBe("Claude Code is not installed on this PC (ENOENT). To use it from AiNecto, install it where this PC's "
+      + "`ainecto` can run it (PATH), then reconnect this PC (`ainecto stop`, then `ainecto start`).");
+  });
+
+  it("Agent 가 하나도 없을 때 — 깨진 설치가 있으면 그 Agent 를 «다시 설치»로, 모두 ENOENT 면 «PATH 에 없음»", async () => {
+    const { noAgentToRun } = await import("../src/core/agent/readiness");
+    const name = (id: string) => ({ "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity" }[id] ?? id);
+    expect(noAgentToRun([
+      { id: "claude-code", installed: false, broken: true, ready: false, detail: "exit 1" },
+      { id: "codex", installed: false, broken: false, ready: false, detail: "ENOENT" },
+      { id: "antigravity", installed: false, broken: true, ready: false, detail: "timed out" },
+    ], name)).toBe("Claude Code (exit 1) and Antigravity (timed out) are on this PC, but did not run — the install may be broken, "
+      + "and terminals from the web are off on this PC. Reinstall one and sign in, or allow terminals from the web with `ainecto remote on`, "
+      + "then run `ainecto` again.");
+    expect(noAgentToRun([
+      { id: "claude-code", installed: false, broken: false, ready: false, detail: "ENOENT" },
+      { id: "codex", installed: false, ready: false, detail: "ENOENT" },
+    ], name)).toBe("None of Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`) is on PATH, and terminals from the web are off on this PC. "
+      + "Install one and sign in, or allow terminals from the web with `ainecto remote on`, then run `ainecto` again.");
+  });
+});
+
 describe("인증 방식은 정보 — 구독도 API 키도 준비됨(운영도 구독 허용, 11-14) · 모델 호출 0", () => {
   it("키 변수가 있으면 Claude 는 apiKey(값은 읽지 않는다) · Codex 는 API 키 로그인이면 apiKey — 둘 다 준비됨", async () => {
     const w = world({ ANTHROPIC_API_KEY: "test-placeholder-not-a-key", FAKE_CODEX_ACCOUNT: "apiKey" });
@@ -113,10 +161,10 @@ describe("agentStartLine — serve 시작 글(KAN-1613)", () => {
   it("이 PC 에서 못 찾았거나 실행이 안 된 Agent 도 한 줄 — 이유(ENOENT·timed out·exit 1)를 그대로 싣고, 설치·PATH 확인을 안내한다", async () => {
     const { agentStartLine } = await import("../src/core/agent/readiness");
     const missing = agentStartLine({ id: "claude-code", installed: false, ready: false, detail: "spawn claude ENOENT" }, "Claude Code", "Anthropic");
-    expect(missing).toContain("Claude Code was not found on this PC, or did not run (spawn claude ENOENT)");
-    expect(missing).toContain("check that it is installed where this PC's `ainecto` can run it (PATH)");
+    expect(missing).toContain("Claude Code is not installed on this PC (spawn claude ENOENT)");
+    expect(missing).toContain("install it where this PC's `ainecto` can run it (PATH)");
     expect(missing).toContain("`ainecto stop`, then `ainecto start`");
-    expect(agentStartLine({ id: "claude-code", installed: false, ready: false, detail: "timed out" }, "Claude Code", "Anthropic"))
+    expect(agentStartLine({ id: "claude-code", installed: false, broken: true, ready: false, detail: "timed out" }, "Claude Code", "Anthropic"))
       .toContain("(timed out)");
   });
 
@@ -142,7 +190,7 @@ describe("agentStartLine — serve 시작 글(KAN-1613)", () => {
     expect(records.map(({ id, installed, detail }) => ({ id, installed, detail }))).toEqual([
       { id: "claude-code", installed: false, detail: "spawn claude ENOENT" }, { id: "codex", installed: true, detail: undefined },
     ]);
-    expect(records[0]?.line).toContain("Claude Code was not found on this PC, or did not run (spawn claude ENOENT)");
+    expect(records[0]?.line).toContain("Claude Code is not installed on this PC (spawn claude ENOENT)");
     const log = [
       JSON.stringify({ ts: "2026-11-27T01:00:00.000Z", event: "serve_start", agents: [{ id: "codex", line: "old run" }] }),
       JSON.stringify({ ts: "2026-11-27T02:00:00.000Z", event: "serve_start", agents: records }),
