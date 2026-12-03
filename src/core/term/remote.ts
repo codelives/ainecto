@@ -8,7 +8,7 @@ import { DaemonLog } from "./daemonLog";
 import { transcriptUserId } from "./e2e";
 import { TermError } from "./errors";
 import { isUuid, webSessionFolder, type TermPaths } from "./paths";
-import { appliedSize, listedEnded, listedSessions, sessionInstance, type TermRequestBody } from "./protocol";
+import { appliedSize, listedEnded, listedSessions, RETRY_CODE, sessionInstance, type TermRequestBody } from "./protocol";
 import {
   answerCodeOf,
   ChannelBook,
@@ -25,6 +25,7 @@ import { pruneImages, saveImage, type ImagePrune } from "./remoteImage";
 import { CALL_TIMEOUT_MS, retryWait } from "./remoteLimits";
 import { endedThatFit, listing, sessionsKey, type Listing, type WireEnded } from "./remoteSessions";
 import { PC_SESSION_NAME } from "./protocol";
+import { DAEMON_START_ATTEMPTS } from "./limits";
 import { RemoteViewer, type ViewerLink } from "./remoteViewer";
 import { shellLineCommand } from "../os/launch";
 import { ensurePrivateDir } from "../fs/privateFiles";
@@ -848,13 +849,30 @@ function daemonFailed(deps: BridgeDeps, op: string, session: string | undefined,
 /**
  * 데몬 연결 하나를 이어 쓴다(입력·키·만들기·끝내기 — 모든 데몬이 아는 op). 끊기면 다음 요청 때 다시 연다.
  * 옛 데몬이 모를 수 있는 op(set-size·label)는 {@link termRequest} 로 따로 연 연결에 — 모르면 그 연결만 끊긴다.
+ * ★데몬이 RETRY(바깥 교체 중 — 요청은 실행되지 않았다)를 답하면 연결을 새로 열어 다시 보낸다 — {@link termRequest} 와 같은 고리·
+ *   같은 상한({@link DAEMON_START_ATTEMPTS}, 넘으면 그 RETRY 오류). 고치기 전에는 실패로 올라가 채널을 닫았다(W40).
  */
-class DaemonControl {
+export class DaemonControl {
   private client: TermClient | undefined;
 
   constructor(private readonly paths: TermPaths) {}
 
   async request(body: TermRequestBody): Promise<unknown> {
+    for (let retries = 0; ; ) {
+      const client = await this.connected();
+      try {
+        return await client.request(body);
+      } catch (error) {
+        if (!(error instanceof TermError && error.code === RETRY_CODE)) throw error;
+        if (this.client === client) this.client = undefined;
+        client.close();
+        retries += 1;
+        if (retries >= DAEMON_START_ATTEMPTS) throw error;
+      }
+    }
+  }
+
+  private async connected(): Promise<TermClient> {
     if (!this.client) {
       const client = await openTermClient(this.paths, { start: false });
       if (!client) throw new TermError("TERM_DAEMON_GONE", "No term daemon is running.");
@@ -863,7 +881,7 @@ class DaemonControl {
       });
       this.client = client;
     }
-    return await this.client.request(body);
+    return this.client;
   }
 
   close(): void {
