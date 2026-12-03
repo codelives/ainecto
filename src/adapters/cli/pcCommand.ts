@@ -747,13 +747,14 @@ export async function stopPc(deps: PcDeps, pc: RunningPc): Promise<string> {
       await client.request({ op: "kill", ...target });
       return `Session ${pc.session} was still starting — ended it.`;
     }
-    const ended = new Promise<"ended">((resolve) => {
+    // ★연결 끊김은 끝이 아니다 — 바깥이 갈리면(업데이트) 감시만 끊기고 세션은 holder 에 산다(W42). 그때는 목록으로 그 uuid 가 빠졌는지 본다.
+    const ended = new Promise<"ended" | "closed">((resolve) => {
       client.onEvent((event) => {
         if (event.event === "exit") {
           resolve("ended");
         }
       });
-      client.onClose(() => resolve("ended"));
+      client.onClose(() => resolve("closed"));
     });
     try {
       await client.request({ op: "watch", ...target });
@@ -764,9 +765,11 @@ export async function stopPc(deps: PcDeps, pc: RunningPc): Promise<string> {
       }
       throw error;
     }
-    const outcome = await Promise.race([ended, new Promise<"late">((resolve) => {
+    const deadline = Date.now() + deps.stopDeadlineMs;
+    const raced = await Promise.race([ended, new Promise<"late">((resolve) => {
       timer = setTimeout(() => resolve("late"), deps.stopDeadlineMs);
     })]);
+    const outcome = raced === "closed" ? await goneBy(deps, target, deadline) : raced;
     if (outcome === "ended") {
       return `Disconnected this PC (session ${pc.session}).`;
     }
@@ -802,6 +805,18 @@ export async function listed(deps: PcDeps, connect: TermConnectOptions = { start
 }
 
 /** 끄기 확인용 목록(`pair --remove`) — 빈 목록이 곧 «다 꺼졌다»라, 붙다가 끊긴 연결(ECONNRESET)은 «데몬 없음»으로 보지 않고 던진다(§14-6 3). */
+/** 감시가 끊긴 뒤 — 그 세션(uuid · 옛 데몬이면 이름)이 목록에서 빠질 때까지 {@link STOP_CONFIRM_POLL_MS} 마다 본다. 기한을 넘기면 late. */
+async function goneBy(deps: PcDeps, target: { name: string; instance?: string }, deadline: number): Promise<"ended" | "late"> {
+  for (;;) {
+    const listedNow = await listedToTurnOff(deps);
+    const still = listedNow.some((session) => session.name === target.name
+      && (target.instance === undefined || sessionInstance(session) === target.instance));
+    if (!still) return "ended";
+    if (Date.now() >= deadline) return "late";
+    await new Promise((resolve) => setTimeout(resolve, STOP_CONFIRM_POLL_MS));
+  }
+}
+
 async function listedToTurnOff(deps: PcDeps): Promise<ListedSession[]> {
   return await listed(deps, { start: false, resetFails: true });
 }
