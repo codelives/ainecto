@@ -162,7 +162,6 @@ describe("브라우저 자동 등록 — registerBrowserOnStart(§1-1 조건 넷
     await nothing(deps({ interactive: false }));
     await nothing(deps({ json: true }));
     await nothing(deps({}, { insideTermSession: true }));
-    await nothing(deps({}, { overSsh: true }));
     await rm(keysPath());
     await approve(false);
     await nothing(deps());
@@ -237,6 +236,16 @@ describe("브라우저 자동 등록 — registerBrowserOnStart(§1-1 조건 넷
     expect(ssh.opened).toEqual([]);
     expect(ssh.err()).toContain("Run `npx -y ainecto@latest` in a terminal on this PC's own screen");
     expect(ssh.err()).not.toContain("pair");
+    // W49 — 등록한 브라우저가 있어도 ssh 면 같은 한 줄(KAN-1738 PC 앞 동작과 맞춤 — 그 브라우저가 핀을 잃어도 길이 보인다).
+    const pcKey = await generateSigningJwk();
+    await updatePcKeys(keysPath(), (keys) => withBrowser(keys, KEY, pcKey,
+      { keyId: "e0495cf983e314e307b0406063614409", publicJwk: publicJwkOf(pcKey), name: "Safari · macOS", pairedAt: "2026-11-22T00:00:00Z" }));
+    const sshAgain = deps({}, { overSsh: true });
+    await registerBrowserOnStart(sshAgain.deps, { key: KEY, userId: USER_ID });
+    expect(sshAgain.opened).toEqual([]);
+    expect(sshAgain.err()).toContain("Run `npx -y ainecto@latest` in a terminal on this PC's own screen");
+    expect(sshAgain.out()).toBe("");
+    await rm(keysPath());
     const fail = deps({}, { openBrowser: async () => { throw new Error("no xdg-open"); } });
     await registerBrowserOnStart(fail.deps, { key: KEY, userId: USER_ID });
     expect(fail.err()).toContain("Run `npx -y ainecto@latest` in a terminal on this PC's own screen");

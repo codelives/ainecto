@@ -370,14 +370,14 @@ export async function registerBrowserOnStart(
   const settings = await loadPcSettings(deps.settingsPath, deps.hostName);
   if (settings.accounts[account.key]?.remoteTerminal !== true) return;
   const stored = (await loadPcKeys(deps.keysPath)).accounts[account.key];
-  const registered = stored?.browsers.length ?? 0;
   const note = (line: string): void => {
     deps.io.stderr.write(`${line}\n`);
   };
   // ★웹에는 코드 비교(수동) 등록이 없다(KAN-1348 반려 — 수동 탭이 자동 등록 시도를 가로챘다). PC 화면의 터미널에서 다시 실행하는 길 하나.
   const noBrowser = "This PC can't open a browser here (for example over ssh). Run `npx -y ainecto@latest` in a terminal on this PC's own screen to register your browser.";
+  // W49 — 등록한 브라우저가 있어도 보인다(KAN-1738 PC 앞 동작과 맞춤 — 그 브라우저가 핀을 잃어도 길이 보인다).
   if (register.overSsh) {
-    if (registered === 0) note(noBrowser);
+    note(noBrowser);
     return;
   }
   const userId = transcriptUserId(account.userId);
