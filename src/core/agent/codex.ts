@@ -313,6 +313,8 @@ class CodexSession implements AgentSession {
     this.rpc.notify("initialized");
     // 사용자 설정의 다른 MCP 서버(컴퓨터 조작 등)는 이 대화에서 끈다 — 이름은 이 프로세스가 읽은 설정에서.
     const read = await this.rpc.request("config/read", { cwd: this.deps.cwd }).catch((error: unknown) => {
+      // ★읽는 중에 Codex 가 끝났으면 설정 오류가 아니다(W48) — 끝남 그대로(종료 코드·stderr 는 exit 이 싣는다).
+      if (this.child.exit) throw toError(error);
       throw new CodexConfigError(toError(error).message);
     });
     const off = codexOtherMcpServersOff(read.config);

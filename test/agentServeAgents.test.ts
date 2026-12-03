@@ -225,6 +225,18 @@ describe("ainecto agent serve — Claude Code · Codex 를 offer.agent 로 고�
     expectPairedLines(w);
   });
 
+  it("W48 Codex 가 설정을 읽는 중에 죽으면 «설정 오류»가 아니라 끝남(AGENT_EXITED · 종료 코드·stderr 그대로)", async () => {
+    const w = startServe({ installed: ["codex"], env: { FAKE_CODEX_EXIT_ON_CONFIG_READ: "3" } });
+    w.server.offer("t1", "conv-crash", "hello", undefined, "codex");
+    const bad = await until(() => w.server.replies()[0]);
+    await finish(w);
+
+    expect(bad).toMatchObject({ status: "FAILED", errorCode: "AGENT_EXITED" });
+    expect(String(bad.reply)).not.toContain("설정 오류");
+    expect(String(bad.reply)).toContain("fake codex crashed while reading config");
+    expectPairedLines(w);
+  });
+
   it("Codex 재개가 실패하면(없는 thread) AGENT_EXITED 로 답하고 그 값을 버린다 — 다음 요청은 새 thread", async () => {
     const w = startServe({ installed: ["codex"], sessionsFile: { version: 2, conversations: {},
       byAgent: { codex: { "conv-x": { sessionId: "thr-gone", updatedAt: "2026-11-13T00:00:00Z" } } } } });

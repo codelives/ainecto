@@ -135,6 +135,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return;
     case "config/read":
       // FAKE_CODEX_CONFIG_ERROR — 사용자 설정이 깨진 PC(KAN-1617: url 항목 위에 command)처럼 config/read 가 그 글로 실패한다.
+      // FAKE_CODEX_EXIT_ON_CONFIG_READ — 설정을 읽는 중에 Codex 가 죽는다(W48 — 답 없이 끝남, 코드는 이 값).
+      if (process.env.FAKE_CODEX_EXIT_ON_CONFIG_READ) {
+        process.stderr.write("fake codex crashed while reading config\n");
+        process.exit(Number(process.env.FAKE_CODEX_EXIT_ON_CONFIG_READ));
+      }
       if (process.env.FAKE_CODEX_CONFIG_ERROR) {
         out({ id, error: { code: -32603, message: process.env.FAKE_CODEX_CONFIG_ERROR } });
         return;
