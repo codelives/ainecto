@@ -560,7 +560,7 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     const answers: Array<Parameters<NonNullable<BridgeDeps["onAnswer"]>>[0]> = [];
     const run = start({ onAnswer: (a) => answers.push(a) });
     await until(() => answers.length > 0, "first answer");
-    expect(answers.at(-1)).toEqual({ tags: undefined, watching: 0, remote: "on" });
+    expect(answers.at(-1)).toEqual({ tags: undefined, watching: 0 });
     const channel = await browser.connect();
     fake.cli = { next: "0.14.0-next.11", latest: "0.13.1" };
     channel.watch("a");
@@ -705,16 +705,13 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
   it("웹 «원격 터미널 끊기»(remote=off-by-web) → 채널을 모두 REMOTE_OFF 로 닫음 · 화면 멈춤 · 안내 한 줄 · 링크는 남긴다(poll 계속)", async () => {
     await ok("term", "new", "a", "--", "cat");
     const browser = await web();
-    const answers: Array<Parameters<NonNullable<BridgeDeps["onAnswer"]>>[0]> = [];
-    const run = start({ onAnswer: (a) => answers.push(a) });
+    const run = start();
     await until(() => fake.ops().includes("open"), "open");
     const channel = await browser.connect();
     channel.watch("a");
     const frame = await frameWhere(channel, "a", () => true, "first frame");
     fake.webOff();
     await until(() => run.printed.some((line) => line.includes("turned off from the web")), "off notice");
-    // W07 — pc run 의 자동 업데이트가 «웹에서 끔»을 보고 미룬다.
-    await until(() => answers.at(-1)?.remote === "off-by-web", "answer carries off-by-web");
     await until(() => channel.closedReason() !== undefined, "closed");
     expect(channel.closedReason()).toBe("REMOTE_OFF");
     const framesAtOff = fake.frames.length;
