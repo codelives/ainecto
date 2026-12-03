@@ -26,4 +26,10 @@ describe("pickTarget", () => {
     expect(() => pickTarget([row("dev", A), row("x", B, "dev")], "dev")).toThrow(expect.objectContaining({ code: "TERM_AMBIGUOUS_NAME" }));
     expect(() => pickTarget([row("a", A, "web"), row("b", B, "web")], "web")).toThrow(expect.objectContaining({ code: "TERM_AMBIGUOUS_NAME" }));
   });
+
+  it("W03 r1 P0-1 — uuid 모양 참조는 label 로 넘어가지 않는다: 끝난 A 의 uuid 를 label 로 단 B 를 겨누지 않고 «세션 없음» · 데몬 이름 호환은 그대로", () => {
+    expect(() => pickTarget([row("b", B, A)], A)).toThrow(expect.objectContaining({ code: "TERM_NO_SESSION" }));
+    expect(pickTarget([row("a", A), row("b", B, A)], A)).toEqual({ name: "a", instance: A });   // 살아 있으면 uuid 가 먼저
+    expect(pickTarget([row(A, B)], A)).toEqual({ name: A, instance: B });   // uuid 모양의 데몬 이름(옛 구조)은 그대로 찾는다
+  });
 });
