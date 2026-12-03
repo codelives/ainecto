@@ -148,8 +148,8 @@ describe("link 열기의 종류별 신원(계약 5-1)", () => {
 describe("Agent 브리지 — serve 의 에이전트 이름", () => {
   it("이름이 있으면 --agent 로 실어 Agent 의 도구 호출도 같은 이름의 연결 · 없으면 그대로", () => {
     expect(ainectoBridge("/n", "/c.js", "https://dev.ainecto.com/mcp", "pc-agent").args)
-      .toEqual(["/c.js", "--endpoint", "https://dev.ainecto.com/mcp", "mcp", "--agent", "pc-agent"]);
+      .toEqual(["/c.js", "--endpoint", "https://dev.ainecto.com/mcp", "mcp", "--agent", "pc-agent", "--connect-turn"]);
     expect(ainectoBridge("/n", "/c.js", "https://dev.ainecto.com/mcp").args)
-      .toEqual(["/c.js", "--endpoint", "https://dev.ainecto.com/mcp", "mcp"]);
+      .toEqual(["/c.js", "--endpoint", "https://dev.ainecto.com/mcp", "mcp", "--connect-turn"]);
   });
 });

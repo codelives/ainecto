@@ -162,10 +162,12 @@ export interface AinectoBridge {
 /**
  * @param agentName serve 의 이름 붙은 에이전트 — 있으면 브리지 {@code --agent} 로(Agent 의 도구 호출도 serve 와 같은 이름의 연결).
  * @param readOnly ★읽기만 세션(Room 차례) — 브리지 {@code --read-only}: 읽기 도구만 보이고 부른다(stdioBridge · 세 엔진 공통 보장).
+ * ★늘 {@code --connect-turn} — 이 브리지는 serve 가 띄운 Agent 에만 붙는다(Chat·Room·할 일 차례). 서버는 그 호출에 «안 읽은 알림» 줄을 안 붙인다
+ * (버그 묶음 F S-29). 평소 대화형 세션의 {@code ainecto mcp} 에는 없다.
  */
 export function ainectoBridge(nodePath: string, cliScript: string, endpoint: string, agentName?: string, readOnly = false): AinectoBridge {
   return { command: nodePath, args: [cliScript, "--endpoint", endpoint, "mcp", ...(agentName ? ["--agent", agentName] : []),
-    ...(readOnly ? ["--read-only"] : [])] };
+    ...(readOnly ? ["--read-only"] : []), "--connect-turn"] };
 }
 
 /** Agent 에 넘기는 환경 — 브리지가 CLI 로그인만 쓰게 {@code AINECTO_TOKEN} 을 뺀다. */

@@ -16,6 +16,7 @@ try {
     legacyRoleFlag: args.legacyRole,
     agentFlag: args.agent,
     readOnly: args.readOnly,
+    connectTurn: args.connectTurn,
     input: process.stdin,
     output: process.stdout,
     errorOutput: process.stderr,

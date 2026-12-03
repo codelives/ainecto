@@ -18,7 +18,7 @@ describe("Codex app-server 고정 설정(실측 그대로)", () => {
     expect(codexAppServerArgs(bridge, new Set(["kanban_apply_changes", "create_documents", "bad.name"]))).toEqual([
       "app-server",
       "-c", 'mcp_servers.ainecto_cli.command="/usr/bin/node"',
-      "-c", 'mcp_servers.ainecto_cli.args=["/opt/ainecto/dist/bin/ainecto.js","--endpoint","https://dev.ainecto.com/mcp","mcp"]',
+      "-c", 'mcp_servers.ainecto_cli.args=["/opt/ainecto/dist/bin/ainecto.js","--endpoint","https://dev.ainecto.com/mcp","mcp","--connect-turn"]',
       "-c", 'approval_policy="never"',
       "-c", 'sandbox_mode="read-only"',
       "-c", "features.shell_tool=false",
@@ -93,7 +93,7 @@ describe("Claude Code 고정 설정 · 인증 읽기", () => {
       "--json-schema", '{"type":"object"}',
       "--tools", "",
       "--strict-mcp-config", "--mcp-config",
-      '{"mcpServers":{"ainecto":{"command":"/usr/bin/node","args":["/opt/ainecto/dist/bin/ainecto.js","--endpoint","https://dev.ainecto.com/mcp","mcp"]}}}',
+      '{"mcpServers":{"ainecto":{"command":"/usr/bin/node","args":["/opt/ainecto/dist/bin/ainecto.js","--endpoint","https://dev.ainecto.com/mcp","mcp","--connect-turn"]}}}',
       "--allowedTools", "mcp__ainecto",
       "--permission-mode", "dontAsk",
       "--setting-sources", "",

@@ -120,6 +120,7 @@ export async function runAinectoCli(argv: string[], io: CliIO): Promise<number> 
         legacyRoleFlag: parsed.legacyRole,
         agentFlag: bridgeArgs.agent,
         readOnly: bridgeArgs.readOnly,
+        connectTurn: bridgeArgs.connectTurn,
         input: io.stdin,
         output: io.stdout,
         errorOutput: io.stderr,

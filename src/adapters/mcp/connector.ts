@@ -17,6 +17,8 @@ export interface ConnectorOptions {
   envVars?: NodeJS.ProcessEnv;
   /** 브리지 인자 {@code --read-only} — 읽기만 세션(stdioBridge). */
   readOnly?: boolean;
+  /** 브리지 인자 {@code --connect-turn} — serve 가 띄운 Agent 의 브리지(Connect 차례 표지 헤더). */
+  connectTurn?: boolean;
   input: Readable;
   output: Writable;
   errorOutput: Writable;
@@ -37,6 +39,7 @@ export async function runConnector(options: ConnectorOptions): Promise<void> {
     agentName: options.agentFlag ?? await readAgentName(options.cwd ?? process.cwd()),
     // 에이전트의 MCP 연결 — 에이전트 «종류»는 브리지가 호스트의 initialize 에서 읽어 싣는다(«이름»은 위 agentName).
     channel: "mcp",
+    ...(options.connectTurn ? { connectTurn: true } : {}),
   });
   await runStdioBridge({
     input: options.input,

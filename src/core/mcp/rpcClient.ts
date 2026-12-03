@@ -49,6 +49,11 @@ export const AGENT_HEADER = "X-AiNecto-Agent";
  * ★이 문자열은 이곳 하나 — {@code .mcp.json}·{@code .codex/config.toml} 에 쓰는 헤더 이름도 이것을 쓴다.
  */
 export const AGENT_NAME_HEADER = "X-AiNecto-Agent-Name";
+/**
+ * Connect 차례 표지 — `ainecto serve` 가 띄운 Agent 의 브리지만 {@code 1} 로 싣는다(버그 묶음 F S-29 · Ryan 12-03 «넣는다 (추천)» · 이름은 루트).
+ * 서버는 그때만 응답에 «안 읽은 알림» 줄을 붙이지 않는다(그 차례의 답은 사람에게 가는 메시지). 서버 McpInboxHint.CONNECT_TURN_HEADER 와 같아야 한다.
+ */
+export const CONNECT_TURN_HEADER = "X-Ainecto-Connect-Turn";
 /** 서버 AgentTypeResolver.MAX_NAME_LENGTH 와 같다. */
 export const MAX_AGENT_NAME_LENGTH = 100;
 
@@ -75,6 +80,8 @@ export interface McpRpcClientOptions {
    * {@link AGENT_NAME_HEADER} 로 실린다. 없으면 이름 없는 연결 — 지금과 같다.
    */
   agentName?: string;
+  /** `ainecto serve` 가 띄운 Agent 의 브리지({@code --connect-turn}) — 모든 요청에 {@link CONNECT_TURN_HEADER}{@code : 1}. */
+  connectTurn?: boolean;
 }
 
 export class McpRpcError extends Error {
@@ -254,6 +261,9 @@ export class McpRpcClient {
     }
     if (this.options.agentName) {
       headers[AGENT_NAME_HEADER.toLowerCase()] = this.options.agentName;
+    }
+    if (this.options.connectTurn) {
+      headers[CONNECT_TURN_HEADER.toLowerCase()] = "1";
     }
     return this.fetchImpl(this.options.endpoint, {
       method: "POST",
