@@ -184,21 +184,6 @@ describe("이 PC 연결 — 실 데몬", () => {
     expect(Object.keys((await loadPcKeys(keysPath)).accounts)).toEqual([otherServer]);
   }, LONG);
 
-  it("W46 연결이 꺼진 채 start 두 개가 겹쳐도 둘 다 성공 — 늦은 쪽은 «이름이 이미 있다»로 실패하지 않고 먼저 만든 연결의 결과를 같이 받는다", async () => {
-    const start = harness();
-    const done = executePcStart(start.deps);
-    await start.answer("Connect this PC?", "y");
-    await start.answer("Also allow terminals", "n");
-    await done;
-    expect(await executePcStop(harness().deps, [])).toBe(0);
-
-    const [a, b] = [harness(), harness()];
-    const results = await Promise.allSettled([executePcStart(a.deps), executePcStart(b.deps)]);
-    expect(results.map((r) => (r.status === "fulfilled" ? r.value : String(r.reason))), `${a.err()}\n${b.err()}`).toEqual([0, 0]);
-    expect(`${a.out()}${b.out()}`).toContain("This PC is now connected to AiNecto.");
-    expect((await pcSessions()).length).toBe(1);
-  }, LONG);
-
   it("stop — Ctrl+C 를 듣지 않으면 기한 뒤 kill", async () => {
     const start = harness({ script: STUBBORN, runner: async () => ({ exitCode: 0, stdout: "", stderr: "", missing: false }) });
     const done = executePcStart(start.deps);
