@@ -35,4 +35,10 @@ describe("stringEnv — 새 세션이 받을 환경", () => {
       "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CONFIG_DIR", "CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS", "HOME", "OPENAI_API_KEY", "PATH",
     ]);
   });
+
+  it("W13 r1 P1-1 — Windows 는 변수 이름의 대소문자를 가리지 않아 다르게 쓴 표지도 뺀다 · 넘기는 키·값은 원문 그대로 · 다른 OS 는 정확히 같은 이름만", () => {
+    const source = { Path: "C:\\Windows", Claude_Code_Session_Id: "s", codex_thread_id: "th", Claude_Config_Dir: "C:\\c" };
+    expect(stringEnv(source, "win32")).toEqual({ Path: "C:\\Windows", Claude_Config_Dir: "C:\\c" });
+    expect(Object.keys(stringEnv(source, "darwin")).sort()).toEqual(["Claude_Code_Session_Id", "Claude_Config_Dir", "Path", "codex_thread_id"]);
+  });
 });
