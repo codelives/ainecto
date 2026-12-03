@@ -325,11 +325,22 @@ function usage(text: string): TermError {
   return new TermError("TERM_USAGE", `Usage: ainecto ${text}`);
 }
 
-/** 세션이 받을 환경 — 명령을 친 셸의 환경(값이 문자열인 것만). */
-export function stringEnv(): Record<string, string> {
+/**
+ * 새 세션에 넘기지 않는 환경 이름(W13 · Ryan 12-03 «낸다») — 부모 Agent 세션에 딸린 표지. Agent 안에서 `term new` 하면 이것이 물려
+ * 새 claude 가 «Transcript saving is off» 가 됐다(11-27 실측). 이름은 Claude Code·Codex 셸에서 실측(12-03).
+ * ★낱개로만 — 계정·사용자 설정(CLAUDE_CONFIG_DIR · CLAUDE_CODE_USE_BEDROCK 같은 CLAUDE_CODE_* 설정 · OPENAI_API_KEY)은 넘긴다.
+ */
+const PARENT_AGENT_ENV: ReadonlySet<string> = new Set([
+  "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_CHILD_NOTES_DIR",
+  "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_EXECPATH", "CLAUDE_PID", "CLAUDE_EFFORT",
+  "CODEX_CI", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_TOOL_CALL_ID", "CODEX_VERSION",
+]);
+
+/** 세션이 받을 환경 — 명령을 친 셸의 환경(값이 문자열인 것만) · 부모 Agent 세션의 표지({@link PARENT_AGENT_ENV})는 뺀다. */
+export function stringEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (typeof value === "string") {
+  for (const [key, value] of Object.entries(source)) {
+    if (typeof value === "string" && !PARENT_AGENT_ENV.has(key)) {
       env[key] = value;
     }
   }
