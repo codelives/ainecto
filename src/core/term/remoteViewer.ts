@@ -198,7 +198,9 @@ export class RemoteViewer {
       let data: unknown;
       try {
         if (!this.client) throw new TermError("TERM_DAEMON_GONE", "The term daemon connection is being opened again.");
-        data = await this.client.request({ op: "read", name, scrollback: true, lines: FRAME_SCROLLBACK_LINES + rows, styles: true });
+        // ★마지막으로 읽은 uuid 를 싣는다 — 이름만이면 그 사이 같은 이름으로 다시 만든 세션의 화면이 실린다(W43 · 데몬이 SESSION_REPLACED 로 거절).
+        data = await this.client.request({ op: "read", name, ...(this.instance ? { instance: this.instance } : {}), scrollback: true,
+          lines: FRAME_SCROLLBACK_LINES + rows, styles: true });
       } catch (error) {
         // ★바깥이 갈려 끊겼다 — 세션 끝이 아니다. 읽기는 다시 해도 같은 결과라(상태를 바꾸지 않는다) 다시 붙어 다시 읽는다.
         if (error instanceof TermError && error.code === "TERM_DAEMON_GONE" && !this.stopped) {
