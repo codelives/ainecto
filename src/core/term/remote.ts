@@ -58,6 +58,13 @@ export type RemoteOp = "open" | "sessions" | "poll" | "frame" | "answer" | "clos
 export type RemoteHttp = PcHttp<RemoteOp>;
 export type RemoteState = "on" | "off-by-pc" | "off-by-web";
 
+/** poll 응답마다 pc run 에 넘기는 것({@link BridgeDeps.onAnswer}). */
+export interface BridgeAnswer {
+  tags: CliTags | undefined;
+  watching: number;
+  remote: RemoteState;
+}
+
 /** 다리가 pc 세션 화면에 남기는 원격 상태 줄의 머리 — `ainecto`(start)가 «웹에서 꺼짐»을 이 줄로 알아본다. */
 export const REMOTE_STATE_PREFIX = "Remote terminal: ";
 /** 웹 «원격 터미널 끊기» 뒤의 줄 — 이 프로세스가 사는 동안 꺼진 채라, start 가 보면 pc 를 다시 띄워 켠다. */
@@ -203,10 +210,10 @@ export interface BridgeDeps {
   signal: AbortSignal;
   print(line: string): void;
   /**
-   * 서버 poll 응답(OPEN)마다 — 서버가 내려 준 npm 꼬리표(cli 칸, 모르면 undefined)와 웹이 지금 보는 세션 수.
-   * pc 연결의 자동 업그레이드가 «목표·한가»를 여기서 본다(KAN-738 next.10). 다리는 이 칸을 해석하지 않고 넘기기만 한다.
+   * 서버 poll 응답(OPEN)마다 — 서버가 내려 준 npm 꼬리표(cli 칸, 모르면 undefined)·웹이 지금 보는 세션 수·이 다리의 원격 상태.
+   * pc 연결의 자동 업그레이드가 «목표·한가»와 «웹에서 끔»(W07)을 여기서 본다(KAN-738 next.10). 다리는 이 칸을 해석하지 않고 넘기기만 한다.
    */
-  onAnswer?: (answer: { tags: CliTags | undefined; watching: number }) => void;
+  onAnswer?: (answer: BridgeAnswer) => void;
 }
 
 export interface RemoteResult {
@@ -654,7 +661,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         }
       }
       await applyWatching();
-      deps.onAnswer?.({ tags: cliTagsOf(answer.cli), watching: viewers.size });
+      deps.onAnswer?.({ tags: cliTagsOf(answer.cli), watching: viewers.size, remote });
       await syncList();
     }
 

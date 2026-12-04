@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { swapArgsOf, upgradeWatch } from "../src/adapters/cli/pcAutoUpgrade";
+import type { RemoteState } from "../src/core/term/remote";
 import { startPcSession, type PcDeps } from "../src/adapters/cli/pcCommand";
 import { executePcSwap, type SwapDeps } from "../src/adapters/cli/pcSwap";
 import type { AgentLogRecord } from "../src/core/agent/log";
@@ -171,7 +172,7 @@ describe("자동 업그레이드 도우미 — 실 데몬", () => {
 });
 
 describe("자동 업그레이드 감시 — pc run", () => {
-  const answer = (next: string | undefined, watching = 0) => ({ tags: next ? { next } : undefined, watching });
+  const answer = (next: string | undefined, watching = 0, remote: RemoteState = "on") => ({ tags: next ? { next } : undefined, watching, remote });
 
   it("같은 목표는 한 번만 · 바쁘거나 보는 세션이 있으면 기다림 · 꼬리표가 바뀌면 새 목표 · 되돌림 표시는 건너뜀 · 로컬 빌드는 안 함", () => {
     let busy = true;
@@ -195,6 +196,20 @@ describe("자동 업그레이드 감시 — pc run", () => {
     const local: string[] = [];
     upgradeWatch({ current: FROM, release: false, skip: undefined, agentBusy: () => false, launch: (t) => local.push(t) })(answer(TO));
     expect(local).toEqual([]);
+  });
+
+  it("W07 웹에서 원격을 끈 동안(off-by-web)은 업데이트를 미룬다 — 새 프로세스가 설정값으로 원격을 다시 켜지 않게 · 다시 켜지면 그때 · PC 에서 끈 것은 그대로 업데이트", () => {
+    const launched: string[] = [];
+    const watch = upgradeWatch({ current: FROM, release: true, skip: undefined, agentBusy: () => false, launch: (t) => launched.push(t) });
+    watch(answer(TO, 0, "off-by-web"));
+    watch(answer(TO, 0, "off-by-web"));
+    expect(launched).toEqual([]);
+    watch(answer(TO, 0, "on"));
+    expect(launched).toEqual([TO]);
+
+    const offByPc: string[] = [];
+    upgradeWatch({ current: FROM, release: true, skip: undefined, agentBusy: () => false, launch: (t) => offByPc.push(t) })(answer(TO, 0, "off-by-pc"));
+    expect(offByPc).toEqual([TO]);
   });
 
   it("인자 — pc run 의 건너뛰기 표시 · pc swap 의 from·to", () => {
