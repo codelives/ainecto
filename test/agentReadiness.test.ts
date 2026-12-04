@@ -121,6 +121,16 @@ describe("W50 — 깨진 설치(exit ≠ 0 · EACCES)만 «다시 설치», 찾�
     expect(agentStartLine({ id: "claude-code", ...missing, ready: false }, "Claude Code", "Anthropic")).toBe(notFound("ENOENT"));
   });
 
+  it.skipIf(process.platform === "win32")("★r2 P1 — `--version` 이 신호로 끝나 종료 코드가 없으면(exit null) broken 아님 · 0.16.10 안내 · Agent 0개 요약도 PATH 안내", async () => {
+    const killed = claudeVersionBy("process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 5_000)");
+    const w = world({}, killed);
+    const checks = await checkAgents(w.adapters, w.log);
+    expect(checks[0]).toEqual({ id: "claude-code", installed: false, broken: false, ready: false, detail: "exit null" });
+    expect(agentStartRecords(checks, name, () => "Anthropic")[0]?.line).toBe(notFound("exit null"));
+    expect(noAgentToRun([checks[0]!, { id: "codex", installed: false, broken: false, ready: false, detail: "ENOENT" }], name))
+      .toBe(NONE_ON_PATH);
+  });
+
   it("시작 글 — 깨진 설치는 «있으나 실행 안 됨 · 다시 설치», 그 밖은 0.16.10 문장(서로의 말을 섞지 않는다)", () => {
     const broken = agentStartLine({ id: "claude-code", installed: false, broken: true, ready: false, detail: "exit 1" }, "Claude Code", "Anthropic");
     expect(broken).toBe("Claude Code is on this PC, but it did not run (exit 1) — the install may be broken. "

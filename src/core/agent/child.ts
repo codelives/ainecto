@@ -218,7 +218,7 @@ export async function runToEnd(
 
 /**
  * 설치 감지 — `<command> --version` 이 0 으로 끝나면 설치됨, 첫 줄이 판. 아니면 설치 안 됨 — 그중 명령이 떠서 0 이 아닌 코드로 끝났거나
- * EACCES(있으나 실행 권한 없음)일 때만 broken(깨진 설치일 수 있음, W50). ENOENT·시간 초과는 broken 아님 — 정상 설치도 이 환경에서 못 찾거나
+ * EACCES(있으나 실행 권한 없음)일 때만 broken(깨진 설치일 수 있음, W50). ENOENT·시간 초과·신호 종료(코드 null · 리뷰 r2 P1)는 broken 아님 — 정상 설치도 이 환경에서 못 찾거나
  * 늦을 수 있어 «찾거나 실행하지 못함»으로 둔다(리뷰 r1 P0-3·P0-4).
  */
 export async function detectByVersion(
@@ -228,7 +228,7 @@ export async function detectByVersion(
 ): Promise<AgentDetection> {
   const run = await runToEnd(spawnImpl, command, ["--version"], options);
   if (run.spawnError || run.timedOut || run.code !== 0) {
-    return { installed: false, broken: run.spawnError === "EACCES" || (run.spawnError === undefined && !run.timedOut),
+    return { installed: false, broken: run.spawnError === "EACCES" || (run.spawnError === undefined && !run.timedOut && run.code !== null),
       detail: run.spawnError ?? (run.timedOut ? "timed out" : `exit ${run.code}`) };
   }
   return { installed: true, version: run.stdout.trim().split("\n")[0]?.trim() };
