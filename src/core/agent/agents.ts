@@ -61,7 +61,7 @@ export type AgentAuthMode = "apiKey" | "subscription";
 
 export interface AgentDetection {
   installed: boolean;
-  /** 명령은 있으나 `--version` 이 실행되지 않았다(종료 코드 ≠ 0 · 시간 초과 · EACCES — 깨진 설치). ENOENT(설치 안 됨)면 false(W50). */
+  /** 명령은 있으나 `--version` 이 실행되지 않았다(종료 코드 ≠ 0 · EACCES — 깨진 설치일 수 있음). ENOENT·시간 초과면 false(W50). */
   broken?: boolean;
   version?: string;
   /** 설치되지 않았다고 본 이유(ENOENT·종료 코드 등). */

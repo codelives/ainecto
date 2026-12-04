@@ -2,11 +2,11 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
-import { detectByVersion, type AgentSpawn } from "../src/core/agent/child";
+import { detectByVersion, spawnAgent, type AgentSpawn } from "../src/core/agent/child";
 import { claudeCodeAdapter } from "../src/core/agent/claudeCode";
 import { codexAdapter } from "../src/core/agent/codex";
 import type { AgentLogRecord } from "../src/core/agent/log";
-import { checkAgents, openAgents } from "../src/core/agent/readiness";
+import { agentStartLine, agentStartRecords, checkAgents, noAgentToRun, openAgents } from "../src/core/agent/readiness";
 import { AgentSessionMap } from "../src/core/agent/sessions";
 import { DaemonLog } from "../src/core/term/daemonLog";
 import { fakeSpawn } from "./support/agentServeWorld";
@@ -66,50 +66,81 @@ describe("serve 시작 때 Agent 준비 확인(모델 호출 0)", () => {
   });
 });
 
-describe("W50 — 설치 안 됨(ENOENT)과 설치돼 있으나 실행 실패(깨진 설치)를 나눈다", () => {
-  /** 그 명령이 `--version` 에 코드 1 로 끝난다(깨진 설치 흉내) — 나머지는 가짜 그대로. */
-  const brokenClaude: AgentSpawn = (command, args, opts) =>
+describe("W50 — 깨진 설치(exit ≠ 0 · EACCES)만 «다시 설치», 찾거나 실행하지 못함(ENOENT · 시간 초과)은 0.16.10 안내 그대로", () => {
+  /** 0.16.10 의 «못 찾았거나 실행이 안 됨» 한 줄 — 이 문장으로 돌아가야 한다(K 리뷰 r1 P0-3·P0-4). */
+  const notFound = (detail: string) => `Claude Code was not found on this PC, or did not run (${detail}). To use it from AiNecto, `
+    + "check that it is installed where this PC's `ainecto` can run it (PATH), then reconnect this PC (`ainecto stop`, then `ainecto start`).";
+  const NONE_ON_PATH = "None of Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`) is on PATH, and terminals from the web are off on this PC. "
+    + "Install one and sign in, or allow terminals from the web with `ainecto remote on`, then run `ainecto` again.";
+  const name = (id: string) => ({ "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity" }[id] ?? id);
+  /** 그 명령의 `--version` 만 이 node 스크립트로 — 나머지는 가짜 그대로. */
+  const claudeVersionBy = (script: string): AgentSpawn => (command, args, opts) =>
     command === "claude" && args[0] === "--version"
-      ? spawn(process.execPath, ["-e", "process.exit(1)"], { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] })
+      ? spawn(process.execPath, ["-e", script], { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] })
       : fakeSpawn(command, args, opts);
 
   it("`--version` 이 코드 1 이면 broken · ENOENT 면 broken 아님 — 둘 다 open 에선 빠진다", async () => {
     const dir = mkdtempSync(join(tmpdir(), "agent-detect-"));
     const options = { cwd: dir, env: process.env, timeoutMs: 5_000 };
-    expect(await detectByVersion(brokenClaude, "claude", options)).toEqual({ installed: false, broken: true, detail: "exit 1" });
+    expect(await detectByVersion(claudeVersionBy("process.exit(1)"), "claude", options)).toEqual({ installed: false, broken: true, detail: "exit 1" });
     expect(await detectByVersion(fakeSpawn, "ainecto-no-such-binary-for-test", options))
       .toEqual({ installed: false, broken: false, detail: "ENOENT" });
-    const w = world({}, brokenClaude);
+    const w = world({}, claudeVersionBy("process.exit(1)"));
     const checks = await checkAgents(w.adapters, w.log);
     expect(checks[0]).toEqual({ id: "claude-code", installed: false, broken: true, ready: false, detail: "exit 1" });
     expect(openAgents(checks)).toEqual([{ id: "codex", ready: true, auth: "subscription" }]);
   });
 
-  it("시작 글 — 깨진 설치는 «있으나 실행 안 됨 · 다시 설치», ENOENT 는 «설치 안 됨 · PATH»(서로의 말을 섞지 않는다)", async () => {
-    const { agentStartLine } = await import("../src/core/agent/readiness");
+  it("실행 권한이 없는 파일(EACCES)은 broken — 제품 spawn 으로", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agent-detect-"));
+    const file = join(dir, "claude");
+    writeFileSync(file, "#!/bin/sh\necho 9.9.9\n", { mode: 0o644 });
+    expect(await detectByVersion(spawnAgent, file, { cwd: dir, env: process.env, timeoutMs: 5_000 }))
+      .toEqual({ installed: false, broken: true, detail: "EACCES" });
+  });
+
+  it("★P0-3 — 정상 설치가 제품 기한(10초)을 넘겨 10.5초 뒤 판을 내면 «시간 초과»는 broken 아님 · 0.16.10 안내 · Agent 0개 요약도 PATH 안내", async () => {
+    const slow = claudeVersionBy("setTimeout(() => { console.log('9.9.9 (Claude Code)'); process.exit(0); }, 10_500)");
+    const w = world({}, slow);
+    const checks = await checkAgents(w.adapters, w.log);
+    expect(checks[0]).toEqual({ id: "claude-code", installed: false, broken: false, ready: false, detail: "timed out" });
+    expect(agentStartRecords(checks, name, () => "Anthropic")[0]?.line).toBe(notFound("timed out"));
+    expect(noAgentToRun([checks[0]!, { id: "codex", installed: false, broken: false, ready: false, detail: "ENOENT" }], name))
+      .toBe(NONE_ON_PATH);
+  }, 30_000);
+
+  it("★P0-4 — 실제 실행 파일이 있어도 PATH 에서 빠졌거나 작업 폴더가 없어 ENOENT 면 broken 아님 · 0.16.10 안내(제품 spawn)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agent-detect-"));
+    const options = { cwd: dir, env: { ...process.env, PATH: dir }, timeoutMs: 5_000 };
+    const node = await detectByVersion(spawnAgent, process.execPath, options);
+    expect(node.installed, "대조 — 절대 경로로는 판이 나온다").toBe(true);
+    const missing = await detectByVersion(spawnAgent, "node", options);
+    expect(missing).toEqual({ installed: false, broken: false, detail: "ENOENT" });
+    expect(await detectByVersion(spawnAgent, process.execPath, { ...options, cwd: join(dir, "gone") }))
+      .toEqual({ installed: false, broken: false, detail: "ENOENT" });
+    expect(agentStartLine({ id: "claude-code", ...missing, ready: false }, "Claude Code", "Anthropic")).toBe(notFound("ENOENT"));
+  });
+
+  it("시작 글 — 깨진 설치는 «있으나 실행 안 됨 · 다시 설치», 그 밖은 0.16.10 문장(서로의 말을 섞지 않는다)", () => {
     const broken = agentStartLine({ id: "claude-code", installed: false, broken: true, ready: false, detail: "exit 1" }, "Claude Code", "Anthropic");
     expect(broken).toBe("Claude Code is on this PC, but it did not run (exit 1) — the install may be broken. "
       + "Reinstall it, then reconnect this PC (`ainecto stop`, then `ainecto start`).");
-    const missing = agentStartLine({ id: "claude-code", installed: false, broken: false, ready: false, detail: "ENOENT" }, "Claude Code", "Anthropic");
-    expect(missing).toBe("Claude Code is not installed on this PC (ENOENT). To use it from AiNecto, install it where this PC's "
-      + "`ainecto` can run it (PATH), then reconnect this PC (`ainecto stop`, then `ainecto start`).");
+    expect(agentStartLine({ id: "claude-code", installed: false, broken: false, ready: false, detail: "ENOENT" }, "Claude Code", "Anthropic"))
+      .toBe(notFound("ENOENT"));
   });
 
-  it("Agent 가 하나도 없을 때 — 깨진 설치가 있으면 그 Agent 를 «다시 설치»로, 모두 ENOENT 면 «PATH 에 없음»", async () => {
-    const { noAgentToRun } = await import("../src/core/agent/readiness");
-    const name = (id: string) => ({ "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity" }[id] ?? id);
+  it("Agent 가 하나도 없을 때 — 깨진 설치(exit · EACCES)가 있으면 그 Agent 를 «다시 설치»로, 아니면(ENOENT · 시간 초과) «PATH 에 없음»", () => {
     expect(noAgentToRun([
       { id: "claude-code", installed: false, broken: true, ready: false, detail: "exit 1" },
       { id: "codex", installed: false, broken: false, ready: false, detail: "ENOENT" },
-      { id: "antigravity", installed: false, broken: true, ready: false, detail: "timed out" },
-    ], name)).toBe("Claude Code (exit 1) and Antigravity (timed out) are on this PC, but did not run — the install may be broken, "
+      { id: "antigravity", installed: false, broken: true, ready: false, detail: "EACCES" },
+    ], name)).toBe("Claude Code (exit 1) and Antigravity (EACCES) are on this PC, but did not run — the install may be broken, "
       + "and terminals from the web are off on this PC. Reinstall one and sign in, or allow terminals from the web with `ainecto remote on`, "
       + "then run `ainecto` again.");
     expect(noAgentToRun([
-      { id: "claude-code", installed: false, broken: false, ready: false, detail: "ENOENT" },
+      { id: "claude-code", installed: false, broken: false, ready: false, detail: "timed out" },
       { id: "codex", installed: false, ready: false, detail: "ENOENT" },
-    ], name)).toBe("None of Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`) is on PATH, and terminals from the web are off on this PC. "
-      + "Install one and sign in, or allow terminals from the web with `ainecto remote on`, then run `ainecto` again.");
+    ], name)).toBe(NONE_ON_PATH);
   });
 });
 
@@ -161,10 +192,10 @@ describe("agentStartLine — serve 시작 글(KAN-1613)", () => {
   it("이 PC 에서 못 찾았거나 실행이 안 된 Agent 도 한 줄 — 이유(ENOENT·timed out·exit 1)를 그대로 싣고, 설치·PATH 확인을 안내한다", async () => {
     const { agentStartLine } = await import("../src/core/agent/readiness");
     const missing = agentStartLine({ id: "claude-code", installed: false, ready: false, detail: "spawn claude ENOENT" }, "Claude Code", "Anthropic");
-    expect(missing).toContain("Claude Code is not installed on this PC (spawn claude ENOENT)");
-    expect(missing).toContain("install it where this PC's `ainecto` can run it (PATH)");
+    expect(missing).toContain("Claude Code was not found on this PC, or did not run (spawn claude ENOENT)");
+    expect(missing).toContain("check that it is installed where this PC's `ainecto` can run it (PATH)");
     expect(missing).toContain("`ainecto stop`, then `ainecto start`");
-    expect(agentStartLine({ id: "claude-code", installed: false, broken: true, ready: false, detail: "timed out" }, "Claude Code", "Anthropic"))
+    expect(agentStartLine({ id: "claude-code", installed: false, ready: false, detail: "timed out" }, "Claude Code", "Anthropic"))
       .toContain("(timed out)");
   });
 
@@ -190,7 +221,7 @@ describe("agentStartLine — serve 시작 글(KAN-1613)", () => {
     expect(records.map(({ id, installed, detail }) => ({ id, installed, detail }))).toEqual([
       { id: "claude-code", installed: false, detail: "spawn claude ENOENT" }, { id: "codex", installed: true, detail: undefined },
     ]);
-    expect(records[0]?.line).toContain("Claude Code is not installed on this PC (spawn claude ENOENT)");
+    expect(records[0]?.line).toContain("Claude Code was not found on this PC, or did not run (spawn claude ENOENT)");
     const log = [
       JSON.stringify({ ts: "2026-11-27T01:00:00.000Z", event: "serve_start", agents: [{ id: "codex", line: "old run" }] }),
       JSON.stringify({ ts: "2026-11-27T02:00:00.000Z", event: "serve_start", agents: records }),
