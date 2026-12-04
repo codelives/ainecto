@@ -150,6 +150,14 @@ export function findExecutable(command: string, env: Env, isFile: (path: string)
   return undefined;
 }
 
+/**
+ * 환경변수 이름을 대조할 열쇠 — Windows 는 이름의 대소문자를 가리지 않으므로 거기서만 대문자로 맞춘다(W13 r1 · 플랫폼 분기는 이 모듈에).
+ * 넘기는 키는 원문 그대로 두고 대조에만 쓴다.
+ */
+export function envNameKey(name: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? name.toUpperCase() : name;
+}
+
 function envValue(env: Env, name: string): string | undefined {
   const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
   return key === undefined ? undefined : env[key];

@@ -13,6 +13,7 @@ import { lookupTarget } from "../../core/term/target";
 import { waitForMatch } from "../../core/term/wait";
 import { renderSuccess } from "../../core/output/render";
 import { renderTable } from "../../core/output/table";
+import { envNameKey } from "../../core/os/launch";
 import { CLI_VERSION } from "../../core/version";
 import type { CliIO } from "./ainectoCli";
 import { CliCommandError } from "./errors";
@@ -338,12 +339,12 @@ const PARENT_AGENT_ENV: ReadonlySet<string> = new Set([
 
 /**
  * 세션이 받을 환경 — 명령을 친 셸의 환경(값이 문자열인 것만) · 부모 Agent 세션의 표지({@link PARENT_AGENT_ENV})는 뺀다.
- * Windows 는 변수 이름의 대소문자를 가리지 않으므로 거기서만 대문자로 맞춰 대조한다(묶음 G r1 P1-1) — 넘기는 키·값은 원문 그대로.
+ * Windows 는 변수 이름의 대소문자를 가리지 않으므로 거기서만 대문자로 맞춰 대조한다(묶음 G r1 P1-1 · 판정은 launch.ts envNameKey) — 넘기는 키·값은 원문 그대로.
  */
-export function stringEnv(source: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Record<string, string> {
+export function stringEnv(source: NodeJS.ProcessEnv = process.env, platform?: NodeJS.Platform): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(source)) {
-    if (typeof value === "string" && !PARENT_AGENT_ENV.has(platform === "win32" ? key.toUpperCase() : key)) {
+    if (typeof value === "string" && !PARENT_AGENT_ENV.has(envNameKey(key, platform))) {
       env[key] = value;
     }
   }
