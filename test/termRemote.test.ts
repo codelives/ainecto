@@ -728,6 +728,45 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     expect((await run.done).exitCode).toBe(0);
   }, LONG);
 
+  it("★W07 r1 P0-2 — 웹에서 끈 뒤 api 재시작(링크 잊음) → 원격을 끈 채 offByWeb 을 실어 다시 연다 · 서버도 off-by-web · 이 다리의 «웹에서 끔»이 덮이지 않는다", async () => {
+    await ok("term", "new", "a", "--", "cat");
+    const answers: Array<Parameters<NonNullable<BridgeDeps["onAnswer"]>>[0]> = [];
+    const run = start({ onAnswer: (a) => answers.push(a) });
+    await until(() => fake.ops().includes("open"), "open");
+    fake.webOff();
+    await until(() => answers.at(-1)?.remote === "off-by-web", "off-by-web");
+    fake.restart();
+    await until(() => fake.ops().filter((op) => op === "open").length === 2, "reopened");
+    const polls = fake.ops().filter((op) => op === "poll").length;
+    await until(() => fake.ops().filter((op) => op === "poll").length > polls + 1, "polls after reopen");
+    const opens = fake.calls.filter((call) => call.op === "open").map((call) => call.body as Record<string, unknown>);
+    expect(opens[0]).not.toHaveProperty("offByWeb");
+    expect(opens[1]).toMatchObject({ remoteEnabled: false, sessions: [], offByWeb: true });
+    expect(answers.map((a) => a.remote).slice(answers.findIndex((a) => a.remote === "off-by-web"))).not.toContain("off-by-pc");
+    expect(answers.at(-1)?.remote).toBe("off-by-web");
+    expect(remoteLog().filter((r) => r.event === "remote_state").map((r) => r.remote)).toEqual(["off-by-web"]);
+    run.stop.abort();
+    expect((await run.done).exitCode).toBe(0);
+  }, LONG);
+
+  it("W07 — 옛 서버(offByWeb 모름 · 400 INVALID)면 그 칸만 빼고 지금처럼 다시 연다(원격은 끈 채)", async () => {
+    await ok("term", "new", "a", "--", "cat");
+    const run = start();
+    await until(() => fake.ops().includes("open"), "open");
+    fake.webOff();
+    await until(() => run.printed.some((line) => line.includes("turned off from the web")), "off notice");
+    fake.refuseFields = ["offByWeb"];
+    fake.restart();
+    await until(() => fake.ops().filter((op) => op === "open").length === 3 && fake.ops().filter((op) => op === "poll").length > 2, "reopened without the field");
+    const opens = fake.calls.filter((call) => call.op === "open").map((call) => call.body as Record<string, unknown>);
+    expect(opens[1]).toMatchObject({ remoteEnabled: false, offByWeb: true });
+    expect(opens[2]).toMatchObject({ remoteEnabled: false, images: true });
+    expect(opens[2]).not.toHaveProperty("offByWeb");
+    expect(remoteLog().filter((r) => r.event === "remote_open_without_devices").map((r) => r.reason)).toEqual(["server refused the offByWeb field"]);
+    run.stop.abort();
+    expect((await run.done).exitCode).toBe(0);
+  }, LONG);
+
   it("웹이 채널을 닫으면(channel-closed) 화면을 멈추고 그 채널의 명령은 실행하지 않는다", async () => {
     await ok("term", "new", "a", "--", "cat");
     const browser = await web();

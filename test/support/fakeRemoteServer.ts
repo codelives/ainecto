@@ -142,7 +142,8 @@ export class FakeRemoteServer {
         this.known = true;
         this.closedReason = undefined;
         this.items = [];
-        this.remote = body.remoteEnabled === true ? "on" : "off-by-pc";
+        // api 와 같다 — 끈 채 offByWeb 을 실으면 off-by-web 으로 시작(W07).
+        this.remote = body.remoteEnabled === true ? "on" : body.offByWeb === true ? "off-by-web" : "off-by-pc";
         this.listed = body.sessions as Array<Record<string, unknown>>;
         reply(201, { linkId: this.linkId, linkToken: this.linkToken,
           limits: { pollHoldSeconds: 1, frameMaxBytes: 1024 * 1024, bodyMaxBytes: this.bodyMaxBytes } });

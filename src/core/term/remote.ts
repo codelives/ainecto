@@ -584,11 +584,11 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
           reopens += 1;
           const previous = link;
           try {
-            // 웹에서 끈 원격은 이 프로세스가 사는 동안 꺼진 채다(R2) — 서버가 잊었어도 다시 켜서 열지 않는다.
+            // 웹에서 끈 원격은 이 프로세스가 사는 동안 꺼진 채다(R2) — 서버가 잊었어도 다시 켜서 열지 않고, «웹에서 끔»을 실어 연다(W07).
             const enabled = deps.remoteEnabled && remote !== "off-by-web";
             const answered = await list();
             const current = answered ?? noListing(deps);
-            link = await openLink(deps, previous.generation + 1, enabled, current, stopper.signal, bodyMax);
+            link = await openLink(deps, previous.generation + 1, enabled, current, stopper.signal, bodyMax, remote === "off-by-web");
             bodyMax = link.bodyMaxBytes ?? bodyMax;
             if (enabled) remote = "on";
             uploaded = enabled && answered ? sessionsKey(current.sessions) : undefined;
@@ -699,13 +699,16 @@ function startState(remoteEnabled: boolean): RemoteState {
  * 한 번 나눠 다시 보낸다. 201 뒤에만 실은 것을 책에서 지운다.
  */
 async function openLink(deps: BridgeDeps, generation: number, remoteEnabled: boolean, current: Listing,
-  signal: AbortSignal | undefined, bodyMax: number | undefined): Promise<Link> {
+  signal: AbortSignal | undefined, bodyMax: number | undefined, offByWeb = false): Promise<Link> {
   const base = { pcId: deps.pcId, hostName: deps.hostName, cliVersion: deps.cliVersion, remoteEnabled,
     sessions: remoteEnabled ? current.sessions : [], e2e: E2E_VERSION };
   // 능력 표시 — 서버는 표시가 있는 링크에만 그 명령을 보낸다. devices: 새 기기 허용·기기 관리(approve-new-device §3-4) ·
   // images: 이미지 붙여넣기(계약 §2 — 이 다리는 늘 안다).
+  // offByWeb: 웹에서 끈 원격을 다시 열 때(W07 · 묶음 G r1 P0-2) — 서버가 off-by-pc 가 아니라 off-by-web 으로 시작한다(웹 목록에서 빠진 채 ·
+  // 이 다리의 «웹에서 끔»이 덮이지 않는다). 옛 서버가 이 칸을 거절하면 빼고 지금처럼 off-by-pc 로 연다.
   // ★칸은 생긴 순서대로 — 옛 서버가 거절하면 가장 새 칸부터 하나씩 뺀다.
-  const features: Record<string, true> = { ...(deps.trust !== undefined && deps.pairRelay !== undefined ? { devices: true } : {}), images: true };
+  const features: Record<string, true> = { ...(deps.trust !== undefined && deps.pairRelay !== undefined ? { devices: true } : {}), images: true,
+    ...(offByWeb && !remoteEnabled ? { offByWeb: true } : {}) };
   let offered = features;   // 이 open 에서 서버가 받는 칸(413 로 다시 보낼 때도 이어 쓴다)
   const call = async (ended: WireEnded[]): Promise<Record<string, unknown>> => {
     const body = ended.length > 0 ? { ...base, ended } : base;
