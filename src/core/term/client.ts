@@ -8,7 +8,7 @@ import { spawnDetached } from "../os/launch";
 import type { DaemonReadiness } from "./holder";
 import { assertTermRuntime } from "./daemonLock";
 import { DaemonLog } from "./daemonLog";
-import { TermError } from "./errors";
+import { sandboxBlocked, TermError } from "./errors";
 import { prepareHolderImage } from "./holderImage";
 import { outerCaps, type OuterCaps } from "./holderTalk";
 import { connectAddress, IMPOSTOR_CODE, newNonce, NO_ADDRESS_CODE, proofMatches, type IpcAddress } from "./ipc";
@@ -79,11 +79,15 @@ export class TermClient {
     const target = await connectAddress(file);
     const client = await new Promise<TermClient>((resolve, reject) => {
       const socket = connect(target.address);
+      const fail = (error: unknown): void => {
+        // 유닉스 소켓(증명 비밀값 없음 — Windows 파이프가 아님)이 EPERM 이면 샌드박스가 막은 것이다(KAN-1653). 그 밖은 원문 그대로.
+        reject(!target.key && isNodeError(error, "EPERM") ? sandboxBlocked(target.address) : error);
+      };
       socket.once("connect", () => {
-        socket.off("error", reject);
+        socket.off("error", fail);
         resolve(new TermClient(socket, paths));
       });
-      socket.once("error", reject);
+      socket.once("error", fail);
     });
     if (target.key) {
       await client.prove(target);
