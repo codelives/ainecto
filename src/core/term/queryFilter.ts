@@ -33,6 +33,10 @@ export class QueryFilter {
    * 바로 흘린다 · skip — 앞부분을 못 받은 새 독자다, 끝 글자까지 버린다.
    */
   private overflow: Overflow = "none";
+  /**
+   * 지금 쥔 ESC 가 상한을 넘은 시퀀스를 닫은 ESC 다(W56 · 리뷰 #90 M2) — 그 시퀀스의 앞을 못 받은 새 독자는 뒤따르는 ST(`ESC \`)도 버린다.
+   */
+  private closedOverflow = false;
 
   /**
    * 같은 경계에서 시작하는 새 필터 — 지금까지의 출력을 직렬화 화면으로만 받은 새 독자(attach)용.
@@ -43,7 +47,7 @@ export class QueryFilter {
     fork.state = this.state;
     fork.held = this.held;
     fork.meaning = this.meaning;
-    fork.dropTerminator = this.dropTerminator;
+    fork.dropTerminator = this.dropTerminator || this.closedOverflow;
     fork.overflow = this.overflow === "none" ? "none" : "skip";
     return fork;
   }
@@ -77,11 +81,13 @@ export class QueryFilter {
       return this.complete(action, char, strip);
     }
     if (startsNewSequence(code)) {
-      // ESC·C1 도입 글자 — 지금 시퀀스를 끝내거나(OSC·DCS 의 ESC 끝) 버리고(그 밖) 새 시퀀스를 연다.
-      const ended = action === VtAction.OSC_END || action === VtAction.DCS_UNHOOK
+      // ESC·C1 도입 글자 — 지금 시퀀스를 끝내거나(OSC·DCS 의 ESC 끝 · 상한을 넘은 시퀀스 — SOS/PM/APC 포함) 버리고(그 밖) 새 시퀀스를 연다.
+      const overflowed = this.overflow !== "none";
+      const ended = action === VtAction.OSC_END || action === VtAction.DCS_UNHOOK || overflowed
         ? this.complete(action, "", strip)
         : this.release(this.held);
       this.begin(char);
+      this.closedOverflow = overflowed;
       return ended;
     }
     if (this.overflow !== "none") {
@@ -106,10 +112,12 @@ export class QueryFilter {
     this.held = char;
     this.meaning = "";
     this.overflow = "none";
+    this.closedOverflow = false;
   }
 
   /** 끝난 시퀀스 — 질의면 빼거나(설정과 섞인 OSC 는 설정만 남겨) 그대로 내보낸다. */
   private complete(action: VtActionValue, terminator: string, strip: boolean): string {
+    this.closedOverflow = false;
     if (this.overflow !== "none") {
       return this.completeOverflow(terminator);
     }
@@ -216,6 +224,9 @@ function isCsiQuery(params: string, final: string): boolean {
     case "u":
       // kitty 키보드 현재 플래그 질의.
       return params === "?";
+    case "m":
+      // XTQMODKEYS — CSI ? Pp m(키 수정자 옵션 질의 · W56). SGR(CSI Ps m)·키 수정자 설정(CSI > Pp ; Pv m)은 그대로.
+      return /^\?\d*$/.test(params);
     default:
       return false;
   }

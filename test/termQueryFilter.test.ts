@@ -55,6 +55,14 @@ describe("term query filter", () => {
     }
   });
 
+  it("W56 — drops XTQMODKEYS (CSI ? Pp m, key modifier option query) but keeps SGR and the key modifier settings (CSI > Pp ; Pv m)", () => {
+    for (const query of ["\x1b[?4m", "\x1b[?0m", "\x1b[?m"]) {
+      expect(strip(`a${query}b`), JSON.stringify(query)).toBe("ab");
+      expect(strip(`a${query}b`, [3]), JSON.stringify(query)).toBe("ab");
+    }
+    expect(strip("a\x1b[4mb\x1b[mc\x1b[>4;2md")).toBe("a\x1b[4mb\x1b[mc\x1b[>4;2md");
+  });
+
   it("gives the same result wherever the chunks are cut", () => {
     const input = "x\x1b[6ny\x1b]11;?\x1b\\z\x1b[31mr\x1b]0;t\x07w";
     const expected = "xyz\x1b[31mr\x1b]0;t\x07w";
@@ -162,6 +170,29 @@ describe("term query filter — a string longer than the hold limit (review #84 
         const late = stream.forkForNewReader();
         expect(late.push("TAIL" + end + "after\x1b[6n", strip), JSON.stringify({ end, strip })).toBe(strip ? "after" : "after\x1b[6n");
         expect(stream.push("TAIL" + end + "after", false)).toBe("TAIL" + end + "after");
+      }
+    }
+  });
+
+  it("W56 — a reader that joins right after the ESC that ends an over-limit string, before its backslash, gets no lone ST", () => {
+    for (const strip of [false, true]) {
+      const stream = new QueryFilter();
+      stream.push(OSC52 + filled(OSC52) + "B", false);
+      expect(stream.push("TAIL\x1b", false)).toBe("TAIL");
+      const late = stream.forkForNewReader();
+      expect(late.push("\\after", strip), JSON.stringify({ strip })).toBe("after");
+      expect(stream.push("\\after", false)).toBe("\x1b\\after");
+    }
+  });
+
+  it("W56 — a reader that joins in an over-limit SOS/PM/APC string drops its tail and its ESC \\ terminator · the reader that had the head gets the rest", () => {
+    for (const intro of ["\x1bX", "\x1b^", "\x1b_"]) {
+      for (const strip of [false, true]) {
+        const stream = new QueryFilter();
+        expect(stream.push(intro + filled(intro) + "B", false)).toBe(intro + filled(intro) + "B");
+        const late = stream.forkForNewReader();
+        expect(late.push("TAIL\x1b\\after", strip), JSON.stringify({ intro, strip })).toBe("after");
+        expect(stream.push("TAIL\x1b\\after", false)).toBe("TAIL\x1b\\after");
       }
     }
   });
