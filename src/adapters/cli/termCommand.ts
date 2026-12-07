@@ -71,7 +71,8 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
     }
     case "read": {
       const args = parseArgs(rest, { lines: "count", scrollback: "boolean" });
-      const ref = singleName(args.positionals, "term read <uuid|name> [--lines N] [--scrollback]");
+      // 대시로 시작하는 label(`--nightly` — 웹에서 허용)은 `term read -- --nightly` 로 겨눈다(BL-G-2) — 구분자 뒤 값도 대상으로 받는다.
+      const ref = singleName([...args.positionals, ...args.afterDashes], "term read <uuid|name> [--lines N] [--scrollback]");
       const target = await lookupTarget(paths, ref);
       const data = await onSession(paths, ref, { op: "read", ...target, scrollback: args.flags.scrollback === true, lines: countFlag(args.flags.lines) });
       return print(input, data, linesField(data).join("\n"));

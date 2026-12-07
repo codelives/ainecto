@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { openTermClient, termRequest, type TermClient } from "../src/core/term/client";
 import { termPaths } from "../src/core/term/paths";
 import type { TermEvent } from "../src/core/term/protocol";
-import { daemonPids, LONG, ok, rig, sessions, until, useTermRig } from "./termRig";
+import { cli, daemonPids, LONG, ok, rig, sessions, until, useTermRig } from "./termRig";
 
 /**
  * 데몬 op — 원격 터미널 여러 세션(KAN-738 next.10)이 쓰는 것: ls 의 lastOutputAt·label · read 의 modes · label · watch-sessions.
@@ -94,6 +94,15 @@ describe("ainecto term — 여러 세션용 데몬 op", () => {
 
     await expect(termRequest(termPaths(rig.home), { op: "label", name: "nope", label: "x" }, { start: false }))
       .rejects.toMatchObject({ code: "TERM_NO_SESSION" });
+  }, LONG);
+
+  it("BL-G-2 W03 — 대시로 시작하는 label(--nightly)은 `term read -- --nightly` 로 읽는다 · 구분자 없이 쓰면 그대로 «알 수 없는 옵션»", async () => {
+    await ok("term", "new", "nightly", "--", "/bin/sh", "-c", "echo nightly-out; sleep 600");
+    await ok("term", "wait", "nightly", "--match", "nightly-out", "--timeout", "10");
+    await termRequest(termPaths(rig.home), { op: "label", name: "nightly", label: "--nightly" }, { start: false });
+    expect(await ok("term", "read", "--", "--nightly")).toContain("nightly-out");
+    const bare = await cli("term", "read", "--nightly", "--json");
+    expect(JSON.parse(bare.stdout || bare.stderr)).toMatchObject({ ok: false, error: { code: "TERM_USAGE" } });
   }, LONG);
 
   it("new 의 project(KAN-1238) — 실제 ls 에 · label 을 바꿔도 · 데몬이 죽은 뒤 restore 에도 그대로 · UUID 아니면 거절", async () => {
