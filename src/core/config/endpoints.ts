@@ -44,6 +44,16 @@ export function normalizeEndpoint(endpoint: string): string {
   return url.toString().replace(/\/$/, "");
 }
 
+/** 안내에 싣는 주소 — 사용자정보·query 를 뺀다(W53 — `--endpoint` 의 토큰 같은 원문이 안내로 나가지 않게). */
+export function endpointForDisplay(endpoint: string): string {
+  const url = new URL(endpoint);
+  url.username = "";
+  url.password = "";
+  url.search = "";
+  url.hash = "";
+  return url.toString().replace(/\/$/, "");
+}
+
 /**
  * ★<b>이 env 의 기본 주소와 «정확히» 같은가.</b>
  *
@@ -94,7 +104,8 @@ export function assertEnv(value: string | undefined): AinectoEnv | undefined {
   if (value === "prod" || value === "dev") {
     return value;
   }
-  throw new Error(`Invalid --env value "${value}". Expected "prod" or "dev".`);
+  // W53 — 넣은 값은 싣지 않는다(잘못 넣은 값이 비밀일 수 있다).
+  throw new Error(`Invalid --env value. Expected "prod" or "dev".`);
 }
 
 /**

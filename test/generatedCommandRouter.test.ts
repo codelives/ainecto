@@ -223,7 +223,9 @@ describe("generated command router", () => {
     const io = createIo();
 
     await expect(runAinectoCli(["no-such", "thing", "--env", "dev"], io)).resolves.toBe(1);
-    expect(io.stderrText()).toContain('Unknown command "no-such"');
+    // W53 — 명령으로 확정하지 못한 낱말은 싣지 않는다(본문을 한 인자로 잘못 묶으면 그 본문이 오류에 남았다).
+    expect(io.stderrText()).toContain("Unknown command.");
+    expect(io.stderrText()).not.toContain("no-such");
   });
 
   const searchListing = { name: "search", inputSchema: { properties: {

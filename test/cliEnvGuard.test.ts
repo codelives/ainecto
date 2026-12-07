@@ -31,6 +31,16 @@ describe("CLI env flag guards", () => {
     expect(io.stdoutText()).toBe("");
   });
 
+  it("W53 — a wrong --env value is refused without echoing it back (human and --json · ainecto and mcp)", async () => {
+    for (const json of [false, true]) {
+      const io = createIo();
+      await expect(runAinectoCli(["tools", "list", "--env", "EXAMPLE_PRIVATE_VALUE", ...(json ? ["--json"] : [])], io)).resolves.toBe(1);
+      expect(io.stderrText()).toContain("Invalid --env value");
+      expect(io.stderrText()).not.toContain("EXAMPLE_PRIVATE_VALUE");
+    }
+    expect(() => parseMcpArgs(["--env", "EXAMPLE_PRIVATE_VALUE"])).toThrow(expect.objectContaining({ message: expect.not.stringContaining("EXAMPLE_PRIVATE_VALUE") }));
+  });
+
   it("rejects mcp --env without a value", () => {
     expect(() => parseMcpArgs(["--env"])).toThrow("--env requires a value.");
   });
@@ -56,6 +66,19 @@ describe("CLI env flag guards", () => {
       description: "Preview an HTML document." }]);
     expect(output.warnings?.join("\n")).toContain("tools call search");
     expect(output.warnings?.join("\n")).not.toContain("Could not read");
+  });
+
+  it("W53 — the fallback warning names the endpoint without its query or user info", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("unauthorized", { status: 401 })));
+    const io = createIo();
+
+    await expect(runAinectoCli(["tools", "catalog", "--env", "dev", "--json", "--endpoint",
+      "https://EXAMPLE_USER:EXAMPLE_PASS@dev.ainecto.com/mcp?token=EXAMPLE_PRIVATE_VALUE&x=EXAMPLE_OTHER"], io)).resolves.toBe(0);
+    const warnings = (JSON.parse(io.stdoutText()) as { warnings?: string[] }).warnings?.join("\n") ?? "";
+    expect(warnings).toContain("Could not read the live tool list from https://dev.ainecto.com/mcp (");
+    for (const secret of ["EXAMPLE_USER", "EXAMPLE_PASS", "EXAMPLE_PRIVATE_VALUE", "EXAMPLE_OTHER"]) {
+      expect(warnings).not.toContain(secret);
+    }
   });
 
   it("falls back to the checked-in snapshot when the live list cannot be read, and says why", async () => {

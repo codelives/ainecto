@@ -1,7 +1,7 @@
 import { FileTokenStore } from "../../core/auth/tokenStore";
 import { onStopSignals } from "../../core/async/stopSignals";
 import { launchBrowser, OAuthClient, usableAccessToken } from "../../core/auth/oauth";
-import { resolveEndpoint, assertEnv, type AinectoEnv } from "../../core/config/endpoints";
+import { resolveEndpoint, assertEnv, endpointForDisplay, type AinectoEnv } from "../../core/config/endpoints";
 import { parsePayloadSource } from "../../core/input/payloadSource";
 import { McpRpcClient, isToolError } from "../../core/mcp/rpcClient";
 import { renderError, renderSuccess } from "../../core/output/render";
@@ -349,9 +349,10 @@ export async function runAinectoCli(argv: string[], io: CliIO): Promise<number> 
       }
     }
     if (!remote) {
+      // W53 — 명령으로 확정하지 못한 낱말은 싣지 않는다(본문을 한 인자로 잘못 묶으면 그 본문이 첫 낱말이 된다).
       throw new Error(domain === "tools"
         ? "Expected tools list, tools call <mcpName>, or tools catalog."
-        : `Unknown command "${domain}".`);
+        : "Unknown command.");
     }
 
     // ★세션 역할은 없다 — 무엇을 할 수 있는지는 서버가 사용자 권한으로 정한다.
@@ -386,7 +387,7 @@ export async function runAinectoCli(argv: string[], io: CliIO): Promise<number> 
       return await handleTools(action, rest, parsed, client, io);
     }
 
-    throw new Error(`Unknown command "${domain}".`);
+    throw new Error("Unknown command.");
   } catch (error) {
     io.stderr.write(renderError(error, { json: parsed.json }));
     return 1;
@@ -437,7 +438,7 @@ async function printCatalog(
     const reason = error instanceof Error ? error.message : String(error);
     io.stdout.write(renderSuccess(getGeneratedTools(catalogEnv).map(catalogLine), {
       json: parsed.json,
-      warnings: [CATALOG_DETAIL_HINT, `Could not read the live tool list from ${endpoint} (${reason}). `
+      warnings: [CATALOG_DETAIL_HINT, `Could not read the live tool list from ${endpointForDisplay(endpoint)} (${reason}). `
         + `Showing the ${catalogEnv} catalog checked in when this CLI version was built — a snapshot of that `
         + "server's tools/list that may miss newer document types and tools. Run `ainecto auth login`, then retry."],
     }));
