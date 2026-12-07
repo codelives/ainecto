@@ -296,6 +296,44 @@ describe("ainecto pair --remove — 핀 삭제 → PC 연결을 완전히 끔(�
     expect((await account())?.pendingTurnOff).toBeUndefined();
   });
 
+  /** 철회 k1 이 끄기 확인에 실패해 표지(철회 + GROUP)가 남은 상태 — 같은 명령의 재시도 둘이 겹치는 시험의 바탕. */
+  async function failedRemoval(): Promise<void> {
+    await seed();
+    await expectCli(executePair(deps({
+      findPcs: async () => [GROUP],
+      turnOffPcs: async () => { throw new Error("Could not confirm that the PC connection ended"); },
+    }).deps, ["--remove", "k1"]), "PAIR_REMOVE_STOP_FAILED");
+  }
+  const LATE: PcGroup = { session: "ainecto-pc", pid: 6464, pgid: 6464 };
+
+  it("★W57 — 같은 철회의 재시도 B 가 그룹을 읽는 사이 재시도 C 가 그 철회를 끝냈으면 B 는 그룹을 표지에 적지 않는다 — 철회 없는 그룹만 남지 않는다(impl-6 P2)", async () => {
+    await failedRemoval();
+    const turnedOff: Array<readonly PcGroup[]> = [];
+    const b = executePair(deps({
+      findPcs: async () => {
+        expect(await executePair(deps({ findPcs: async () => [], turnOffPcs: async () => undefined }).deps, ["--remove", "k1"])).toBe(0);
+        expect((await account())?.pendingTurnOff).toBeUndefined();
+        return [LATE];
+      },
+      turnOffPcs: async (groups) => { turnedOff.push(groups); throw new Error("interrupted"); },
+    }).deps, ["--remove", "k1"]);
+    await expectCli(b, "PAIR_REMOVE_STOP_FAILED");
+    expect(turnedOff, "끌 대상은 전과 같다").toEqual([[LATE]]);
+    expect((await account())?.pendingTurnOff).toBeUndefined();
+  });
+
+  it("W57 비교 — 철회가 아직 남아 있으면(운영판과 같은 입력) 재시도가 읽은 그룹을 그 철회와 함께 표지에 적는다", async () => {
+    await failedRemoval();
+    const turnedOff: Array<readonly PcGroup[]> = [];
+    await expectCli(executePair(deps({
+      findPcs: async () => [LATE],
+      turnOffPcs: async (groups) => { turnedOff.push(groups); throw new Error("interrupted"); },
+    }).deps, ["--remove", "k1"]), "PAIR_REMOVE_STOP_FAILED");
+    expect(turnedOff).toEqual([[GROUP, LATE]]);
+    expect((await account())?.pendingTurnOff).toEqual({ removedAt: "2026-11-21T09:00:00.000Z", groups: [GROUP, LATE],
+      removals: [{ removalId: expect.any(String), keyId: "k1", name: "Work" }] });
+  });
+
   it("나중 철회가 핀만 지우고 그룹 조회 전에 멈춤(죽음) → 먼저 철회가 끝나도 그 철회는 표지에 남아 같은 명령이 조회·종료로 다시 들어간다 · 끝난 뒤에만 PAIR_NOT_FOUND", async () => {
     await seed();
     await seedHome();

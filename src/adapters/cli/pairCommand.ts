@@ -67,12 +67,15 @@ export async function executePair(deps: PairDeps, argv: string[]): Promise<numbe
  * ★짝짓는 동안 다른 실행이 이 계정의 PC 키를 바꿨으면 저장하지 않는다(브라우저가 받은 키와 어긋난다).
  * ★이 브라우저(같은 keyId)의 철회가 아직 끝나지 않았으면 저장하지 않는다 — 그 철회의 완료가 이 핀의 나중 철회까지 끝난 것으로
  *   치우지 않게(리뷰 impl-4 #2). 던지면 done 을 보내지 않으니 브라우저는 PC 핀을 저장하지 않는다.
- * 돌려주는 값 = 같은 잠금 안에서 이 핀이 덮어쓴 같은 브라우저(keyId)의 직전 행(없으면 undefined) — done 실패로 거둘 때 되살릴 행
+ * 돌려주는 값 — replaced = 같은 잠금 안에서 이 핀이 덮어쓴 같은 브라우저(keyId)의 직전 행(없으면 undefined) — done 실패로 거둘 때 되살릴 행
  *   (브라우저를 열기 전에 읽은 행이 아니다: 그사이 다른 실행이 끝낸 같은 브라우저 등록을 지우지 않게 · KAN-1738 리뷰 r1 P0-1).
+ *   name = 저장된 이름 — 겹치면 « (2)» 가 붙는다. 성공 안내·알림이 이 이름을 쓴다(W57 · terminal-e2e impl-5 P2: 브라우저가 낸 이름이 나갔다).
  */
-export async function pinBrowser(input: { keysPath: string; key: string; pcKey: EcPrivateJwk; browser: MatchedBrowser; now: Date }): Promise<PairedBrowser | undefined> {
+export async function pinBrowser(input: { keysPath: string; key: string; pcKey: EcPrivateJwk; browser: MatchedBrowser; now: Date }):
+  Promise<{ replaced: PairedBrowser | undefined; name: string }> {
   const { key, pcKey, browser } = input;
   let replaced: PairedBrowser | undefined;
+  let name = browser.name;
   await updatePcKeys(input.keysPath, (latest) => {
     const stored = latest.accounts[key]?.pcKey;
     if (stored && stored.d !== pcKey.d) {
@@ -83,9 +86,11 @@ export async function pinBrowser(input: { keysPath: string; key: string; pcKey: 
         + `run \`ainecto pair --remove ${browser.keyId}\` first, then \`npx -y ainecto@latest\` again.`);
     }
     replaced = latest.accounts[key]?.browsers.find((item) => item.keyId === browser.keyId);
-    return withBrowser(latest, key, pcKey, { ...browser, pairedAt: input.now.toISOString() });
+    const next = withBrowser(latest, key, pcKey, { ...browser, pairedAt: input.now.toISOString() });
+    name = next.accounts[key]?.browsers.find((item) => item.keyId === browser.keyId)?.name ?? browser.name;
+    return next;
   });
-  return replaced;
+  return { replaced, name };
 }
 
 async function listBrowsers(deps: PairDeps): Promise<number> {
@@ -132,11 +137,16 @@ async function removeBrowser(deps: PairDeps, keyIdOrName: string): Promise<numbe
   let groups: PcGroup[];
   try {
     const found = await deps.findPcs();
-    const saved = await updatePcKeys(deps.keysPath, (keys) => {
+    let planned: PcGroup[] = found;
+    await updatePcKeys(deps.keysPath, (keys) => {
       const next = withPendingTurnOff(keys, key, { at: deps.now(), groups: found });
-      return next === keys ? undefined : next;
+      planned = next.accounts[key]?.pendingTurnOff?.groups ?? found;
+      // ★이 철회가 그사이 다른 실행에서 끝났으면(표지에 이 removalId 가 없음) 그룹을 적지 않는다 — 여기서 멈추면 다시 실행할 철회 없이
+      //   그룹만 남았다(W57 · terminal-e2e impl-6 P2). 끌 대상(planned)은 전과 같다.
+      const ours = keys.accounts[key]?.pendingTurnOff?.removals.some((item) => item.removalId === removalId) ?? false;
+      return next === keys || !ours ? undefined : next;
     });
-    groups = saved.accounts[key]?.pendingTurnOff?.groups ?? found;
+    groups = planned;
     await deps.turnOffPcs(groups);
   } catch (error) {
     throw new CliCommandError("PAIR_REMOVE_STOP_FAILED", `${removed ? `Removed "${removed.name}" (${removed.keyId}), but t` : "T"}urning off the PC connection `

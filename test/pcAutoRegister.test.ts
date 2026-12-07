@@ -261,4 +261,31 @@ describe("브라우저 자동 등록 — registerBrowserOnStart(§1-1 조건 넷
     expect((await loadPcKeys(keysPath())).accounts[KEY]?.browsers ?? []).toEqual([]);
     expect(run.notified).toEqual([]);
   });
+
+  // W57(terminal-e2e impl-5 P2) — 다른 브라우저가 같은 이름이면 « (2)» 로 저장된다. 성공 안내·알림도 그 저장된 이름(브라우저가 낸 이름이 아니다).
+  it("★W57 — 같은 이름의 다른 브라우저가 있으면 저장된 이름 «… (2)» 를 안내·알림에 쓴다", async () => {
+    await approve();
+    const pcKey = await generateSigningJwk();
+    await updatePcKeys(keysPath(), (keys) => withBrowser(keys, KEY, pcKey,
+      { keyId: "f0495cf983e314e307b0406063614409", publicJwk: publicJwkOf(pcKey), name: "Chrome · macOS", pairedAt: "2026-11-23T00:00:00Z" }));
+    const run = deps();
+    await registerBrowserOnStart(run.deps, { key: KEY, userId: USER_ID });
+    expect((await loadPcKeys(keysPath())).accounts[KEY]?.browsers.map((item) => item.name)).toEqual(["Chrome · macOS", "Chrome · macOS (2)"]);
+    expect(run.out()).toContain('Registered "Chrome · macOS (2)" with this PC.');
+    expect(run.notified).toEqual(["Chrome · macOS (2)"]);
+  });
+
+  it("W57 비교 — 이름이 겹치지 않거나(운영판과 같은 입력) 같은 브라우저가 다시 등록하면 제 이름 그대로", async () => {
+    await approve();
+    const run = deps();
+    await registerBrowserOnStart(run.deps, { key: KEY, userId: USER_ID });
+    expect(run.out()).toContain('Registered "Chrome · macOS" with this PC.');
+    expect(run.notified).toEqual(["Chrome · macOS"]);
+    const again = deps({}, { now: () => new Date("2026-12-02T09:00:00Z") });
+    again.browser.state.browserKey = run.browser.state.browserKey; // 같은 키 → 같은 keyId — 제 이름과는 겹치지 않는다
+    await registerBrowserOnStart(again.deps, { key: KEY, userId: USER_ID });
+    expect((await loadPcKeys(keysPath())).accounts[KEY]?.browsers.map((item) => item.name)).toEqual(["Chrome · macOS"]);
+    expect(again.out()).toContain('Registered "Chrome · macOS" with this PC.');
+    expect(again.notified).toEqual(["Chrome · macOS"]);
+  });
 });

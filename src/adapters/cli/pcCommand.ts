@@ -388,6 +388,8 @@ export async function registerBrowserOnStart(
   let writtenAt = "";
   /** 이 시도의 핀이 같은 잠금 안에서 덮어쓴 같은 브라우저의 직전 행 — 거둘 때 이것을 되살린다(KAN-1738 리뷰 r1 P0-1). */
   let replaced: PairedBrowser | undefined;
+  /** 이 시도의 핀이 저장된 이름 — 겹치면 « (2)»(W57). */
+  let savedName: string | undefined;
   try {
     const tag = await registerTag((await registerKeys(secret)).account, userId);
     const url = `${new URL(deps.endpoint).origin}${REGISTER_PATH}#${registerFragment({ pcId: settings.pcId, tag, secret })}`;
@@ -409,7 +411,7 @@ export async function registerBrowserOnStart(
       transport: await register.transport(settings.pcId),
       confirm: { kind: "secret", secret },
       pin: async (browser) => {
-        replaced = await pinBrowser({ keysPath: deps.keysPath, key: account.key, pcKey, browser, now: pinnedAt });
+        ({ replaced, name: savedName } = await pinBrowser({ keysPath: deps.keysPath, key: account.key, pcKey, browser, now: pinnedAt }));
       },
       waitMs: register.waitMs,
       cancel: interrupt.signal,
@@ -440,8 +442,9 @@ export async function registerBrowserOnStart(
     note(`The browser "${browser.name}" did not get the confirmation (${doneError}), so nothing was kept. ${REGISTER_AGAIN}`);
     return;
   }
-  await register.notifyPaired({ keyId: browser.keyId, name: browser.name });
-  deps.io.stdout.write(`Registered "${browser.name}" with this PC.\n`);
+  const name = savedName ?? browser.name;
+  await register.notifyPaired({ keyId: browser.keyId, name });
+  deps.io.stdout.write(`Registered "${name}" with this PC.\n`);
 }
 
 /** 자동 등록이 끝나지 않았을 때 덧붙이는 안내(§1-1). */
