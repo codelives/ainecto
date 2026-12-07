@@ -773,6 +773,11 @@ export async function stopPc(deps: PcDeps, pc: RunningPc): Promise<string> {
     if (outcome === "ended") {
       return `Disconnected this PC (session ${pc.session}).`;
     }
+    if (raced === "closed" && target.instance === undefined) {
+      // ★uuid 없는 옛 목록의 대상 — 감시가 끊긴 뒤 남은 같은 이름은 다시 만든 다른 세션일 수 있다(BL-G-4 · W42 G r2 P1). 이름으로 끄지 않는다.
+      throw new CliCommandError("PC_STOP_UNCONFIRMED", `Could not confirm that the PC connection (session ${pc.session}) ended within `
+        + `${deps.stopDeadlineMs / 1000} s (this term daemon does not report session ids). See ${deps.agentLog}.`);
+    }
     await termRequest(deps.paths, { op: "kill", ...target }, { start: false });
     return `Session ${pc.session} did not stop within ${deps.stopDeadlineMs / 1000} s after Ctrl+C — ended it. See ${deps.agentLog}.`;
   } finally {

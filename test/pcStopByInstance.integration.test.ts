@@ -52,4 +52,25 @@ describe("stopPc — 본 그 uuid 만 끈다", () => {
     expect(after, "«끊었다»고 답할 때 그 세션은 끝나 있어야 한다").not.toContain(seen);
     expect(line).toBe(`Disconnected this PC (session ${PC_SESSION_NAME}).`);
   }, LONG);
+
+  it("BL-G-4 W42 — uuid 없는 옛 목록의 대상은 감시가 끊긴 뒤 기한까지 이름이 남아 있으면 이름으로 끄지 않고 PC_STOP_UNCONFIRMED(그 이름은 다시 만든 다른 세션일 수 있다)", async () => {
+    const first = await startOuterAt("0.16.7");
+    // Ctrl+C 를 받아도 끝나지 않는 연결 세션 — 기한까지 그 이름이 목록에 남는다.
+    await ok("term", "new", PC_SESSION_NAME, "--", "/bin/sh", "-c",
+      "trap 'echo got-int' INT; echo 'Remote terminal: on.'; while :; do sleep 0.2; done");
+    const seen = await instanceOf(PC_SESSION_NAME);
+    await until(async () => (await screen(PC_SESSION_NAME)).some((line) => line.includes("Remote terminal: on.")), "connected line");
+
+    const agentLog = join(rig.home, "agent.log");
+    const deps = { paths: termPaths(rig.home), stopDeadlineMs: 3_000, agentLog } as unknown as PcDeps;
+    // 옛 데몬 목록처럼 uuid 없이 — 이름만 아는 대상.
+    const stopping = stopPc(deps, { session: PC_SESSION_NAME, cwd: rig.home }).then((line) => line, (error: unknown) => error);
+    await until(async () => (await screen(PC_SESSION_NAME)).some((line) => line.includes("got-int")), "ctrl-c reached the session");
+    await startOuterAt("0.16.8");   // 감시 연결이 끊긴다(세션은 holder 에 산다)
+    await until(() => !daemonPids().includes(first.pid), "old outer ended");
+
+    expect(await stopping).toMatchObject({ code: "PC_STOP_UNCONFIRMED",
+      message: `Could not confirm that the PC connection (session ${PC_SESSION_NAME}) ended within 3 s (this term daemon does not report session ids). See ${agentLog}.` });
+    expect(await instanceOf(PC_SESSION_NAME), "이름만으로 끄지 않는다").toBe(seen);
+  }, LONG);
 });
