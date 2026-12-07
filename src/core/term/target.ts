@@ -14,12 +14,13 @@ export interface SessionTarget {
  * 아니면 데몬 이름 또는 앱에서 바꾼 이름(label)이 같은 세션을 함께 찾고 ★정확히 하나일 때만(W03 — 데몬 이름은 그대로 싣는다, KAN-738).
  * 둘 이상이면(이름 하나 + 다른 세션의 label 하나도) «uuid 로 지정하세요»로 거절한다(이름은 표시용 — 판정을 기대지 않는다).
  * ★uuid 모양 참조는 label 을 보지 않는다(묶음 G r1 P0-1) — 끝난 세션의 uuid 가 그 uuid 를 label 로 단 다른 세션으로 넘어가지 않게. 데몬 이름은 그대로 본다.
+ * 대소문자를 섞은 uuid 모양도 같다(BL-G-5 — 대문자로 바꿔 쓴 uuid 가 label 검색으로 넘어가지 않게).
  * 옛 구조 데몬(인스턴스 칸 없음)의 세션은 이름만 싣는다.
  */
 export function pickTarget(sessions: readonly ListedSession[], ref: string): SessionTarget {
   const byInstance = sessions.find((session) => session.instance === ref);
   if (byInstance) return toTarget(byInstance);
-  const byLabel = !isUuid(ref);
+  const byLabel = !isUuid(ref.toLowerCase());
   const byName = sessions.filter((session) => session.name === ref || (byLabel && session.label === ref));
   if (byName.length === 1) return toTarget(byName[0]!);
   if (byName.length > 1) {

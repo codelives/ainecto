@@ -32,4 +32,12 @@ describe("pickTarget", () => {
     expect(pickTarget([row("a", A), row("b", B, A)], A)).toEqual({ name: "a", instance: A });   // 살아 있으면 uuid 가 먼저
     expect(pickTarget([row(A, B)], A)).toEqual({ name: A, instance: B });   // uuid 모양의 데몬 이름(옛 구조)은 그대로 찾는다
   });
+
+  it("BL-G-5 W03 r2 P1-2 — 대문자를 섞은 uuid 모양도 label 로 넘어가지 않는다: A 의 uuid 를 대문자로 쓴 참조가 그 문자열을 label 로 단 B 를 겨누지 않는다", () => {
+    const upperA = A.toUpperCase();
+    const mixedA = "00000000-0000-4000-8000-00000000000A";
+    expect(() => pickTarget([row("a", A), row("b", B, upperA)], upperA)).toThrow(expect.objectContaining({ code: "TERM_NO_SESSION" }));
+    expect(() => pickTarget([row("b", B, mixedA)], mixedA)).toThrow(expect.objectContaining({ code: "TERM_NO_SESSION" }));
+    expect(pickTarget([row(upperA, B)], upperA)).toEqual({ name: upperA, instance: B });   // 데몬 이름은 대문자 모양이어도 그대로 찾는다
+  });
 });
