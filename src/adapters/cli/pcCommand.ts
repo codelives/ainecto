@@ -355,7 +355,7 @@ async function withRegistration(deps: PcDeps, key: string, userId: string, code:
  * 브라우저 자동 등록(설계 auto-register-0.15.2 §1·§1-1·§2·§4·§11) — 대화형 · 터미널 세션 밖 · 원격 허용일 때(= PC 앞 · `pc run` 자동 재기동은 세션 안이라 해당 없음).
  * 등록한 브라우저가 이미 있어도 묻지 않고 한 번 연다 · 다른 등록은 그대로 — KAN-1738, Ryan 12-02 «다시 등록 길 열기»(KAN-1615 «묻지 않고 안내»를 바꿈):
  * 등록 브라우저가 핀을 잃으면(저장소 지움·pcId 바뀜) 허용해 줄 브라우저가 없어 빠져나갈 길이 없었다. 이미 이 PC 를 믿는 브라우저인지는 웹이 본다(TerminalPairing).
- * ssh 처럼 브라우저를 못 여는 곳에서는 등록한 브라우저가 0 일 때만 안내 한 줄(이미 있으면 조용히 끝낸다).
+ * ssh 처럼 브라우저를 못 여는 곳에서는 등록한 브라우저가 있든 없든 안내 한 줄(W49 · BL-G-3 — PC 화면의 터미널에서 다시 실행하는 길).
  * 일회용 비밀 S(32바이트)를 만들어 `https://<엔드포인트 origin>/api/v1/public/term-register#1.<pcId>.<tag>.<S>` 를 기본 브라우저로 열고
  * (분석 도구 없는 api 페이지 — S 를 앱 주소에 싣지 않는다), 같은 S 로
  * macB 를 검증 → 핀 → reveal(macP) → done. ★S 는 메모리에만 — 주소는 여는 명령의 인자로만 넘기고 stdout·stderr·로그·파일에 쓰지 않는다.
