@@ -152,10 +152,11 @@ export function findExecutable(command: string, env: Env, isFile: (path: string)
 
 /**
  * 환경변수 이름을 대조할 열쇠 — Windows 는 이름의 대소문자를 가리지 않으므로 거기서만 대문자로 맞춘다(W13 r1 · 플랫폼 분기는 이 모듈에).
+ * ★ASCII 영문자만 맞춘다(BL-G-6) — `toUpperCase` 는 `ß`→`SS` 처럼 글자를 늘려 목록 밖 이름을 목록 안 이름과 겹치게 한다.
  * 넘기는 키는 원문 그대로 두고 대조에만 쓴다.
  */
 export function envNameKey(name: string, platform: NodeJS.Platform = process.platform): string {
-  return platform === "win32" ? name.toUpperCase() : name;
+  return platform === "win32" ? name.replace(/[a-z]/g, (letter) => letter.toUpperCase()) : name;
 }
 
 function envValue(env: Env, name: string): string | undefined {

@@ -41,4 +41,9 @@ describe("stringEnv — 새 세션이 받을 환경", () => {
     expect(stringEnv(source, "win32")).toEqual({ Path: "C:\\Windows", Claude_Config_Dir: "C:\\c" });
     expect(Object.keys(stringEnv(source, "darwin")).sort()).toEqual(["Claude_Code_Session_Id", "Claude_Config_Dir", "Path", "codex_thread_id"]);
   });
+
+  it("BL-G-6 W13 r2 P1-3 — Windows 대조는 ASCII 영문자만 대소문자를 맞춘다: «ß» 가 «SS» 로 늘어나 목록 밖 변수(CLAUDE_CODE_SEßION_ID)를 지우지 않는다", () => {
+    const source = { CLAUDE_CODE_SEßION_ID: "u", claude_code_session_id: "s", Path: "C:\\Windows" };
+    expect(stringEnv(source, "win32")).toEqual({ CLAUDE_CODE_SEßION_ID: "u", Path: "C:\\Windows" });
+  });
 });
