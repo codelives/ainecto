@@ -30,7 +30,8 @@ export async function isReadOnlyToolNow(page: (cursor: string | undefined) => Pr
     if (!isRecord(result) || !Array.isArray(result.tools)) throw new McpRpcError("tools/list response did not include a tools array.", "MCP_PROTOCOL_ERROR", result);
     const found = result.tools.find((tool) => isRecord(tool) && tool.name === name);
     if (found !== undefined) return isReadOnlyTool(found);
-    const next = typeof result.nextCursor === "string" && result.nextCursor !== "" ? result.nextCursor : undefined;
+    // 빈 문자열도 커서다(W55) — 칸이 없을 때만 마지막 쪽(MCP 커서는 서버가 정하는 불투명 값).
+    const next = typeof result.nextCursor === "string" ? result.nextCursor : undefined;
     if (next === undefined || seen.has(next)) return false;
     seen.add(next);
     cursor = next;

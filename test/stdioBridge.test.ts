@@ -1,6 +1,7 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { McpRpcClient } from "../src/core/mcp/rpcClient";
+import { isReadOnlyToolNow } from "../src/core/mcp/readOnlyTools";
 import { runStdioBridge } from "../src/core/mcp/stdioBridge";
 
 describe("stdio bridge", () => {
@@ -265,6 +266,19 @@ describe("stdio bridge — read-only session (project room)", () => {
       expect(server.handled).toEqual([]);
       expect(server.cursors).toEqual(at === "" ? [undefined] : [undefined, "p2"]);
     }
+  });
+
+  it("W55 — 빈 문자열 커서는 «커서 없음»(끝)과 다르다: 그 커서로 다음 쪽을 읽어 거기 있는 읽기 도구를 찾는다 · 같은 빈 커서가 되풀이되면 멈춘다", async () => {
+    const cursors: Array<string | undefined> = [];
+    const pages = (last: unknown) => async (cursor: string | undefined) => {
+      cursors.push(cursor);
+      return cursor === undefined ? { tools: [], nextCursor: "" } : last;
+    };
+    expect(await isReadOnlyToolNow(pages({ tools: [{ name: "execute_read", annotations: { readOnlyHint: true } }] }), "execute_read")).toBe(true);
+    expect(cursors).toEqual([undefined, ""]);
+    cursors.length = 0;
+    expect(await isReadOnlyToolNow(pages({ tools: [], nextCursor: "" }), "execute_read")).toBe(false);
+    expect(cursors).toEqual([undefined, ""]);
   });
 
   it("Connect(읽기만 아님)는 예전 그대로 — 목록은 거르지 않고 쓰기 호출도 서버로, 호출 전 목록 조회도 없다", async () => {
