@@ -34,7 +34,8 @@ import type { TermPaths } from "../../core/term/paths";
 import { listedSessions, readLines, sessionInstance, type ListedSession } from "../../core/term/protocol";
 import { waitForMatch } from "../../core/term/wait";
 import { isNodeError } from "../../core/fs/privateFiles";
-import { serveStartLines } from "../../core/agent/log";
+import { lastServeStartLines, serveStartLines } from "../../core/agent/log";
+import { rotatedLog } from "../../core/agent/paths";
 import { loadPcKeys, updatePcKeys, withoutBrowser, withoutEndpointKeys, type PairedBrowser, type PcGroup } from "../../core/pc/pcKeys";
 import { runPairing, type PairOutcome, type PairTransport } from "../../core/pc/pcPairing";
 import {
@@ -478,9 +479,20 @@ export type AgentDiagnostics = { lines: string[]; unreadable?: string };
 
 async function agentDiagnosticsSince(path: string, since: string): Promise<AgentDiagnostics> {
   try {
-    return { lines: serveStartLines(await readFile(path, "utf8"), since) };
+    const current = await readFile(path, "utf8").catch((error: unknown) => {
+      if (isNodeError(error, "ENOENT")) return "";
+      throw error;
+    });
+    // ★지금 로그에 serve_start 가 하나도 없으면 회전 전 파일(agent.log.1)도 본다 — 시작 기록을 쓴 뒤 10 MiB 회전이 일면 이번 줄은 거기 있다(W51 ·
+    //   KAN-1613 리뷰 r2 [한계]: 연결 성공과 agents:[] 를 돌려줬다). 지금 로그에 있으면 그것이 마지막이라 전과 같다.
+    const lines = lastServeStartLines(current, since);
+    if (lines !== undefined) return { lines };
+    const previous = await readFile(rotatedLog(path), "utf8").catch((error: unknown) => {
+      if (isNodeError(error, "ENOENT")) return "";
+      throw error;
+    });
+    return { lines: serveStartLines(previous, since) };
   } catch (error) {
-    if (isNodeError(error, "ENOENT")) return { lines: [] };
     const code = (error as NodeJS.ErrnoException).code ?? (error instanceof Error ? error.message : String(error));
     return { lines: [], unreadable: code };
   }

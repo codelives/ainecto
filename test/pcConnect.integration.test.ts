@@ -424,6 +424,41 @@ describe("이 PC 연결 — 실 데몬", () => {
     }
   }, LONG);
 
+  it("★W51 — 시작 기록(serve_start)을 쓴 뒤 로그가 회전돼도(agent.log → agent.log.1) 이번 Agent 이유가 호출한 터미널에 온다", async () => {
+    const log = r2Log();
+    const rotate = `require('node:fs').renameSync(${JSON.stringify(log)}, ${JSON.stringify(`${log}.1`)});`;
+    const start = harness({ script: "if (process.argv.includes('--version')) process.exit(0);"
+      + `process.on('SIGINT', () => process.exit(0)); ${r2Record()} ${rotate} ${CONNECTED} setInterval(() => undefined, 1000);` });
+    const done = executePcStart(start.deps);
+    await start.answer("Connect this PC?", "y");
+    await start.answer("Also allow terminals", "n");
+    expect(await done).toBe(0);
+    expect(existsSync(log), "회전됐다 — 지금 로그는 없다").toBe(false);
+    for (const line of r2Lines) expect(start.out()).toContain(line);
+    await executePcStop(harness().deps, []);
+  }, LONG);
+
+  it("W51 비교 — 회전 전 파일에 «이번 시작 전» 기록만 있으면(운영판과 같은 입력) 옮기지 않는다 · 지금 로그에 기록이 있으면 그것만", async () => {
+    const log = r2Log();
+    mkdirSync(dirname(log), { recursive: true });
+    const old = JSON.stringify({ ts: "2026-01-01T00:00:00.000Z", event: "serve_start", agents: [{ id: "codex", installed: false, ready: false, line: "old-run-line" }] });
+    writeFileSync(`${log}.1`, `${old}\n`);
+    const start = harness();
+    const done = executePcStart(start.deps);
+    await start.answer("Connect this PC?", "y");
+    await start.answer("Also allow terminals", "n");
+    expect(await done).toBe(0);
+    expect(start.out()).not.toContain("old-run-line");
+    await executePcStop(harness().deps, []);
+
+    const again = harness({ script: "if (process.argv.includes('--version')) process.exit(0);"
+      + `process.on('SIGINT', () => process.exit(0)); ${r2Record()} ${CONNECTED} setInterval(() => undefined, 1000);` });
+    expect(await executePcStart(again.deps)).toBe(0);
+    for (const line of r2Lines) expect(again.out()).toContain(line);
+    expect(again.out()).not.toContain("old-run-line");
+    await executePcStop(harness().deps, []);
+  }, LONG);
+
   it("KAN-1613 리뷰 r2 P1-1 — start --json 실패는 Agent 이유를 오류 JSON details 에만(사람용 줄은 따로 안 찍음)", async () => {
     const approve = harness();
     const first = executePcStart(approve.deps);

@@ -151,11 +151,16 @@ export function agentMissing(text: string): boolean {
  * `ainecto start` 를 친 터미널이 pc 세션(자식) 화면에만 찍힌 Agent 줄을 그대로 옮긴다(KAN-1613 리뷰 r1 P0-1). 순수 함수.
  */
 export function serveStartLines(text: string, since: string): string[] {
+  return lastServeStartLines(text, since) ?? [];
+}
+
+/** {@link serveStartLines} 와 같되 이 글에 serve_start 가 하나도 없으면 undefined — 회전 전 파일까지 볼지 정할 때. 순수 함수. */
+export function lastServeStartLines(text: string, since: string): string[] | undefined {
   return lastRecord(text, (record) => {
     if (record.event !== "serve_start") return undefined;
     if (typeof record.ts !== "string" || record.ts < since || !Array.isArray(record.agents)) return [];
     return record.agents.flatMap((agent: unknown) =>
       typeof agent === "object" && agent !== null && typeof (agent as { line?: unknown }).line === "string"
         ? [(agent as { line: string }).line] : []);
-  }) ?? [];
+  });
 }

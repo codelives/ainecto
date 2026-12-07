@@ -29,6 +29,11 @@ export function agentPaths(home: string = homedir()): AgentPaths {
     roomSessions: join(dir, "room-sessions.json"),
     runs: join(dir, "runs.json"),
     log: join(dir, "agent.log"),
-    previousLog: join(dir, "agent.log.1"),
+    previousLog: rotatedLog(join(dir, "agent.log")),
   };
+}
+
+/** 회전된 앞 로그 — 10 MiB 에서 `<로그>` 가 이 이름으로 옮겨진다(DaemonLog). 로그 경로만 아는 쪽(pc 진단 읽기)도 같은 규칙을 쓴다. */
+export function rotatedLog(log: string): string {
+  return `${log}.1`;
 }
