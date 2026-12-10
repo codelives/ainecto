@@ -82,9 +82,9 @@ export function knownCause(agentName: string, facts: {
   if (codexInfo === "usageLimitExceeded") return usageLimit(agentName);
   if (codexInfo === "unauthorized") return loginRequired(agentName);
   if (!claudeText) return undefined;
-  if (CREDIT_LOW.test(claudeText)) return { errorCode: "AGENT_CREDIT_LOW", text: `${agentName} 크레딧 잔액이 부족해요.` };
-  if (USAGE_LIMIT.test(claudeText)) return usageLimit(agentName);
-  if (LOGIN_REQUIRED.test(claudeText)) return loginRequired(agentName);
+  if (opensWith(claudeText, CREDIT_LOW)) return { errorCode: "AGENT_CREDIT_LOW", text: `${agentName} 크레딧 잔액이 부족해요.` };
+  if (opensWith(claudeText, USAGE_LIMIT)) return usageLimit(agentName);
+  if (opensWith(claudeText, LOGIN_REQUIRED)) return loginRequired(agentName);
   return undefined;
 }
 
@@ -95,22 +95,50 @@ const usageLimit = (agentName: string) => ({ errorCode: "AGENT_USAGE_LIMIT" as c
 const loginRequired = (agentName: string) =>
   ({ errorCode: "AGENT_LOGIN_REQUIRED" as const, text: `${agentName} 로그인이 필요해요(로그인이 풀렸거나 만료됨).` });
 
-/** 선불 잔액 — claude «Credit balance is too low» · «You're out of usage credits»(/usage-credits 로 사야 풀린다 — 기다려서 풀리는 한도와 다르다 · 리뷰 r1 P1-2). */
-const CREDIT_LOW = /credit balance is too low|out of usage credits/i;
-/** 사용 한도 — claude «You've hit your … limit» · «You've hit your usage limit» · «You're out of extra usage». */
-const USAGE_LIMIT = /usage limit|hit your [\w' ]{0,30}limit|out of extra usage/i;
-/**
- * 로그인 — 다시 로그인하면 풀린다고 claude 가 스스로 말한 글만(리뷰 r2 P0-4). 설치본 2.1.341 의 글:
- * «/login» 을 시키는 글(«Not logged in · Please run /login» · «Login expired · Please run /login» · «OAuth token revoked · Please run /login»
- * · «Session expired. Please run /login to sign in again.» · 프롬프트 예시 «API Error: 401 Invalid API key · Please run /login») 과
- * «Failed to authenticate: your claude.ai login expired. …» · «…: OAuth session expired and could not be refreshed» · «…: OAuth token revoked. …»
- * · «…: this login reached its time limit …».
- * ★로그인이 아닌 것 — 외부 키(«Invalid API key · Fix external API key» · «Invalid auth token · Fix external auth token» — 환경 키가 그대로 쓰여
- * 재로그인해도 안 풀린다)와 MCP 서버 인증(«MCP session expired during tool call» · «… needs you to sign in; run /mcp to authenticate.»)은
- * 모름(AGENT_ERROR + 원문)으로 둔다. 그래서 맨 «invalid api key|auth token» · «failed to authenticate» · «not logged in» · «session expired» 는 쓰지 않는다.
+/*
+ * ★Claude 오류 글 판정 — 글귀 일부가 아니라 claude 가 직접 쓰는 «문장»으로 시작할 때만(리뷰 r3 P0-2: 오류에 인용된 경로·파일명
+ * «GET /login» · «usage limits.md» 를 원인으로 읽었다). 아래 문장은 모두 설치본 claude 2.1.341 실행 파일
+ * (~/.local/share/claude/versions/2.1.341)에 든 글 그대로다(대소문자·«·»(U+00B7) 포함). 목록에 없으면 모름(AGENT_ERROR + 원문).
+ * - 앞머리는 «API Error: <상태> » 하나만 건너뛴다 — 실행 파일의 판정식 `\bAPI Error: (\d{3})\b` 와 예시 «API Error: 401 Invalid API key · Please run /login».
+ * - 문장 뒤는 끝 · 줄바꿈 · « · »(claude 가 «· resets …» 처럼 덧붙이는 구분) · (마침표로 끝난 문장이면) 공백만 — 낱말이 이어지면 다른 글이다.
  */
-const LOGIN_REQUIRED =
-  /(?:^|\s)\/login(?![\w/-]|\.\w)|failed to authenticate: (?:your claude\.ai login expired|oauth session expired|oauth token revoked|this login reached its time limit)/i;
+/** 선불 잔액 — /usage-credits 로 사야 풀린다(기다려서 풀리는 한도와 다르다 · 리뷰 r1 P1-2). 둘째는 실행 파일의 `^…$` 판정식 원문. */
+const CREDIT_LOW = [
+  "Credit balance is too low",
+  "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.",
+  "You're out of usage credits.",
+] as const;
+/** 사용 한도 — 기다리면 풀린다(뒤에 « · resets …» 가 붙는다). */
+const USAGE_LIMIT = ["You've hit your limit", "You've hit your usage limit", "You're out of extra usage"] as const;
+/**
+ * 로그인 — 다시 로그인하면 풀린다고 claude 가 스스로 말한 문장만(리뷰 r2 P0-4). «Invalid API key · Please run /login» 은 실행 파일 속 예시 글.
+ * ★로그인이 아닌 것 — 외부 키(«Invalid API key · Fix external API key» · «Invalid auth token · Fix external auth token» — 환경 키가 그대로 쓰여
+ * 재로그인해도 안 풀린다)와 MCP 서버 인증(«MCP session expired during tool call» · «… needs you to sign in; run /mcp to authenticate.»)은 목록에 없다.
+ */
+const LOGIN_REQUIRED = [
+  "Not logged in · Please run /login",
+  "Login expired · Please run /login",
+  "OAuth token revoked · Please run /login",
+  "Login reached its time limit · Please run /login",
+  "Invalid API key · Please run /login",
+  "Session expired. Please run /login to sign in again.",
+  "Failed to authenticate: your claude.ai login expired.",
+  "Failed to authenticate: OAuth session expired and could not be refreshed",
+  "Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.",
+  "Failed to authenticate: this login reached its time limit · Sign in again to continue",
+  "Failed to authenticate: this login reached its time limit and cannot be renewed.",
+] as const;
+const CLAUDE_API_ERROR_PREFIX = /^API Error: \d{3} /;
+
+/** 오류 글이 목록의 한 문장으로 시작하는가(앞머리 «API Error: <상태> » 만 허용 · 문장 뒤 경계는 위 주석). */
+function opensWith(text: string, sentences: readonly string[]): boolean {
+  const body = text.replace(CLAUDE_API_ERROR_PREFIX, "");
+  return sentences.some((sentence) => {
+    if (!body.startsWith(sentence)) return false;
+    const rest = body.slice(sentence.length);
+    return rest === "" || rest.startsWith("\n") || rest.startsWith(" · ") || (sentence.endsWith(".") && /^\s/.test(rest));
+  });
+}
 
 /**
  * 웹 «중단»으로 멈춘 차례의 답(순수 함수) — 어떻게 끝났든(멈춤 결과·기한·프로세스 끝) STOPPED 로, 그때까지 쓰기 도구가 만든 문서·카드를

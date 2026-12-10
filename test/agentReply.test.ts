@@ -98,8 +98,8 @@ describe("agent reply — 실패 원인 분류 한 곳(Ryan 12-10 «사유를 �
   });
 
   it("r1 P1-2 — 선불 잔액 부족은 AGENT_CREDIT_LOW(한도와 다름) · 설치본 문구", () => {
-    expect(replyForOutcome(errorResult("Credit balance is too low to access the API. Please purchase credits."), wide, "Claude Code"))
-      .toMatchObject({ errorCode: "AGENT_CREDIT_LOW", reply: "Claude Code 크레딧 잔액이 부족해요.\nCredit balance is too low to access the API. Please purchase credits." });
+    expect(replyForOutcome(errorResult("Credit balance is too low"), wide, "Claude Code"))
+      .toMatchObject({ errorCode: "AGENT_CREDIT_LOW", reply: "Claude Code 크레딧 잔액이 부족해요.\nCredit balance is too low" });
     expect(replyForOutcome(errorResult("You're out of usage credits. Run /usage-credits to continue or switch models with /model."), wide, "Claude Code")
       .errorCode).toBe("AGENT_CREDIT_LOW");
     // 대조군 — 기다리면 풀리는 한도
@@ -132,6 +132,43 @@ describe("agent reply — 실패 원인 분류 한 곳(Ryan 12-10 «사유를 �
       "Failed to authenticate: this login reached its time limit · Sign in again to continue"]) {
       expect(replyForOutcome(errorResult(text), wide, "Claude Code").errorCode, text).toBe("AGENT_LOGIN_REQUIRED");
     }
+  });
+
+  describe("r3 P0-2 — 오류에 인용된 경로·파일명·글귀는 원인이 아니다(모름 + 원문) · claude 문장으로 시작할 때만", () => {
+    // 재현 — 각각 따로(앞 단언이 막혀도 나머지를 본다)
+    it("HTTP 404 의 «GET /login» 경로는 로그인이 아니다", () => {
+      expect(replyForOutcome(errorResult("HTTP 404: route GET /login was not found"), wide, "Claude Code"))
+        .toMatchObject({ errorCode: "AGENT_ERROR", reply: "Claude Code 가 실패했어요(error).\nHTTP 404: route GET /login was not found" });
+    });
+    it("파일 오류의 «usage limits.md» 는 사용 한도가 아니다", () => {
+      expect(replyForOutcome(errorResult("ENOENT: no such file, open 'usage limits.md'"), wide, "Claude Code"))
+        .toMatchObject({ errorCode: "AGENT_ERROR", reply: "Claude Code 가 실패했어요(error).\nENOENT: no such file, open 'usage limits.md'" });
+    });
+    it("글 가운데의 «credit balance is too low» 는 잔액 부족이 아니다", () => {
+      expect(replyForOutcome(errorResult("see credit balance is too low docs"), wide, "Claude Code").errorCode).toBe("AGENT_ERROR");
+    });
+    it("문장 뒤에 낱말이 이어지거나 대소문자가 다르면 다른 글이다", () => {
+      for (const text of ["You've hit your limits.md was not found", "Credit balance is too lowercase", "not logged in · please run /login",
+        "Error: Not logged in · Please run /login"]) {
+        expect(replyForOutcome(errorResult(text), wide, "Claude Code").errorCode, text).toBe("AGENT_ERROR");
+      }
+    });
+    // 대조군 — 설치본 2.1.341 의 문장 그대로 · 그 문장으로 시작 · 앞머리 «API Error: <상태> »
+    it("잔액·한도·로그인 문장은 그대로 분류한다", () => {
+      const cases: [string, string][] = [
+        ["Credit balance is too low", "AGENT_CREDIT_LOW"],
+        ["Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.", "AGENT_CREDIT_LOW"],
+        ["API Error: 400 Credit balance is too low", "AGENT_CREDIT_LOW"],
+        ["You've hit your limit", "AGENT_USAGE_LIMIT"],
+        ["You've hit your usage limit", "AGENT_USAGE_LIMIT"],
+        ["You've hit your limit · resets 3pm (Asia/Seoul)", "AGENT_USAGE_LIMIT"],
+        ["You're out of extra usage", "AGENT_USAGE_LIMIT"],
+        ["Login reached its time limit · Please run /login", "AGENT_LOGIN_REQUIRED"],
+        ["API Error: 401 Invalid API key · Please run /login", "AGENT_LOGIN_REQUIRED"],
+        ["Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again.", "AGENT_LOGIN_REQUIRED"],
+      ];
+      for (const [text, code] of cases) expect(replyForOutcome(errorResult(text), wide, "Claude Code").errorCode, text).toBe(code);
+    });
   });
 
   it("비교 — 모르는 원문·경계 글·사업자 오류가 아닌 글은 분류하지 않는다 · 문구는 예전 그대로", () => {
