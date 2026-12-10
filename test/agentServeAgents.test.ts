@@ -214,14 +214,14 @@ describe("ainecto agent serve — Claude Code · Codex 를 offer.agent 로 고�
     expectPairedLines(w);
   });
 
-  it("Codex 설정을 못 읽으면 «설정 오류로 시작하지 못했어요: <원문>» — «끝났어요(code 0)» 가 아니다(KAN-1617)", async () => {
+  it("Codex 설정을 못 읽으면 AGENT_CONFIG_ERROR «설정 오류로 시작하지 못했어요.» + 원문 — «끝났어요(code 0)» 가 아니다(KAN-1617 · 리뷰 r1 P1-1)", async () => {
     const w = startServe({ installed: ["codex"], env: { FAKE_CODEX_CONFIG_ERROR: "invalid configuration: url is not supported for stdio\nin `mcp_servers.ainecto`" } });
     w.server.offer("t1", "conv-cfg", "hello", undefined, "codex");
     const bad = await until(() => w.server.replies()[0]);
     await finish(w);
 
-    expect(bad).toMatchObject({ status: "FAILED", errorCode: "AGENT_EXITED" });
-    expect(String(bad.reply)).toBe("Codex 설정 오류로 시작하지 못했어요: invalid configuration: url is not supported for stdio\nin `mcp_servers.ainecto`");
+    expect(bad).toMatchObject({ status: "FAILED", errorCode: "AGENT_CONFIG_ERROR" });
+    expect(String(bad.reply)).toBe("Codex 설정 오류로 시작하지 못했어요.\ninvalid configuration: url is not supported for stdio\nin `mcp_servers.ainecto`");
     expectPairedLines(w);
   });
 

@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AgentChild, type AgentSpawn, type ChildExit } from "../src/core/agent/child";
 
 const plain: AgentSpawn = (command, args, opts) => spawn(command, args, { ...opts, stdio: ["pipe", "pipe", "pipe"] });
@@ -51,13 +54,32 @@ describe("AgentChild — 띄우기 실패 사정(Ryan 12-10 실패 사유)", () 
     new AgentChild(plain, command, [], { cwd, env: process.env }, { line: () => {}, exit: resolve });
   });
 
-  it("작업 폴더가 없으면 ENOENT + cwdMissing — 명령이 있어도", async () => {
+  it("작업 폴더가 없으면 ENOENT + missing cwd — 명령이 있어도", async () => {
     const exit = await launch(process.execPath, `${process.cwd()}/no-such-dir-1210`);
-    expect(exit).toMatchObject({ code: null, spawnError: "ENOENT", cwdMissing: true });
+    expect(exit).toMatchObject({ code: null, spawnError: "ENOENT", missing: "cwd" });
   });
 
-  it("비교 — 폴더는 있고 명령이 없으면 ENOENT + cwdMissing false", async () => {
+  it("비교 — 폴더는 있고 명령이 PATH 에 없으면 ENOENT + missing command", async () => {
     const exit = await launch("ainecto-no-such-agent-1210", process.cwd());
-    expect(exit).toMatchObject({ code: null, spawnError: "ENOENT", cwdMissing: false });
+    expect(exit).toMatchObject({ code: null, spawnError: "ENOENT", missing: "command" });
+  });
+
+  it.skipIf(process.platform === "win32")("r1 P1-3 — 실행 파일은 있고 첫 줄 인터프리터만 없으면 ENOENT 이되 missing 은 비운다(미설치 아님)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ainecto-shebang-"));
+    try {
+      const script = join(dir, "claude");
+      writeFileSync(script, "#!/no/such/interpreter-1210\n", { mode: 0o755 });
+      const exit = await launch(script, dir);
+      expect(exit).toMatchObject({ code: null, spawnError: "ENOENT" });
+      expect(exit.missing).toBeUndefined();
+      // 같은 이름을 PATH 로 찾아도 있다 — 미설치 아님
+      const viaPath = await new Promise<ChildExit>((resolve) => {
+        new AgentChild(plain, "claude", [], { cwd: dir, env: { ...process.env, PATH: dir } }, { line: () => {}, exit: resolve });
+      });
+      expect(viaPath).toMatchObject({ spawnError: "ENOENT" });
+      expect(viaPath.missing).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

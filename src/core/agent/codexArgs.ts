@@ -116,7 +116,9 @@ export function codexTurnResult(turn: Record<string, unknown>, lastMessage: stri
   const status = typeof turn.status === "string" ? turn.status : "unknown";
   const text = lastMessage ?? lastAgentMessageIn(turn.items);
   if (status !== "completed") {
-    return { subtype: status, isError: true, resultText: errorMessage(turn.error) ?? text };
+    // ★원인은 사업자 오류 필드의 종류 이름만 — 원문(오류 글 · 없으면 모델 마지막 글)은 보이기만 한다(리뷰 r1 P0-2).
+    const info = codexErrorInfo(turn.error);
+    return { subtype: status, isError: true, resultText: errorMessage(turn.error) ?? text, ...(info ? { providerError: { codexInfo: info } } : {}) };
   }
   if (text === undefined) return { subtype: status, isError: false };
   try {
@@ -133,6 +135,17 @@ function lastAgentMessageIn(items: unknown): string | undefined {
     if (item?.type === "agentMessage" && typeof item.text === "string") text = item.text;
   }
   return text;
+}
+
+/** {@code TurnError.codexErrorInfo} 의 종류 이름 — 값만 있는 종류는 글("unauthorized"), 칸이 있는 종류는 열쇠 하나인 객체({"httpConnectionFailed": {…}}). */
+function codexErrorInfo(error: unknown): string | undefined {
+  const info = error && typeof error === "object" ? (error as { codexErrorInfo?: unknown }).codexErrorInfo : undefined;
+  if (typeof info === "string") return info;
+  if (info && typeof info === "object" && !Array.isArray(info)) {
+    const keys = Object.keys(info);
+    return keys.length === 1 ? keys[0] : undefined;
+  }
+  return undefined;
 }
 
 function errorMessage(error: unknown): string | undefined {

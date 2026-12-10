@@ -194,6 +194,7 @@ class ClaudeCodeSession implements AgentSession {
           isError: event.is_error === true,
           structuredOutput: event.structured_output,
           resultText: typeof event.result === "string" ? event.result : undefined,
+          ...(event.is_error === true && typeof event.result === "string" ? { providerError: { claudeText: event.result } } : {}),
           numTurns: typeof event.num_turns === "number" ? event.num_turns : undefined,
           costUsd: typeof event.total_cost_usd === "number" ? event.total_cost_usd : undefined,
         },

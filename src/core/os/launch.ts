@@ -8,7 +8,7 @@ import {
 } from "node:child_process";
 import { statSync } from "node:fs";
 import { userInfo } from "node:os";
-import { win32 } from "node:path";
+import { posix, win32 } from "node:path";
 import type { Readable } from "node:stream";
 import { isNodeError } from "../fs/privateFiles";
 
@@ -146,6 +146,21 @@ export function findExecutable(command: string, env: Env, isFile: (path: string)
       const full = hasDir ? name : win32.join(dir, name);
       if (isFile(full)) return full;
     }
+  }
+  return undefined;
+}
+
+/**
+ * 명령이 가리키는 실행 파일(없으면 undefined) — Windows 는 {@link findExecutable}(Path × PATHEXT), 그 밖은 PATH(경로가 든 명령은 그 파일).
+ * 띄우기 실패(ENOENT)를 «실행 파일 없음»과 «있는데 못 띄움»으로 가를 때 쓴다(리뷰 r1 P1-3). 순수 함수(파일 판정 주입).
+ */
+export function resolveCommand(command: string, env: Env, platform: NodeJS.Platform = process.platform,
+  isFile: (path: string) => boolean = fileExists): string | undefined {
+  if (platform === "win32") return findExecutable(command, env, isFile);
+  if (command.includes("/")) return isFile(command) ? command : undefined;
+  for (const dir of (envValue(env, "PATH") ?? "").split(":").filter(Boolean)) {
+    const full = posix.join(dir, command);
+    if (isFile(full)) return full;
   }
   return undefined;
 }

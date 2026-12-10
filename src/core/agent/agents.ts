@@ -43,14 +43,22 @@ export interface AgentTurnResult {
   resultText?: string;
   numTurns?: number;
   costUsd?: number;
+  /** 사업자가 이 차례에 낸 오류 — 원인 판정(reply.knownCause)만 읽는다. 모델이 쓴 글·다른 도구(MCP 서버) 오류는 넣지 않는다(리뷰 r1 P0-2). */
+  providerError?: ProviderError;
+}
+
+/** Claude = 오류 결과({@code is_error}) 글 · Codex = {@code turn.error.codexErrorInfo} 의 종류 이름(usageLimitExceeded · unauthorized …). */
+export interface ProviderError {
+  claudeText?: string;
+  codexInfo?: string;
 }
 
 export type TurnOutcome =
   | { kind: "result"; result: AgentTurnResult; facts: TurnFacts }
   | { kind: "timeout" }
   /** {@code configError} = 준비 단계에서 Agent 가 자기 설정을 못 읽었다(그 원문 · KAN-1617) — 답 글이 «끝났어요» 대신 «설정 오류». */
-  /** {@code spawnError} = 띄우지도 못한 errno(ENOENT·EACCES) · {@code cwdMissing} = 그때 작업 폴더가 없었다(ENOENT 를 미설치와 가른다). */
-  | { kind: "exited"; code: number | null; signal: string | null; stderrTail: string; configError?: string; spawnError?: string; cwdMissing?: boolean }
+  /** {@code spawnError} = 띄우지도 못한 errno(ENOENT·EACCES) · {@code missing} = 그때 실제로 없던 것(작업 폴더 · 실행 파일 — 둘 다 있으면 비움). */
+  | { kind: "exited"; code: number | null; signal: string | null; stderrTail: string; configError?: string; spawnError?: string; missing?: "cwd" | "command" }
   /**
    * 돌리지 않았다 — 세션·재개 값은 그대로 둔다. AGENT_POLICY_UNVERIFIED = 이 PC 의 Agent 설정을 다 확인하지 못했다(Antigravity 이름 모으기 · 설계 r3).
    * AGENT_PREVIOUS_RUNNING = 앞 차례 프로세스를 끄지 못했다(그것이 끝날 때까지 다음 차례도 막는다 · 구현 리뷰 2차 P1).

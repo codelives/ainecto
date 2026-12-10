@@ -1,7 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { killTree, spawnPiped, type KillResult } from "../os/launch";
+import { killTree, resolveCommand, spawnPiped, type KillResult } from "../os/launch";
 import type { AgentDetection } from "./agents";
 import { AGENT_STOP_WAIT_MS } from "./limits";
 
@@ -18,8 +18,11 @@ export interface ChildExit {
   stderrTail: string;
   /** 띄우지도 못했으면 그 errno(ENOENT·EACCES …) — 원인 분류(reply.knownCause)가 쓴다. */
   spawnError?: string;
-  /** spawnError 때 작업 폴더가 없었다 — Node 는 cwd 가 없어도 «spawn <명령> ENOENT» 라 미설치와 가를 수 없다. */
-  cwdMissing?: boolean;
+  /**
+   * ENOENT 때 실제로 없던 것 — Node 는 작업 폴더가 없어도 · 실행 파일이 없어도 · 첫 줄 인터프리터가 없어도 같은 «spawn <명령> ENOENT» 다.
+   * 작업 폴더도 실행 파일도 있으면 비운다(시작 실패 — 미상 · 리뷰 r1 P1-3).
+   */
+  missing?: "cwd" | "command";
 }
 
 /** stderr 를 붙잡아 두는 길이 — 실패 답·로그에 싣는 꼬리. */
@@ -52,7 +55,7 @@ export class AgentChild {
       this.stderr = (this.stderr + chunk).slice(-STDERR_KEEP);
     });
     this.exited = new Promise((resolve) => {
-      const done = (code: number | null, signal: NodeJS.Signals | null, spawned?: Pick<ChildExit, "spawnError" | "cwdMissing">) => {
+      const done = (code: number | null, signal: NodeJS.Signals | null, spawned?: Pick<ChildExit, "spawnError" | "missing">) => {
         if (this.exitInfo) return;
         this.exitInfo = { code, signal, stderrTail: this.stderrTail(), ...spawned };
         hooks.exit(this.exitInfo);
@@ -65,7 +68,7 @@ export class AgentChild {
         // 실제 exit 이 올 때까지 살아 있는 것으로 둔다 — 끝난 줄 알고 놓으면 다음 차례가 앞 프로세스 위에 뜬다.
         if (this.child.pid === undefined) {
           const errno = (error as NodeJS.ErrnoException).code;
-          done(null, null, errno ? { spawnError: errno, ...(errno === "ENOENT" ? { cwdMissing: !existsSync(options.cwd) } : {}) } : undefined);
+          done(null, null, errno ? { spawnError: errno, ...(errno === "ENOENT" ? missingOf(command, options) : {}) } : undefined);
         }
       });
     });
@@ -132,6 +135,12 @@ export class AgentChild {
   async waitForOutput(ms: number): Promise<boolean> {
     return await withDeadline(this.outputDone.then(() => true), ms, false);
   }
+}
+
+/** ENOENT 로 못 띄웠을 때 실제로 없던 것 — 작업 폴더 먼저, 그다음 실행 파일(PATH 찾기는 launch.ts 한 곳). 둘 다 있으면 비운다. */
+function missingOf(command: string, options: { cwd: string; env: NodeJS.ProcessEnv }): Pick<ChildExit, "missing"> {
+  if (!existsSync(options.cwd)) return { missing: "cwd" };
+  return resolveCommand(command, options.env) === undefined ? { missing: "command" } : {};
 }
 
 /** {@code work} 가 {@code ms} 안에 끝나지 않으면 {@code fallback}. 타이머는 반드시 치운다. */

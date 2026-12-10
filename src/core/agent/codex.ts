@@ -258,7 +258,7 @@ class CodexSession implements AgentSession {
         const tail = exit?.stderrTail && !failed.message.includes(exit.stderrTail) ? exit.stderrTail : undefined;
         return { kind: "exited", code: exit?.code ?? null, signal: exit?.signal ?? null,
           stderrTail: [failed.message, tail].filter(Boolean).join("\n"),
-          ...(exit?.spawnError ? { spawnError: exit.spawnError, cwdMissing: exit.cwdMissing } : {}),
+          ...(exit?.spawnError ? { spawnError: exit.spawnError, missing: exit.missing } : {}),
           ...(failed instanceof CodexConfigError ? { configError: failed.message } : {}) };
       }
       const exit = this.child.exit;
