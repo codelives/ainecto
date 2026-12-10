@@ -1,6 +1,110 @@
 {
   "tools": [
     {
+      "name": "chat_list_conversations",
+      "description": "List the Connect conversations a PC agent may read (PC agent answering a request only).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "turnUuid": {
+            "type": "string",
+            "description": "turnUuid of the request you are answering now (from your request header)."
+          },
+          "readKey": {
+            "type": "string",
+            "description": "readKey for this request (from your request header) — proves the call comes from the PC agent answering it."
+          },
+          "query": {
+            "type": "string",
+            "description": "Keyword in the conversation title (optional, up to 100 characters)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Order by last update: newest (default) or oldest first.",
+            "enum": [
+              "newest",
+              "oldest"
+            ]
+          },
+          "cursor": {
+            "type": "string",
+            "description": "nextCursor from the previous page (same sort) — omit for the first page."
+          },
+          "workId": {
+            "type": "string",
+            "description": "Optional: the workId of the AI work this call belongs to (from start_work or a card's work); start_work explains what it records."
+          }
+        },
+        "required": [
+          "turnUuid",
+          "readKey"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "chat_list_messages",
+      "description": "Read a Connect conversation 10 messages at a time — sort, keyword, only new (PC agent answering a request only).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "turnUuid": {
+            "type": "string",
+            "description": "turnUuid of the request you are answering now (from your request header)."
+          },
+          "readKey": {
+            "type": "string",
+            "description": "readKey for this request (from your request header) — proves the call comes from the PC agent answering it."
+          },
+          "conversationUuid": {
+            "type": "string",
+            "description": "Conversation to read (from chat_list_conversations) — omit for the one you are answering."
+          },
+          "since": {
+            "type": "string",
+            "description": "Only messages you have not received yet: the since value from your request header (omit to read from the beginning)."
+          },
+          "query": {
+            "type": "string",
+            "description": "Keyword in the message text (optional, up to 100 characters)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "newest (default) or oldest first.",
+            "enum": [
+              "newest",
+              "oldest"
+            ]
+          },
+          "cursor": {
+            "type": "string",
+            "description": "nextCursor from the previous page (same sort) — omit for the first page."
+          },
+          "workId": {
+            "type": "string",
+            "description": "Optional: the workId of the AI work this call belongs to (from start_work or a card's work); start_work explains what it records."
+          }
+        },
+        "required": [
+          "turnUuid",
+          "readKey"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "conversation_get_messages",
       "description": "Read the messages of a conversation (does not mark them read).",
       "inputSchema": {
@@ -337,7 +441,7 @@
                 },
                 "type": {
                   "type": "string",
-                  "description": "Document type. Creatable values: erd, markdown, diagram, openapi, html, file, kanban, design.",
+                  "description": "Document type. Creatable values: erd, markdown, diagram, openapi, html, file, kanban, design, approval.",
                   "enum": [
                     "erd",
                     "markdown",
@@ -346,7 +450,8 @@
                     "html",
                     "file",
                     "kanban",
-                    "design"
+                    "design",
+                    "approval"
                   ]
                 },
                 "title": {
@@ -355,7 +460,7 @@
                 },
                 "typePayload": {
                   "type": "object",
-                  "description": "Type-specific payload for enabled document types. markdown: {body}; diagram: {sourceLanguage,edgeStyle,isModule,metadata,diagramSource} — the canvas is drawn only from nodes/edges/groups made with diagram_apply_changes; diagramSource is optional text kept beside them, never converted, and refused while the diagram has no nodes; openapi: {content}; html: {content} (a full HTML page); file: no JSON payload — bytes go through request_upload_token(purpose=document.create, scopeJson={projectUuid,folderUuid?,type:\"file\",title,filename}) then one curl PUT (images·PDF·mp4/webm·audio·text/code·CSV only); kanban: no payload — creates an empty board; add cards with kanban_apply_changes; design: no payload — creates an empty canvas with one page; add pages, mockups (self-contained HTML pages) and notes with design_apply_changes.",
+                  "description": "Type-specific payload for enabled document types. markdown: {body}; diagram: {sourceLanguage,edgeStyle,isModule,metadata,diagramSource} — the canvas is drawn only from nodes/edges/groups made with diagram_apply_changes; diagramSource is optional text kept beside them, never converted, and refused while the diagram has no nodes; openapi: {content}; html: {content} (a full HTML page); file: no JSON payload — bytes go through request_upload_token(purpose=document.create, scopeJson={projectUuid,folderUuid?,type:\"file\",title,filename}) then one curl PUT (images·PDF·mp4/webm·audio·text/code·CSV only); kanban: no payload — creates an empty board; add cards with kanban_apply_changes; approval: no payload — creates an empty approval board; add items with kanban_apply_changes; design: no payload — creates an empty canvas with one page; add pages, mockups (self-contained HTML pages) and notes with design_apply_changes.",
                   "additionalProperties": true
                 },
                 "body": {
@@ -409,6 +514,10 @@
                     ],
                     "additionalProperties": false
                   }
+                },
+                "appliedSkill": {
+                  "type": "string",
+                  "description": "Optional, markdown only. Call markdown_list_skills with this projectUuid first; if a skill fits, read it, write by it and put its name here; if none fits, leave this out. Never ask the user to choose. Tell the user the returned skill.notice."
                 }
               },
               "required": [
@@ -1852,7 +1961,7 @@
               "properties": {
                 "op": {
                   "type": "string",
-                  "description": "Operation. For create, put any new UUID in data.uuid; for update/delete, put target UUID in operation.uuid.",
+                  "description": "Operation. For create, data.uuid is optional (see data.uuid); for update/delete, put target UUID in operation.uuid.",
                   "enum": [
                     "create",
                     "update",
@@ -1884,7 +1993,7 @@
                 },
                 "data": {
                   "type": "object",
-                  "description": "Type-specific payload; its shape is chosen by operation.type. All field names are snake_case. For create, data.uuid may be client-supplied and referenced by later operations in the same batch.",
+                  "description": "Type-specific payload; its shape is chosen by operation.type. All field names are snake_case. For create, omit data.uuid unless a later operation in the same batch must reference the new row; then use a freshly generated random UUID.",
                   "additionalProperties": true
                 }
               },
@@ -1893,7 +2002,7 @@
                 "type"
               ],
               "additionalProperties": false,
-              "description": "One ERD mutation. Use a single operations array with client-generated data.uuid values to create cross-referenced tables, columns, enums, refs, and ref_columns without read-back calls.",
+              "description": "One ERD mutation. Use a single operations array; give a freshly generated data.uuid only to new rows that later operations in the same batch reference, so cross-referenced tables, columns, enums, refs, and ref_columns need no read-back calls.",
               "oneOf": [
                 {
                   "type": "object",
@@ -1921,7 +2030,7 @@
                       "properties": {
                         "uuid": {
                           "type": "string",
-                          "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                          "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                           "maxLength": 36
                         },
                         "name": {
@@ -1980,7 +2089,7 @@
                             "properties": {
                               "uuid": {
                                 "type": "string",
-                                "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                                "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                                 "maxLength": 36
                               },
                               "name": {
@@ -2071,7 +2180,7 @@
                       "properties": {
                         "uuid": {
                           "type": "string",
-                          "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                          "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                           "maxLength": 36
                         },
                         "table_uuid": {
@@ -2149,7 +2258,7 @@
                             "properties": {
                               "uuid": {
                                 "type": "string",
-                                "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                                "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                                 "maxLength": 36
                               },
                               "table_uuid": {
@@ -2259,7 +2368,7 @@
                       "properties": {
                         "uuid": {
                           "type": "string",
-                          "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                          "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                           "maxLength": 36
                         },
                         "table_uuid": {
@@ -2318,7 +2427,7 @@
                             "properties": {
                               "uuid": {
                                 "type": "string",
-                                "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                                "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                                 "maxLength": 36
                               },
                               "table_uuid": {
@@ -2409,7 +2518,7 @@
                       "properties": {
                         "uuid": {
                           "type": "string",
-                          "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                          "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                           "maxLength": 36
                         },
                         "index_uuid": {
@@ -2460,7 +2569,7 @@
                             "properties": {
                               "uuid": {
                                 "type": "string",
-                                "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                                "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                                 "maxLength": 36
                               },
                               "index_uuid": {
@@ -2544,7 +2653,7 @@
                       "properties": {
                         "uuid": {
                           "type": "string",
-                          "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                          "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                           "maxLength": 36
                         },
                         "name": {
@@ -2608,7 +2717,7 @@
                             "properties": {
                               "uuid": {
                                 "type": "string",
-                                "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                                "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                                 "maxLength": 36
                               },
                               "name": {
@@ -2706,7 +2815,7 @@
                       "properties": {
                         "uuid": {
                           "type": "string",
-                          "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                          "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                           "maxLength": 36
                         },
                         "ref_uuid": {
@@ -2757,7 +2866,7 @@
                             "properties": {
                               "uuid": {
                                 "type": "string",
-                                "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                                "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                                 "maxLength": 36
                               },
                               "ref_uuid": {
@@ -2842,7 +2951,7 @@
                       "properties": {
                         "uuid": {
                           "type": "string",
-                          "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                          "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                           "maxLength": 36
                         },
                         "name": {
@@ -2889,7 +2998,7 @@
                             "properties": {
                               "uuid": {
                                 "type": "string",
-                                "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                                "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                                 "maxLength": 36
                               },
                               "name": {
@@ -2965,7 +3074,7 @@
                       "properties": {
                         "uuid": {
                           "type": "string",
-                          "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                          "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                           "maxLength": 36
                         },
                         "enum_uuid": {
@@ -3016,7 +3125,7 @@
                             "properties": {
                               "uuid": {
                                 "type": "string",
-                                "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                                "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                                 "maxLength": 36
                               },
                               "enum_uuid": {
@@ -3099,7 +3208,7 @@
                       "properties": {
                         "uuid": {
                           "type": "string",
-                          "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                          "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                           "maxLength": 36
                         },
                         "name": {
@@ -3142,7 +3251,7 @@
                             "properties": {
                               "uuid": {
                                 "type": "string",
-                                "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                                "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                                 "maxLength": 36
                               },
                               "name": {
@@ -3214,7 +3323,7 @@
                       "properties": {
                         "uuid": {
                           "type": "string",
-                          "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                          "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                           "maxLength": 36
                         },
                         "group_uuid": {
@@ -3227,7 +3336,7 @@
                         },
                         "table_name": {
                           "type": "string",
-                          "description": "Table name. Required for create."
+                          "description": "Table name (the group member is matched by schema_name and table_name, not by UUID). Required for create."
                         },
                         "display_order": {
                           "type": "integer",
@@ -3265,7 +3374,7 @@
                             "properties": {
                               "uuid": {
                                 "type": "string",
-                                "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                                "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                                 "maxLength": 36
                               },
                               "group_uuid": {
@@ -3278,7 +3387,7 @@
                               },
                               "table_name": {
                                 "type": "string",
-                                "description": "Table name. Required for create."
+                                "description": "Table name (the group member is matched by schema_name and table_name, not by UUID). Required for create."
                               },
                               "display_order": {
                                 "type": "integer",
@@ -3349,7 +3458,7 @@
                       "properties": {
                         "uuid": {
                           "type": "string",
-                          "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                          "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                           "maxLength": 36
                         },
                         "group_uuid": {
@@ -3396,7 +3505,7 @@
                             "properties": {
                               "uuid": {
                                 "type": "string",
-                                "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                                "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                                 "maxLength": 36
                               },
                               "group_uuid": {
@@ -3476,7 +3585,7 @@
                       "properties": {
                         "uuid": {
                           "type": "string",
-                          "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                          "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                           "maxLength": 36
                         },
                         "name": {
@@ -3531,7 +3640,7 @@
                             "properties": {
                               "uuid": {
                                 "type": "string",
-                                "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                                "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                                 "maxLength": 36
                               },
                               "name": {
@@ -3615,7 +3724,7 @@
                       "properties": {
                         "uuid": {
                           "type": "string",
-                          "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                          "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                           "maxLength": 36
                         },
                         "title": {
@@ -3682,7 +3791,7 @@
                             "properties": {
                               "uuid": {
                                 "type": "string",
-                                "description": "Optional on create: client-generated UUID (at most 36 characters, e.g. a standard UUID v4). If supplied, later operations in the same batch can reference it. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
+                                "description": "Optional on create; omit it and the server generates one. Supply it only when a later operation in the same batch must reference this new row, and then use a freshly generated random UUID (at most 36 characters, e.g. a standard UUID v4), never a readable or guessable value and never one copied from an example or another document. A create whose data.uuid already exists is rejected. Do not put create UUIDs in operation.uuid; operation.uuid is only the update/delete target.",
                                 "maxLength": 36
                               },
                               "title": {
@@ -4165,7 +4274,11 @@
           },
           "checkId": {
             "type": "string",
-            "description": "The checkId of the last report_work_progress response you handled. Changes after it hold the finish."
+            "description": "The checkId of the last report_work_progress response you handled. Changes after it hold the finish. Required unless exceptionReason is given."
+          },
+          "exceptionReason": {
+            "type": "string",
+            "description": "Finish the work as an exception instead, with this reason — for anyone who can edit the card's board (no checkId; what is left unreflected, unread or open is recorded with the reason)."
           },
           "clientMutationId": {
             "type": "string",
@@ -4176,8 +4289,7 @@
           }
         },
         "required": [
-          "workId",
-          "checkId"
+          "workId"
         ],
         "additionalProperties": false
       },
@@ -4370,6 +4482,413 @@
         },
         "required": [
           "uuid"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "grid_aggregate_records",
+      "description": "Count, sum, average, min or max a grid document's records, grouped by up to two fields.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "gridUuid": {
+            "type": "string"
+          },
+          "filter": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string"
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "array"
+                ]
+              },
+              "and": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "or": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "additionalProperties": false,
+            "description": "Same as grid_query_records."
+          },
+          "q": {
+            "type": "string"
+          },
+          "groupBy": {
+            "type": "array",
+            "description": "None = one group.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "bucket": {
+                  "type": "string",
+                  "description": "Weeks start Monday.",
+                  "enum": [
+                    "day",
+                    "week",
+                    "month"
+                  ]
+                }
+              },
+              "required": [
+                "field"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 2
+          },
+          "measures": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "type": "string",
+                  "enum": [
+                    "count",
+                    "sum",
+                    "avg",
+                    "min",
+                    "max"
+                  ]
+                },
+                "field": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "op"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "workId": {
+            "type": "string",
+            "description": "Optional: the workId of the AI work this call belongs to (from start_work or a card's work); start_work explains what it records."
+          }
+        },
+        "required": [
+          "gridUuid",
+          "measures"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "grid_apply_changes",
+      "description": "Create, update or upsert grid records, or add and change grid fields.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "gridUuid": {
+            "type": "string"
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "type": "string",
+                  "description": "update changes only the keys in data (null clears); upsert matches the grid's keyField.",
+                  "enum": [
+                    "create",
+                    "update",
+                    "upsert",
+                    "addField",
+                    "updateField"
+                  ]
+                },
+                "data": {
+                  "type": "object",
+                  "description": "{fieldKey: value} — date yyyy-MM-dd, datetime ISO-8601, number as a JSON number.",
+                  "additionalProperties": true
+                },
+                "recordUuid": {
+                  "type": "string"
+                },
+                "expectedRevision": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "clientMutationId": {
+                  "type": "string",
+                  "description": "create: same value, same record."
+                },
+                "field": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "text",
+                        "number",
+                        "date",
+                        "datetime",
+                        "boolean",
+                        "select",
+                        "url"
+                      ]
+                    },
+                    "options": {
+                      "type": "array",
+                      "description": "select values.",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "indexed": {
+                      "type": "boolean",
+                      "description": "Filterable, sortable (default true)."
+                    },
+                    "archived": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "key"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "op"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 100
+          },
+          "clientMutationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[\\x21-\\x7E]{1,128}$",
+            "description": "Idempotency key (visible ASCII, at most 128 characters): use a new value for each new write; to retry the same call, resend the same value with the same arguments and you get the first result (idempotentReplay) — different arguments are rejected with 409."
+          },
+          "workId": {
+            "type": "string",
+            "description": "Optional: the workId of the AI work this call belongs to (from start_work or a card's work); start_work explains what it records."
+          }
+        },
+        "required": [
+          "gridUuid",
+          "operations"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "grid_delete_records",
+      "description": "Delete records of a grid document by uuid.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "gridUuid": {
+            "type": "string"
+          },
+          "recordUuids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true
+          },
+          "clientMutationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[\\x21-\\x7E]{1,128}$",
+            "description": "Idempotency key (visible ASCII, at most 128 characters): use a new value for each new write; to retry the same call, resend the same value with the same arguments and you get the first result (idempotentReplay) — different arguments are rejected with 409."
+          },
+          "workId": {
+            "type": "string",
+            "description": "Optional: the workId of the AI work this call belongs to (from start_work or a card's work); start_work explains what it records."
+          }
+        },
+        "required": [
+          "gridUuid",
+          "recordUuids"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "grid_query_records",
+      "description": "Read a grid document's records — filter, text search, sort by one field, page.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "gridUuid": {
+            "type": "string"
+          },
+          "q": {
+            "type": "string",
+            "description": "Contains-search over whole text, url, select values (any case)."
+          },
+          "filter": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "eq",
+                  "ne",
+                  "gt",
+                  "gte",
+                  "lt",
+                  "lte",
+                  "between",
+                  "in",
+                  "contains",
+                  "not_contains",
+                  "starts_with",
+                  "ends_with",
+                  "blank",
+                  "not_blank"
+                ]
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "array"
+                ],
+                "description": "An array for in; [low, high] for between; none for blank, not_blank."
+              },
+              "and": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "or": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "additionalProperties": false,
+            "description": "A condition {field, op, value} or a group {and|or: [nodes]}, up to 3 deep. Text compares its first 190 chars."
+          },
+          "sort": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "description": "Field key, _createdAt or _updatedAt."
+                },
+                "dir": {
+                  "type": "string",
+                  "description": "asc (default) or desc."
+                }
+              },
+              "required": [
+                "field"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 1
+          },
+          "fields": {
+            "type": "array",
+            "description": "Only these keys in data.",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Default 50.",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "afterId": {
+            "type": "integer",
+            "description": "nextAfterId of the previous page (no sort, offset 0).",
+            "minimum": 0
+          },
+          "workId": {
+            "type": "string",
+            "description": "Optional: the workId of the AI work this call belongs to (from start_work or a card's work); start_work explains what it records."
+          }
+        },
+        "required": [
+          "gridUuid"
         ],
         "additionalProperties": false
       },
@@ -5005,9 +5524,13 @@
             "type": "string",
             "description": "Board (document) UUID: list its columns, first page each (or one column with status)."
           },
+          "columnUuid": {
+            "type": "string",
+            "description": "With boardUuid: only this column — the columnUuid of a column in the board response (boards whose columns were edited have one per column). Page it with cursor = that column's nextAfter."
+          },
           "status": {
             "type": "string",
-            "description": "With boardUuid: only this column. BACKLOG is not one of the board's columns — ask for it with status BACKLOG (backlogCount in every board response says how many).",
+            "description": "With boardUuid: only cards in this status, all of its columns together (a column without columnUuid is exactly its status). BACKLOG is not one of the board's columns — ask for it with status BACKLOG (backlogCount in every board response says how many).",
             "enum": [
               "TODO",
               "IN_PROGRESS",
@@ -5072,11 +5595,11 @@
           },
           "cursor": {
             "type": "string",
-            "description": "Next page: nextCursor (without boardUuid) or a column's nextAfter (with boardUuid and status)."
+            "description": "Next page: nextCursor (without boardUuid) or a column's nextAfter (with boardUuid and that same column: its columnUuid, or status when the column has no columnUuid)."
           },
           "limit": {
             "type": "integer",
-            "description": "Cards per page. With boardUuid it applies to each column, so up to 4 × limit cards in total. Default 20.",
+            "description": "Cards per page. With boardUuid it applies to each column, so up to (number of columns) × limit cards in total. Default 20.",
             "minimum": 1,
             "maximum": 50
           },
@@ -5149,6 +5672,8 @@
                 "PROJECT_ARCHIVED",
                 "PROJECT_UNARCHIVED",
                 "DOCUMENT_UPDATED",
+                "DOCUMENT_COMPLETED",
+                "DOCUMENT_MARKED_DRAFT",
                 "WORK_REGISTERED",
                 "WORK_RESUMED",
                 "WORK_TRACKING_STARTED",
@@ -5340,7 +5865,7 @@
           },
           "type": {
             "type": "string",
-            "description": "Optional document type filter. Readable values: erd, markdown, diagram, openapi, html, file, kanban, design.",
+            "description": "Optional document type filter. Readable values: erd, markdown, diagram, openapi, html, file, kanban, design, approval.",
             "enum": [
               "erd",
               "markdown",
@@ -5349,7 +5874,8 @@
               "html",
               "file",
               "kanban",
-              "design"
+              "design",
+              "approval"
             ]
           },
           "q": {
@@ -5483,6 +6009,8 @@
                 "WORKSPACE_UNARCHIVED",
                 "PROJECT_ARCHIVED",
                 "PROJECT_UNARCHIVED",
+                "DOCUMENT_COMPLETED",
+                "DOCUMENT_MARKED_DRAFT",
                 "WORK_REGISTERED",
                 "WORK_RESUMED",
                 "WORK_TRACKING_STARTED",
@@ -5694,6 +6222,8 @@
                 "PROJECT_ARCHIVED",
                 "PROJECT_UNARCHIVED",
                 "DOCUMENT_UPDATED",
+                "DOCUMENT_COMPLETED",
+                "DOCUMENT_MARKED_DRAFT",
                 "WORK_REGISTERED",
                 "WORK_RESUMED",
                 "WORK_TRACKING_STARTED",
@@ -6107,6 +6637,34 @@
       }
     },
     {
+      "name": "markdown_list_skills",
+      "description": "List the writing skills for Markdown documents, or read one skill's instructions and references.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "projectUuid": {
+            "type": "string",
+            "description": "Optional. Project you write in."
+          },
+          "name": {
+            "type": "string",
+            "description": "Optional. Skill to read."
+          },
+          "workId": {
+            "type": "string",
+            "description": "Optional: the workId of the AI work this call belongs to (from start_work or a card's work); start_work explains what it records."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "markdown_replace_document",
       "description": "Replace specific existing wording inside a Markdown document (you give the old text and the new text).",
       "inputSchema": {
@@ -6356,6 +6914,43 @@
             "description": "Optional: the workId of the AI work this call belongs to (from start_work or a card's work); start_work explains what it records."
           }
         },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "read_file_document",
+      "description": "Read the text of an uploaded file document (outline, paragraphs, table cells) in pages, or find words in it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentUuid": {
+            "type": "string",
+            "description": "File document UUID."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continue reading: pass nextCursor from the previous response exactly as given. Omit to start from the beginning. Cannot be used with query.",
+            "minLength": 1
+          },
+          "query": {
+            "type": "string",
+            "description": "Find this text instead of reading in order (case-insensitive, matched exactly as sent otherwise). Cannot be used with cursor.",
+            "minLength": 1
+          },
+          "workId": {
+            "type": "string",
+            "description": "Optional: the workId of the AI work this call belongs to (from start_work or a card's work); start_work explains what it records."
+          }
+        },
+        "required": [
+          "documentUuid"
+        ],
         "additionalProperties": false
       },
       "annotations": {
@@ -6745,12 +7340,12 @@
           },
           "scopeJson": {
             "type": "string",
-            "description": "Optional JSON scope. document.create includes projectUuid, type, title; creatable type values: erd, markdown, diagram, openapi, html, file, kanban, design. document.update/document.append include documentUuid. type=file also includes filename (the extension decides the format) — the PUT Content-Type is the file MIME and the body is the file bytes. attachment.upload: {documentUuid, filename}; the server adds storageKey to the issued scope."
+            "description": "Optional JSON scope. document.create includes projectUuid, type, title; creatable type values: erd, markdown, diagram, openapi, html, file, kanban, design, approval. document.update/document.append include documentUuid. type=file also includes filename (the extension decides the format) — the PUT Content-Type is the file MIME and the body is the file bytes. attachment.upload: {documentUuid, filename}; the server adds storageKey to the issued scope."
           },
           "maxBytes": {
             "type": "integer",
-            "description": "Maximum upload size in bytes, at most 52428800. Omit for the server default.",
-            "maximum": 52428800
+            "description": "Maximum upload size in bytes, at most 104857600. Omit for the server default.",
+            "maximum": 104857600
           },
           "ttlSeconds": {
             "type": "integer",
@@ -6972,7 +7567,7 @@
           },
           "type": {
             "type": "string",
-            "description": "Optional document type filter. Readable values: erd, markdown, diagram, openapi, html, file, kanban, design.",
+            "description": "Optional document type filter. Readable values: erd, markdown, diagram, openapi, html, file, kanban, design, approval.",
             "enum": [
               "erd",
               "markdown",
@@ -6981,7 +7576,8 @@
               "html",
               "file",
               "kanban",
-              "design"
+              "design",
+              "approval"
             ]
           },
           "projectUuid": {
@@ -7054,6 +7650,13 @@
             "minLength": 1,
             "maxLength": 10000
           },
+          "errorCode": {
+            "type": "string",
+            "description": "Set only when this message reports that the agent run failed (the code the agent connection reported); omit for normal messages.",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          },
           "clientMutationId": {
             "type": "string",
             "minLength": 1,
@@ -7076,6 +7679,90 @@
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "set_documents_completion",
+      "description": "Set documents' writing state to draft or complete (not approval or publishing).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "description": "Documents whose writing state to set",
+            "items": {
+              "type": "object",
+              "properties": {
+                "uuid": {
+                  "type": "string",
+                  "description": "Document UUID"
+                },
+                "state": {
+                  "type": "string",
+                  "description": "DRAFT or COMPLETE",
+                  "enum": [
+                    "DRAFT",
+                    "COMPLETE"
+                  ]
+                },
+                "expectRevision": {
+                  "type": "integer",
+                  "description": "completion.revision you last read"
+                },
+                "readVersion": {
+                  "type": "object",
+                  "description": "The readVersion you got from get_document or get_version, as given",
+                  "properties": {
+                    "number": {
+                      "type": "integer",
+                      "description": "Version number from readVersion"
+                    },
+                    "hash": {
+                      "type": "string",
+                      "description": "Version hash from readVersion"
+                    }
+                  },
+                  "required": [
+                    "number",
+                    "hash"
+                  ],
+                  "additionalProperties": false
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Required for agents. One line: request scope, completion condition met, or delegated rule followed"
+                }
+              },
+              "required": [
+                "uuid",
+                "state",
+                "expectRevision"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "clientMutationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[\\x21-\\x7E]{1,128}$",
+            "description": "Idempotency key (visible ASCII, at most 128 characters): use a new value for each new write; to retry the same call, resend the same value with the same arguments and you get the first result (idempotentReplay) — different arguments are rejected with 409."
+          },
+          "workId": {
+            "type": "string",
+            "description": "Optional: the workId of the AI work this call belongs to (from start_work or a card's work); start_work explains what it records."
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
         "openWorldHint": false
       }
     },
@@ -7665,7 +8352,7 @@
     },
     {
       "name": "update_documents",
-      "description": "Change a document's title or status, or overwrite its whole stored body with new content.",
+      "description": "Change a document's title, or overwrite its whole stored body with new content.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -7685,7 +8372,7 @@
                 },
                 "typePayload": {
                   "type": "object",
-                  "description": "Type-specific payload for enabled document types. markdown: {body}; diagram: {sourceLanguage,edgeStyle,isModule,metadata,diagramSource} — the canvas is drawn only from nodes/edges/groups made with diagram_apply_changes; diagramSource is optional text kept beside them, never converted, and refused while the diagram has no nodes; openapi: {content}; html: {content} (a full HTML page); file: {file:{filename,contentType,sizeBytes,viewerKind}} (+content for text/CSV, first 64 KB); kanban: no body — only the title can be updated; cards are changed with kanban_apply_changes and kanban_card_action; design: no body — only the title can be updated; the canvas is changed with design_apply_changes.",
+                  "description": "Type-specific payload for enabled document types. markdown: {body}; diagram: {sourceLanguage,edgeStyle,isModule,metadata,diagramSource} — the canvas is drawn only from nodes/edges/groups made with diagram_apply_changes; diagramSource is optional text kept beside them, never converted, and refused while the diagram has no nodes; openapi: {content}; html: {content} (a full HTML page); file: {file:{filename,contentType,sizeBytes,viewerKind}} (+content for text/CSV, first 64 KB); kanban: no body — only the title can be updated; cards are changed with kanban_apply_changes and kanban_card_action; approval: no body — only the title can be updated; items are changed with kanban_apply_changes and kanban_card_action; design: no body — only the title can be updated; the canvas is changed with design_apply_changes.",
                   "additionalProperties": true
                 },
                 "body": {
