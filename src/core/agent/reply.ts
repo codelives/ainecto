@@ -99,8 +99,18 @@ const loginRequired = (agentName: string) =>
 const CREDIT_LOW = /credit balance is too low|out of usage credits/i;
 /** 사용 한도 — claude «You've hit your … limit» · «You've hit your usage limit» · «You're out of extra usage». */
 const USAGE_LIMIT = /usage limit|hit your [\w' ]{0,30}limit|out of extra usage/i;
-/** 로그인 — claude 가 스스로 쓰는 판정 글(«/login» · not logged in · failed to authenticate · invalid api key|auth token) · «Login|Session expired». */
-const LOGIN_REQUIRED = /(?:^|\s)\/login(?![\w/-]|\.\w)|not logged in|failed to authenticate|invalid (?:api key|auth token)|(?:login|session) expired/i;
+/**
+ * 로그인 — 다시 로그인하면 풀린다고 claude 가 스스로 말한 글만(리뷰 r2 P0-4). 설치본 2.1.341 의 글:
+ * «/login» 을 시키는 글(«Not logged in · Please run /login» · «Login expired · Please run /login» · «OAuth token revoked · Please run /login»
+ * · «Session expired. Please run /login to sign in again.» · 프롬프트 예시 «API Error: 401 Invalid API key · Please run /login») 과
+ * «Failed to authenticate: your claude.ai login expired. …» · «…: OAuth session expired and could not be refreshed» · «…: OAuth token revoked. …»
+ * · «…: this login reached its time limit …».
+ * ★로그인이 아닌 것 — 외부 키(«Invalid API key · Fix external API key» · «Invalid auth token · Fix external auth token» — 환경 키가 그대로 쓰여
+ * 재로그인해도 안 풀린다)와 MCP 서버 인증(«MCP session expired during tool call» · «… needs you to sign in; run /mcp to authenticate.»)은
+ * 모름(AGENT_ERROR + 원문)으로 둔다. 그래서 맨 «invalid api key|auth token» · «failed to authenticate» · «not logged in» · «session expired» 는 쓰지 않는다.
+ */
+const LOGIN_REQUIRED =
+  /(?:^|\s)\/login(?![\w/-]|\.\w)|failed to authenticate: (?:your claude\.ai login expired|oauth session expired|oauth token revoked|this login reached its time limit)/i;
 
 /**
  * 웹 «중단»으로 멈춘 차례의 답(순수 함수) — 어떻게 끝났든(멈춤 결과·기한·프로세스 끝) STOPPED 로, 그때까지 쓰기 도구가 만든 문서·카드를

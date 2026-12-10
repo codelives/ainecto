@@ -114,6 +114,26 @@ describe("agent reply — 실패 원인 분류 한 곳(Ryan 12-10 «사유를 �
     expect(replyForOutcome(errorResult("Login expired · Please run /login"), wide, "Claude Code").errorCode).toBe("AGENT_LOGIN_REQUIRED");
   });
 
+  it("r2 P0-4 — 외부 API 키·MCP 서버 인증 실패는 로그인이 아니다(모름 + 원문) · 설치본 2.1.341 문구", () => {
+    // 재현 — 환경 키 모드: 다시 로그인해도 같은 키를 쓴다
+    expect(replyForOutcome(errorResult("Invalid API key · Fix external API key"), wide, "Claude Code"))
+      .toMatchObject({ errorCode: "AGENT_ERROR", reply: "Claude Code 가 실패했어요(error).\nInvalid API key · Fix external API key" });
+    expect(replyForOutcome(errorResult("Invalid auth token · Fix external auth token"), wide, "Claude Code").errorCode).toBe("AGENT_ERROR");
+    // 재현 — MCP 서버 인증(설치본 글 · 리뷰 글)
+    expect(replyForOutcome(errorResult("MCP session expired during tool call"), wide, "Claude Code").errorCode).toBe("AGENT_ERROR");
+    expect(replyForOutcome(errorResult("Failed to authenticate to MCP server ainecto_cli"), wide, "Claude Code").errorCode).toBe("AGENT_ERROR");
+    expect(replyForOutcome(errorResult("The MCP server \"ainecto\" needs you to sign in; run /mcp to authenticate."), wide, "Claude Code").errorCode)
+      .toBe("AGENT_ERROR");
+    // 대조군 — claude 가 다시 로그인하라고 한 글
+    for (const text of ["Invalid API key · Please run /login", "Not logged in · Please run /login", "Login expired · Please run /login",
+      "Session expired. Please run /login to sign in again.", "Failed to authenticate: your claude.ai login expired.",
+      "Failed to authenticate: OAuth session expired and could not be refreshed",
+      "Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.",
+      "Failed to authenticate: this login reached its time limit · Sign in again to continue"]) {
+      expect(replyForOutcome(errorResult(text), wide, "Claude Code").errorCode, text).toBe("AGENT_LOGIN_REQUIRED");
+    }
+  });
+
   it("비교 — 모르는 원문·경계 글·사업자 오류가 아닌 글은 분류하지 않는다 · 문구는 예전 그대로", () => {
     expect(replyForOutcome(exited({ code: 3, stderrTail: "panic: boom" }), wide, "Claude Code"))
       .toMatchObject({ errorCode: "AGENT_EXITED", reply: "Claude Code 가 끝났어요(code 3).\npanic: boom" });
