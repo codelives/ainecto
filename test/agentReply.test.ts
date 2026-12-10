@@ -47,3 +47,43 @@ describe("agent reply — Claude 결과 → 서버 답", () => {
     expect(replyForOutcome({ kind: "exited", code: 3, signal: null, stderrTail: "" }, limits, "Claude Code").errorCode).toBe("AGENT_EXITED");
   });
 });
+
+describe("agent reply — 실패 원인 분류 한 곳(Ryan 12-10 «사유를 알기 쉽게»)", () => {
+  const wide = { textMaxCharacters: 500, documentsMax: 2 };
+  const exited = (extra: Record<string, unknown>) => ({ kind: "exited" as const, code: null, signal: null, stderrTail: "", ...extra });
+  const errorResult = (resultText: string) => ({ kind: "result" as const, facts: NONE, result: { isError: true, subtype: "error", resultText } });
+
+  it("띄우기 ENOENT — 작업 폴더가 없으면 AGENT_CWD_MISSING, 있으면 AGENT_NOT_INSTALLED · 원문은 뒤에", () => {
+    expect(replyForOutcome(exited({ spawnError: "ENOENT", cwdMissing: true, stderrTail: "spawn claude ENOENT" }), wide, "Claude Code"))
+      .toMatchObject({ status: "FAILED", errorCode: "AGENT_CWD_MISSING", reply: "작업 폴더가 없어 Claude Code 를 시작하지 못했어요.\nspawn claude ENOENT" });
+    expect(replyForOutcome(exited({ spawnError: "ENOENT", cwdMissing: false, stderrTail: "spawn codex ENOENT" }), wide, "Codex"))
+      .toMatchObject({ errorCode: "AGENT_NOT_INSTALLED", reply: "이 PC 에서 Codex 를 찾지 못했어요(설치되지 않았거나 PATH 에 없음).\nspawn codex ENOENT" });
+  });
+
+  it("사용 한도 — Claude 오류 결과 글 · Codex stderr (설치본 문구)", () => {
+    expect(replyForOutcome(errorResult("You've hit your limit · resets 3pm (Asia/Seoul)"), wide, "Claude Code"))
+      .toMatchObject({ errorCode: "AGENT_USAGE_LIMIT", reply: "Claude Code 사용 한도에 걸렸어요.\nYou've hit your limit · resets 3pm (Asia/Seoul)" });
+    expect(replyForOutcome(errorResult("Credit balance is too low"), wide, "Claude Code").errorCode).toBe("AGENT_USAGE_LIMIT");
+    expect(replyForOutcome(exited({ code: 1, stderrTail: "ERROR: You've reached your usage limit. Increase your limits to continue using codex." }), wide, "Codex").errorCode)
+      .toBe("AGENT_USAGE_LIMIT");
+  });
+
+  it("로그인 — Claude «/login» · Codex «codex login» · «Not signed in»", () => {
+    expect(replyForOutcome(errorResult("Invalid API key · Please run /login"), wide, "Claude Code"))
+      .toMatchObject({ errorCode: "AGENT_LOGIN_REQUIRED", reply: "Claude Code 로그인이 필요해요(로그인이 풀렸거나 만료됨).\nInvalid API key · Please run /login" });
+    expect(replyForOutcome(errorResult("Login expired · Please run /login"), wide, "Claude Code").errorCode).toBe("AGENT_LOGIN_REQUIRED");
+    expect(replyForOutcome(exited({ code: 1, stderrTail: "Not signed in. Please run 'codex login'" }), wide, "Codex").errorCode).toBe("AGENT_LOGIN_REQUIRED");
+  });
+
+  it("비교 — 모르는 원문·경계 글은 분류하지 않는다(원인을 지어내지 않는다) · 문구는 예전 그대로", () => {
+    expect(replyForOutcome(exited({ code: 3, stderrTail: "panic: boom" }), wide, "Claude Code"))
+      .toMatchObject({ errorCode: "AGENT_EXITED", reply: "Claude Code 가 끝났어요(code 3).\npanic: boom" });
+    expect(replyForOutcome(errorResult("wrote /login-helper.ts and /tmp/login.js"), wide, "Claude Code").errorCode).toBe("AGENT_ERROR");
+    expect(replyForOutcome(errorResult("usage: claude [options]"), wide, "Claude Code").errorCode).toBe("AGENT_ERROR");
+    // EACCES(있으나 실행 못 함)는 미설치가 아니다 — 모름 + 원문
+    expect(replyForOutcome(exited({ spawnError: "EACCES", stderrTail: "spawn claude EACCES" }), wide, "Claude Code").errorCode).toBe("AGENT_EXITED");
+    // 순서 — 한도 글에 /login 이 같이 있어도 한도가 먼저
+    expect(replyForOutcome(errorResult("You're out of usage credits. Run /usage-credits or /login with another account"), wide, "Claude Code").errorCode)
+      .toBe("AGENT_USAGE_LIMIT");
+  });
+});

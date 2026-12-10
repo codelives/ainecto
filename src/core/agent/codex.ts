@@ -254,12 +254,16 @@ class CodexSession implements AgentSession {
         // 준비가 안 되는 세션(없는 thread · 로그인 풀림 …)은 내린다 — 부른 쪽은 «끝남»으로 보고 재개 값을 버린다.
         await this.child.stop();
         const exit = this.child.exit;
+        // 꼬리는 한 번만 — 프로세스가 끝나 실패했으면 failed.message 가 이미 «codex exited (…): <꼬리>» 다.
+        const tail = exit?.stderrTail && !failed.message.includes(exit.stderrTail) ? exit.stderrTail : undefined;
         return { kind: "exited", code: exit?.code ?? null, signal: exit?.signal ?? null,
-          stderrTail: [failed.message, exit?.stderrTail].filter(Boolean).join("\n"),
+          stderrTail: [failed.message, tail].filter(Boolean).join("\n"),
+          ...(exit?.spawnError ? { spawnError: exit.spawnError, cwdMissing: exit.cwdMissing } : {}),
           ...(failed instanceof CodexConfigError ? { configError: failed.message } : {}) };
       }
       const exit = this.child.exit;
-      if (exit || !this.sessionRef) return { kind: "exited", code: exit?.code ?? null, signal: exit?.signal ?? null, stderrTail: exit?.stderrTail ?? "" };
+      if (exit) return { kind: "exited", ...exit };
+      if (!this.sessionRef) return { kind: "exited", code: null, signal: null, stderrTail: "" };
       const turn: ActiveTurn = { resolve: () => {}, facts: new TurnFactsCollector() };
       const outcome = new Promise<TurnOutcome>((resolve) => {
         turn.resolve = resolve;

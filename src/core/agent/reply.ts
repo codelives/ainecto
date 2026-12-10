@@ -30,10 +30,13 @@ export function replyForOutcome(
   switch (outcome.kind) {
     case "timeout":
       return failed("TURN_TIMEOUT", "제한 시간 안에 끝나지 않아 멈췄어요. 다시 보내 주세요.");
-    case "exited":
+    case "exited": {
       if (outcome.configError) return failed("AGENT_EXITED", `${agentName} 설정 오류로 시작하지 못했어요: ${outcome.configError}`);
+      const known = knownCause(agentName, outcome);
+      if (known) return failed(known.errorCode, known.text + (outcome.stderrTail ? `\n${outcome.stderrTail}` : ""));
       return failed("AGENT_EXITED", `${agentName} 가 끝났어요(code ${outcome.code ?? "-"}${outcome.signal ? `, ${outcome.signal}` : ""}).`
         + (outcome.stderrTail ? `\n${outcome.stderrTail}` : ""));
+    }
     case "refused":
       return failed(outcome.errorCode, outcome.errorCode === "AGENT_PREVIOUS_RUNNING"
         ? `${agentName} 의 앞 요청 프로세스가 아직 끝나지 않아 이번 요청은 실행하지 않았어요. 잠시 뒤 다시 보내 주세요(${outcome.reason}).`
@@ -41,6 +44,8 @@ export function replyForOutcome(
     case "result": {
       const { result } = outcome;
       if (result.isError) {
+        const known = knownCause(agentName, { text: result.resultText });
+        if (known) return failed(known.errorCode, known.text + (result.resultText ? `\n${result.resultText}` : ""));
         return failed("AGENT_ERROR", `${agentName} 가 실패했어요(${result.subtype ?? "error"}).`
           + (result.resultText ? `\n${result.resultText}` : ""));
       }
@@ -53,6 +58,31 @@ export function replyForOutcome(
     }
   }
 }
+
+/**
+ * ★실패 원인 분류 한 곳(강제 진입점) — Agent 가 남긴 원문(stderr 꼬리 · 오류 결과 글)과 띄우기 실패 사정만 본다. 아는 원인이면 그 오류 코드와
+ * 사용자 말 한 줄, 모르면 undefined(부른 쪽이 AGENT_EXITED·AGENT_ERROR 로 원문을 그대로 싣는다 — 원인을 지어내지 않는다 · Ryan 12-10).
+ * 원문은 늘 답 글 뒤에 붙는다(웹 «자세히»). 한도·로그인 문구는 설치본 claude 2.1.341 · codex 0.172.0 실행 파일에 든 글에서 뽑았다.
+ */
+export function knownCause(agentName: string, facts: { text?: string; stderrTail?: string; spawnError?: string; cwdMissing?: boolean }):
+  { errorCode: KnownFailureCode; text: string } | undefined {
+  if (facts.spawnError === "ENOENT") {
+    return facts.cwdMissing
+      ? { errorCode: "AGENT_CWD_MISSING", text: `작업 폴더가 없어 ${agentName} 를 시작하지 못했어요.` }
+      : { errorCode: "AGENT_NOT_INSTALLED", text: `이 PC 에서 ${agentName} 를 찾지 못했어요(설치되지 않았거나 PATH 에 없음).` };
+  }
+  const raw = [facts.text, facts.stderrTail].filter(Boolean).join("\n");
+  if (USAGE_LIMIT.test(raw)) return { errorCode: "AGENT_USAGE_LIMIT", text: `${agentName} 사용 한도에 걸렸어요.` };
+  if (LOGIN_REQUIRED.test(raw)) return { errorCode: "AGENT_LOGIN_REQUIRED", text: `${agentName} 로그인이 필요해요(로그인이 풀렸거나 만료됨).` };
+  return undefined;
+}
+
+export type KnownFailureCode = "AGENT_NOT_INSTALLED" | "AGENT_CWD_MISSING" | "AGENT_USAGE_LIMIT" | "AGENT_LOGIN_REQUIRED";
+
+/** 사용 한도 — claude «You've hit your … limit» · «out of usage credits» · «Credit balance is too low» · codex «You've reached your usage limit». */
+const USAGE_LIMIT = /usage limit|hit your [\w' ]{0,30}limit|out of (?:extra )?usage|credit balance is too low/i;
+/** 로그인 — claude 가 스스로 쓰는 판정 글(«/login» · not logged in · failed to authenticate · invalid api key|auth token) · «Login|Session expired» · codex «codex login» · «Not signed in» · «sign in again». */
+const LOGIN_REQUIRED = /(?:^|\s)\/login(?![\w/-]|\.\w)|not logged in|not signed in|failed to authenticate|invalid (?:api key|auth token)|(?:login|session) expired|codex login|sign in again/i;
 
 /**
  * 웹 «중단»으로 멈춘 차례의 답(순수 함수) — 어떻게 끝났든(멈춤 결과·기한·프로세스 끝) STOPPED 로, 그때까지 쓰기 도구가 만든 문서·카드를

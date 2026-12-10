@@ -234,6 +234,8 @@ describe("ainecto agent serve — Claude Code · Codex 를 offer.agent 로 고�
     expect(bad).toMatchObject({ status: "FAILED", errorCode: "AGENT_EXITED" });
     expect(String(bad.reply)).not.toContain("설정 오류");
     expect(String(bad.reply)).toContain("fake codex crashed while reading config");
+    // 꼬리는 한 번만(Ryan 12-10 실패 사유) — 예전에는 «codex exited (…): <꼬리>» 뒤에 같은 꼬리가 또 붙었다
+    expect(String(bad.reply).split("fake codex crashed while reading config").length - 1).toBe(1);
     expectPairedLines(w);
   });
 

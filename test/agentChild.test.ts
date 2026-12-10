@@ -45,3 +45,19 @@ describe("AgentChild 끝 판정", () => {
     expect(real?.pid).toBe(child.pid);
   }, 30_000);
 });
+
+describe("AgentChild — 띄우기 실패 사정(Ryan 12-10 실패 사유)", () => {
+  const launch = (command: string, cwd: string) => new Promise<ChildExit>((resolve) => {
+    new AgentChild(plain, command, [], { cwd, env: process.env }, { line: () => {}, exit: resolve });
+  });
+
+  it("작업 폴더가 없으면 ENOENT + cwdMissing — 명령이 있어도", async () => {
+    const exit = await launch(process.execPath, `${process.cwd()}/no-such-dir-1210`);
+    expect(exit).toMatchObject({ code: null, spawnError: "ENOENT", cwdMissing: true });
+  });
+
+  it("비교 — 폴더는 있고 명령이 없으면 ENOENT + cwdMissing false", async () => {
+    const exit = await launch("ainecto-no-such-agent-1210", process.cwd());
+    expect(exit).toMatchObject({ code: null, spawnError: "ENOENT", cwdMissing: false });
+  });
+});

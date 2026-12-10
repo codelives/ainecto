@@ -1,4 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { killTree, spawnPiped, type KillResult } from "../os/launch";
 import type { AgentDetection } from "./agents";
@@ -15,6 +16,10 @@ export interface ChildExit {
   code: number | null;
   signal: string | null;
   stderrTail: string;
+  /** 띄우지도 못했으면 그 errno(ENOENT·EACCES …) — 원인 분류(reply.knownCause)가 쓴다. */
+  spawnError?: string;
+  /** spawnError 때 작업 폴더가 없었다 — Node 는 cwd 가 없어도 «spawn <명령> ENOENT» 라 미설치와 가를 수 없다. */
+  cwdMissing?: boolean;
 }
 
 /** stderr 를 붙잡아 두는 길이 — 실패 답·로그에 싣는 꼬리. */
@@ -47,9 +52,9 @@ export class AgentChild {
       this.stderr = (this.stderr + chunk).slice(-STDERR_KEEP);
     });
     this.exited = new Promise((resolve) => {
-      const done = (code: number | null, signal: NodeJS.Signals | null) => {
+      const done = (code: number | null, signal: NodeJS.Signals | null, spawned?: Pick<ChildExit, "spawnError" | "cwdMissing">) => {
         if (this.exitInfo) return;
-        this.exitInfo = { code, signal, stderrTail: this.stderrTail() };
+        this.exitInfo = { code, signal, stderrTail: this.stderrTail(), ...spawned };
         hooks.exit(this.exitInfo);
         resolve();
       };
@@ -58,7 +63,10 @@ export class AgentChild {
         this.stderr = `${this.stderr}\n${error.message}`.slice(-STDERR_KEEP);
         // ★띄우지 못한 것(pid 없음)만 끝이다. 떠 있는 프로세스의 kill 오류(EPERM 등)는 사유만 남기고,
         // 실제 exit 이 올 때까지 살아 있는 것으로 둔다 — 끝난 줄 알고 놓으면 다음 차례가 앞 프로세스 위에 뜬다.
-        if (this.child.pid === undefined) done(null, null);
+        if (this.child.pid === undefined) {
+          const errno = (error as NodeJS.ErrnoException).code;
+          done(null, null, errno ? { spawnError: errno, ...(errno === "ENOENT" ? { cwdMissing: !existsSync(options.cwd) } : {}) } : undefined);
+        }
       });
     });
     this.child.stdin.on("error", () => {
