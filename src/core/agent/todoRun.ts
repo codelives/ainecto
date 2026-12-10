@@ -269,7 +269,8 @@ export async function runTodo(deps: TodoRunDeps, todo: AgentTodo): Promise<TodoO
       outcome = "stopped";
       return outcome;
     }
-    await postToRun(deps, card.uuid, workId, reply.reply);
+    // ★실패면 그 원인 코드를 같이 싣는다 — 웹이 성공 답이 아니라 실패 사유(+ «자세히» 원문)로 보인다(Ryan 12-10).
+    await postToRun(deps, card.uuid, workId, reply.reply, reply.status === "FAILED" ? reply.errorCode : undefined);
     if (reply.status !== "DONE") return await ends("agent_failed");
     const after = await readCard(deps.tools, card.uuid, workId);
     if (after.blocked) return await ends("decision_requested");
@@ -350,12 +351,26 @@ async function startWork(tools: AgentTools, cardUuid: string): Promise<string> {
 }
 
 /** 실행 대화에 글 — 서버가 카드로 그 사람의 실행 대화를 찾아 준다. 대화 uuid 를 돌려준다. */
-async function postToRun(deps: TodoRunDeps, cardUuid: string, workId: string, body: string): Promise<string> {
-  const res = await deps.tools.call("send_auto_run_message", { cardUuid, workId, body: clip(body, deps.textMaxCharacters) });
+async function postToRun(deps: TodoRunDeps, cardUuid: string, workId: string, body: string, errorCode?: string): Promise<string> {
+  const args = { cardUuid, workId, body: clip(body, deps.textMaxCharacters) };
+  let res: Record<string, unknown>;
+  try {
+    res = await deps.tools.call("send_auto_run_message", errorCode ? { ...args, errorCode } : args);
+  } catch (error) {
+    // 옛 서버는 인자가 닫혀 있어 errorCode 칸을 거절한다 — 그때만 칸 없이 한 번 더(실패 글은 그대로 남는다 · open 의 features 와 같은 처리).
+    if (!errorCode || !isUnknownArgument(error)) throw error;
+    deps.log.write({ event: "auto_run_message_without_error_code", cardUuid, ...(error.code ? { code: error.code } : {}) });
+    res = await deps.tools.call("send_auto_run_message", args);
+  }
   if (typeof res.conversationUuid !== "string") {
     throw new AgentToolError("send_auto_run_message returned no conversationUuid.", "send_auto_run_message", "MCP_PROTOCOL_ERROR");
   }
   return res.conversationUuid;
+}
+
+/** 옛 서버의 «모르는 칸» 거절인가 — 다시 해도 같은 거절이고(재시도 불가) 그 글이 errorCode 칸을 짚는다(«Unknown field 'errorCode'» · 스키마 거절). */
+function isUnknownArgument(error: unknown): error is AgentToolError {
+  return error instanceof AgentToolError && !error.retryable && /\berrorCode\b/.test(error.message);
 }
 
 function record(value: unknown): Record<string, unknown> {

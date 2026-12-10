@@ -80,3 +80,51 @@ describe("다시 켜서 잇기(runs.json) — 서버가 끝낸 실행은 남기�
     expect(w.results().at(-1)).not.toHaveProperty("runDropped");
   });
 });
+
+describe("자동 실행 실패 — 원인 코드를 실행 대화 글에 싣는다(Ryan 12-10 실패 사유)", () => {
+  const failing = (w: Awaited<ReturnType<typeof world>>) => {
+    w.deps.runAgent = async (): Promise<AgentReply> =>
+      ({ status: "FAILED", errorCode: "AGENT_LOGIN_REQUIRED", reply: "Codex 로그인이 필요해요(로그인이 풀렸거나 만료됨).\nNot signed in", documentUuids: [] });
+  };
+  const posts = (sent: Array<Record<string, unknown>>) => sent.filter((a) => String(a.body).startsWith("Codex 로그인"));
+
+  it("실패 답은 errorCode 와 함께 · 성공 답과 여는 글은 칸 없이(비교)", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const w = await world((tool, args) => {
+      if (tool === "kanban_list_cards") return { cards: [cardDetail({})] };
+      if (tool === "send_auto_run_message") { sent.push(args); return { conversationUuid: "c1" }; }
+      return {};
+    });
+    failing(w);
+    await expect(runTodo(w.deps, resume)).resolves.toBe("agent_failed");
+    expect(posts(sent)).toEqual([expect.objectContaining({ errorCode: "AGENT_LOGIN_REQUIRED" })]);
+    expect(sent.filter((a) => !String(a.body).startsWith("Codex 로그인")).every((a) => !("errorCode" in a))).toBe(true);
+  });
+
+  it("옛 서버가 errorCode 칸을 모르면 칸 없이 한 번 더 — 실패 글은 남는다 · 다른 거절은 그대로 던진다", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const w = await world((tool, args) => {
+      if (tool === "kanban_list_cards") return { cards: [cardDetail({})] };
+      if (tool === "send_auto_run_message") {
+        if ("errorCode" in args) throw new AgentToolError("Unknown field 'errorCode' in arguments (allowed: body, cardUuid)", tool, undefined, false);
+        sent.push(args);
+        return { conversationUuid: "c1" };
+      }
+      return {};
+    });
+    failing(w);
+    await expect(runTodo(w.deps, resume)).resolves.toBe("agent_failed");
+    expect(posts(sent)).toHaveLength(1);
+    expect(posts(sent)[0]).not.toHaveProperty("errorCode");
+
+    const other = await world((tool, args) => {
+      if (tool === "kanban_list_cards") return { cards: [cardDetail({})] };
+      if (tool === "send_auto_run_message" && "errorCode" in args) {
+        throw new AgentToolError("AUTO_RUN_NOT_FOUND: no auto-run conversation", tool, "AUTO_RUN_NOT_FOUND", false);
+      }
+      return { conversationUuid: "c1" };
+    });
+    failing(other);
+    await expect(runTodo(other.deps, resume)).rejects.toThrow("AUTO_RUN_NOT_FOUND");
+  });
+});

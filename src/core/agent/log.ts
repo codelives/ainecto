@@ -20,6 +20,8 @@ export type AgentLogRecord =
   | { event: "offer"; turnUuid: string; conversationUuid: string; agent: string; duplicate: boolean }
   | { event: "stop_request"; turnUuid: string; running: boolean; queued: boolean }
   | { event: "open_without_features"; features: string[] }
+  /** 옛 서버가 send_auto_run_message 의 errorCode 칸을 몰라 거절했다 — 칸 없이 한 번 더 보냈다(글은 그대로 남는다). */
+  | { event: "auto_run_message_without_error_code"; cardUuid: string; code?: string }
   /** 서버가 이 link 를 잊었다(api 재시작 — link 는 서버 메모리) → 같은 프로세스에서 다시 열었다. */
   | { event: "agent_reopened"; reason: string; previousLinkId: string; linkId: string; attempts: number }
   | { event: "process_start"; pid: number; agent: string; conversationUuid: string; resume: boolean }
