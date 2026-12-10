@@ -435,10 +435,12 @@ async function printCatalog(
     const tools = await loadLiveTools(catalogEnv, await liveClient());
     io.stdout.write(renderSuccess(tools.map(catalogLine), { json: parsed.json, warnings: [CATALOG_DETAIL_HINT] }));
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    const displayEndpoint = endpointForDisplay(endpoint);
+    const reason = (error instanceof Error ? error.message : String(error))
+      .replaceAll(endpoint, () => displayEndpoint);
     io.stdout.write(renderSuccess(getGeneratedTools(catalogEnv).map(catalogLine), {
       json: parsed.json,
-      warnings: [CATALOG_DETAIL_HINT, `Could not read the live tool list from ${endpointForDisplay(endpoint)} (${reason}). `
+      warnings: [CATALOG_DETAIL_HINT, `Could not read the live tool list from ${displayEndpoint} (${reason}). `
         + `Showing the ${catalogEnv} catalog checked in when this CLI version was built — a snapshot of that `
         + "server's tools/list that may miss newer document types and tools. Run `ainecto auth login`, then retry."],
     }));

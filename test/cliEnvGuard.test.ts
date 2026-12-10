@@ -14,11 +14,13 @@ describe("CLI env flag guards", () => {
   beforeEach(() => {
     previousCwd = process.cwd();
     isolatedCwd = mkdtempSync(isolationJoin(isolationTmpdir(), "ainecto-cwd-"));
+    vi.stubEnv("HOME", isolatedCwd);
+    vi.stubEnv("AINECTO_TOKEN", "");
     process.chdir(isolatedCwd);
   });
   afterEach(() => {
     vi.unstubAllGlobals();
-    delete process.env.AINECTO_TOKEN;
+    vi.unstubAllEnvs();
     process.chdir(previousCwd);
     rmSync(isolatedCwd, { recursive: true, force: true });
   });
@@ -81,6 +83,34 @@ describe("CLI env flag guards", () => {
     }
   });
 
+  it.each([false, true])("W53 — masks the endpoint echoed by Node fetch in a catalog warning (json=%s)", async (json) => {
+    const io = createIo();
+    const endpoint = "http://EXAMPLE_USER:EXAMPLE_PASS@127.0.0.1:1/mcp/$&?private=EXAMPLE_VALUE";
+    await expect(runAinectoCli(["tools", "catalog", "--endpoint", endpoint, ...(json ? ["--json"] : [])], io)).resolves.toBe(0);
+
+    const lines: string[] = json ? JSON.parse(io.stdoutText()).warnings : io.stdoutText().split("\n");
+    const warning = lines.find((line) => line.includes("Could not read the live tool list"));
+    expect(warning).toMatch(/includes credentials/i);
+    expect(warning).toContain("http://127.0.0.1:1/mcp/$&).");
+    expect(warning).not.toMatch(/EXAMPLE_USER|EXAMPLE_PASS|\?private|EXAMPLE_VALUE/);
+    expect(io.stderrText()).toBe("");
+  });
+
+  it("W53 — removes a query even when the failure repeats the endpoint without credentials", async () => {
+    const endpoint = "http://127.0.0.1:1/mcp";
+    const requestEndpoint = `${endpoint}?key=EXAMPLE_VALUE`;
+    const fetch = vi.fn(async (url: string) => {
+      throw new Error(`Failed at ${url} after retrying ${url}`);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const io = createIo();
+
+    await expect(runAinectoCli(["tools", "catalog", "--endpoint", requestEndpoint], io)).resolves.toBe(0);
+    expect(fetch).toHaveBeenCalledWith(requestEndpoint, expect.anything());
+    expect(io.stdoutText()).toContain(`(Failed at ${endpoint} after retrying ${endpoint})`);
+    expect(io.stdoutText()).not.toContain("EXAMPLE_VALUE");
+  });
+
   it("falls back to the checked-in snapshot when the live list cannot be read, and says why", async () => {
     process.env.AINECTO_TOKEN = "redacted";
     vi.stubGlobal("fetch", vi.fn(async () => new Response("unauthorized", { status: 401 })));
@@ -89,7 +119,7 @@ describe("CLI env flag guards", () => {
     await expect(runAinectoCli(["tools", "catalog", "--env", "dev", "--json"], io)).resolves.toBe(0);
     const output = JSON.parse(io.stdoutText()) as { data?: unknown[]; warnings?: string[] };
     expect(output.data?.length).toBeGreaterThan(1);
-    expect(output.warnings?.join("\n")).toContain("Could not read the live tool list");
+    expect(output.warnings?.join("\n")).toContain("from https://dev.ainecto.com/mcp (MCP HTTP request failed with HTTP 401.)");
     expect(output.warnings?.join("\n")).toContain("dev catalog checked in when this CLI version was built");
   });
 });
