@@ -276,6 +276,30 @@ describe("secret relay CLI — review r1 P0", () => {
     expect(server.bodies).toEqual([]);
   });
 
+  it("2 git not installed and no .git above → outside a repository, writes", async () => {
+    const noGit = join(dir, "empty-bin");
+    await mkdir(noGit);
+    const work = join(dir, "work");
+    await mkdir(work);
+    const receiver = deps({ cwd: work, envVars: { PATH: noGit } });
+    const receiving = request(receiver);
+    for (let i = 0; i < 200 && !server.hasWaiter; i += 1) await new Promise((done) => setTimeout(done, 10));
+    expect(await executeSecret(deps({ cwd: work, envVars: { PASS: VALUE } }), ["send", "0f1e2d3c-4b5a-4968-8776-655443322110", "--from-env", "PASS"])).toBe(0);
+    expect(await receiving).toBe(0);
+    expect(readEnvValues(await readFile(join(work, ".env"), "utf8"), ["PASS"], ".env")).toEqual({ PASS: VALUE });
+  });
+
+  it("2 git not installed but a .git above → stops", async () => {
+    const noGit = join(dir, "empty-bin");
+    await mkdir(noGit);
+    const work = join(dir, "repo-like", "sub");
+    await mkdir(work, { recursive: true });
+    await writeFile(join(dir, "repo-like", ".git"), "gitdir: /elsewhere\n");   // worktree·submodule 은 파일
+    await expect(request(deps({ cwd: work, envVars: { PATH: noGit } })))
+      .rejects.toMatchObject({ code: "SECRET_GIT_CHECK_FAILED", message: expect.stringMatching(/\.git found/) });
+    expect(server.bodies).toEqual([]);
+  });
+
   it("3 refuses a file with a multi-line value before asking the server", async () => {
     await writeFile(join(dir, ".env"), 'NOTES="first\nPASS=inner\nlast"\nKEEP=1\n');
     await expect(request(deps({ cwd: dir }), "--overwrite")).rejects.toMatchObject({ code: "ENV_MULTILINE" });

@@ -164,7 +164,8 @@ async function readValues(deps: SecretDeps, flags: Flags, keys: readonly string[
  * 받을 .env 검사 — 요청 전과 쓰기 직전에 같은 판정.
  *   심볼릭 링크면 거절(rename 이 링크를 일반 파일로 바꿔 버린다 · 리뷰 r1 P0-5).
  *   git 이 추적하면 거절(값이 커밋되는 길). 판정은 실제 폴더(realpath)·실제 항목 이름(대소문자 무시 볼륨)으로, 상속한 GIT_* 없이.
- *   추적 안 함(1)·저장소 밖만 통과 — 그 밖(git 없음·깨진 저장소 등 판정 불가)은 쓰기 전에 멈춘다(리뷰 r1 P0-2).
+ *   추적 안 함(1)·저장소 밖만 통과 — 그 밖(깨진 저장소 등 판정 불가)은 쓰기 전에 멈춘다(리뷰 r1 P0-2).
+ *   git 미설치: 실제 폴더부터 위쪽 어디에도 `.git`(폴더 또는 파일)이 없으면 저장소 밖으로 보고 통과, 있으면 멈춘다(Ryan 12-14).
  */
 async function assertTarget(deps: SecretDeps, path: string): Promise<void> {
   const info = await lstat(path).catch((error: unknown) => {
@@ -179,11 +180,25 @@ async function assertTarget(deps: SecretDeps, path: string): Promise<void> {
   const result = await deps.runner(dir, gitEnv(deps.envVars))("git", ["ls-files", "--error-unmatch", "--", name]);
   if (result.exitCode === 1) return;
   if (result.exitCode === 128 && /not a git repository \(or any/.test(result.stderr)) return;
+  if (result.missing) {
+    const repo = await gitMarkerAbove(dir);
+    if (repo === undefined) return;
+    throw new CliCommandError("SECRET_GIT_CHECK_FAILED", `git is not installed, but ${repo} (.git found) puts ${path} inside a git repository `
+      + "— cannot tell whether it is tracked, so nothing was written.");
+  }
   if (result.exitCode === 0) {
     throw new CliCommandError("SECRET_TARGET_TRACKED", `${path} is tracked by git — values written there would be committed. Use an untracked (ignored) file.`);
   }
-  throw new CliCommandError("SECRET_GIT_CHECK_FAILED", `Could not tell whether ${path} is tracked by git `
-    + `(${result.missing ? "git not found" : `git exit ${result.exitCode}`}) — nothing was written.`);
+  throw new CliCommandError("SECRET_GIT_CHECK_FAILED", `Could not tell whether ${path} is tracked by git (git exit ${result.exitCode}) — nothing was written.`);
+}
+
+/** dir 부터 위로 `.git`(폴더 또는 worktree·submodule 의 파일)이 있는 첫 경로 — 없으면 undefined. */
+async function gitMarkerAbove(dir: string): Promise<string | undefined> {
+  for (let current = dir; ; current = dirname(current)) {
+    const marker = resolve(current, ".git");
+    if (await lstat(marker).then(() => true, () => false)) return marker;
+    if (dirname(current) === current) return undefined;
+  }
 }
 
 /** 그 이름으로 열리는데 폴더 목록에 같은 철자가 없으면(대소문자 무시 볼륨) 목록의 실제 이름을 쓴다. */
