@@ -59,7 +59,7 @@ interface Flags {
 }
 
 export async function executeSecret(deps: SecretDeps, argv: string[]): Promise<number> {
-  assertNoStreamTrace(deps.envVars);
+  assertNoNodeDebug(deps.envVars);
   const [sub, ...rest] = argv;
   if (sub === "request") return await request(deps, flagsOf(rest));
   if (sub === "send") return await send(deps, flagsOf(rest));
@@ -163,9 +163,9 @@ async function readValues(deps: SecretDeps, flags: Flags, keys: readonly string[
 /**
  * 받을 .env 검사 — 요청 전과 쓰기 직전에 같은 판정.
  *   심볼릭 링크면 거절(rename 이 링크를 일반 파일로 바꿔 버린다 · 리뷰 r1 P0-5).
- *   git 이 추적하면 거절(값이 커밋되는 길). 판정은 실제 폴더(realpath)·실제 항목 이름(대소문자 무시 볼륨)으로, 상속한 GIT_* 없이.
- *   추적 안 함(1)·저장소 밖만 통과 — 그 밖(깨진 저장소 등 판정 불가)은 쓰기 전에 멈춘다(리뷰 r1 P0-2).
- *   git 미설치: 실제 폴더부터 위쪽 어디에도 `.git`(폴더 또는 파일)이 없으면 저장소 밖으로 보고 통과, 있으면 멈춘다(Ryan 12-14).
+ *   ★git 규칙(리뷰 r2 P0-2 · 좁힌 한 규칙): 실제 폴더(realpath)부터 위쪽에 `.git`(폴더 또는 worktree·submodule 파일)이 없으면 저장소 밖 → 쓴다
+ *   (git 설치 여부 무관). 있으면 저장소 안 → `git check-ignore -q <실제 이름>` 이 0(무시되는 파일)일 때만 쓰고, 그 밖(추적·무시 안 됨·
+ *   git 오류·저장소 인식 실패·git 미설치)은 모두 멈춘다.
  */
 async function assertTarget(deps: SecretDeps, path: string): Promise<void> {
   const info = await lstat(path).catch((error: unknown) => {
@@ -176,20 +176,13 @@ async function assertTarget(deps: SecretDeps, path: string): Promise<void> {
     throw new CliCommandError("SECRET_TARGET_LINK", `${path} is a symbolic link — write to the real file instead.`);
   }
   const dir = await realpath(dirname(path));
-  const name = await entryName(dir, basename(path));
-  const result = await deps.runner(dir, gitEnv(deps.envVars))("git", ["ls-files", "--error-unmatch", "--", name]);
-  if (result.exitCode === 1) return;
-  if (result.exitCode === 128 && /not a git repository \(or any/.test(result.stderr)) return;
-  if (result.missing) {
-    const repo = await gitMarkerAbove(dir);
-    if (repo === undefined) return;
-    throw new CliCommandError("SECRET_GIT_CHECK_FAILED", `git is not installed, but ${repo} (.git found) puts ${path} inside a git repository `
-      + "— cannot tell whether it is tracked, so nothing was written.");
-  }
-  if (result.exitCode === 0) {
-    throw new CliCommandError("SECRET_TARGET_TRACKED", `${path} is tracked by git — values written there would be committed. Use an untracked (ignored) file.`);
-  }
-  throw new CliCommandError("SECRET_GIT_CHECK_FAILED", `Could not tell whether ${path} is tracked by git (git exit ${result.exitCode}) — nothing was written.`);
+  const repo = await gitMarkerAbove(dir);
+  if (repo === undefined) return;
+  const result = await deps.runner(dir, gitEnv(deps.envVars))("git", ["check-ignore", "-q", "--", await entryName(dir, basename(path))]);
+  if (result.exitCode === 0) return;
+  const why = result.missing ? "git is not installed" : result.exitCode === 1 ? "git does not ignore it" : `git check-ignore exit ${result.exitCode}`;
+  throw new CliCommandError("SECRET_TARGET_NOT_IGNORED", `${path} is inside a git repository (${repo} found) and could be committed (${why}) — nothing was written.\n`
+    + "Add it to .gitignore and run again.");
 }
 
 /** dir 부터 위로 `.git`(폴더 또는 worktree·submodule 의 파일)이 있는 첫 경로 — 없으면 undefined. */
@@ -210,21 +203,20 @@ async function entryName(dir: string, name: string): Promise<string> {
   return actual.length === 1 && actual[0] !== undefined ? actual[0] : name;
 }
 
-/** git 호출 환경 — 상속한 GIT_*(GIT_DIR·GIT_INDEX_FILE·GIT_WORK_TREE …)를 빼고, 판정에 쓰는 메시지를 영어로 고정. */
+/** git 을 띄우는 데 필요한 최소 환경만(리뷰 r2 P0-1) — 토큰(AINECTO_*)·GIT_*·그 밖 비밀이 자식으로 가지 않는다. 이름은 대소문자 무시(Windows). */
+const GIT_ENV_KEYS = new Set(["PATH", "HOME", "XDG_CONFIG_HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "PATHEXT", "COMSPEC"]);
+
 function gitEnv(envVars: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const env = Object.fromEntries(Object.entries(envVars).filter(([key]) => !key.toUpperCase().startsWith("GIT_")));
-  return { ...env, LC_ALL: "C", LANGUAGE: "C" };
+  return Object.fromEntries(Object.entries(envVars).filter(([key]) => GIT_ENV_KEYS.has(key.toUpperCase())));
 }
 
 /**
- * Node 스트림 추적(NODE_DEBUG 에 stream·* 류)이 켜져 있으면 stdin 원문 바이트가 stderr 에 찍힌다 — 값을 읽기 전에 거절(리뷰 r1 P0-1).
- * Node debuglog 와 같은 규칙(쉼표 목록 · * 와일드카드 · 대소문자 무시).
+ * NODE_DEBUG 가 비어 있지 않으면 거절(리뷰 r1 P0-1 · r2 P0-1) — stream 은 stdin 원문을, child_process 는 git 자식의 환경을 stderr 에 찍는다.
+ * 어느 모듈이 무엇을 찍는지 하나씩 가리지 않고 통째로 막는다. 값을 읽거나 git 을 띄우기 전에 본다.
  */
-function assertNoStreamTrace(envVars: NodeJS.ProcessEnv): void {
-  const traced = (envVars.NODE_DEBUG ?? "").split(",").map((entry) => entry.trim()).filter(Boolean)
-    .some((entry) => new RegExp(`^${entry.replace(/[|\\{}()[\]^$+?.]/g, "\\$&").replace(/\*/g, ".*")}$`, "i").test("stream"));
-  if (traced) {
-    throw new CliCommandError("SECRET_NODE_DEBUG", "NODE_DEBUG turns on stream tracing, which would print input bytes. Unset NODE_DEBUG and run again.");
+function assertNoNodeDebug(envVars: NodeJS.ProcessEnv): void {
+  if ((envVars.NODE_DEBUG ?? "").trim() !== "") {
+    throw new CliCommandError("SECRET_NODE_DEBUG", "NODE_DEBUG is set — Node debug output could print values or environment. Unset NODE_DEBUG and run again.");
   }
 }
 

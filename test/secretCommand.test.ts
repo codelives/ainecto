@@ -157,7 +157,7 @@ describe("secret relay CLI", () => {
     execFileSync("git", ["-C", repo, "add", ".env"]);
 
     await expect(executeSecret(deps({ cwd: repo }), ["request", "--key", "DB_PASSWORD", "--into", ".env"]))
-      .rejects.toMatchObject({ code: "SECRET_TARGET_TRACKED" });
+      .rejects.toMatchObject({ code: "SECRET_TARGET_NOT_IGNORED" });
     expect(server.bodies).toEqual([]);
   });
 
@@ -251,7 +251,7 @@ describe("secret relay CLI — review r1 P0", () => {
 
   it.skipIf(process.platform === "linux")("2 finds a tracked file through a differently cased name (case-insensitive volume)", async () => {
     const repo = await trackedRepo();
-    await expect(executeSecret(deps({ cwd: repo }), ["request", "--key", "PASS", "--into", ".ENV"])).rejects.toMatchObject({ code: "SECRET_TARGET_TRACKED" });
+    await expect(executeSecret(deps({ cwd: repo }), ["request", "--key", "PASS", "--into", ".ENV"])).rejects.toMatchObject({ code: "SECRET_TARGET_NOT_IGNORED" });
     expect(server.bodies).toEqual([]);
   });
 
@@ -261,7 +261,7 @@ describe("secret relay CLI — review r1 P0", () => {
     process.env.GIT_DIR = join(dir, "nowhere");
     process.env.GIT_INDEX_FILE = join(dir, "other-index");
     try {
-      await expect(request(deps({ cwd: repo, envVars: { ...process.env } }))).rejects.toMatchObject({ code: "SECRET_TARGET_TRACKED" });
+      await expect(request(deps({ cwd: repo, envVars: { ...process.env } }))).rejects.toMatchObject({ code: "SECRET_TARGET_NOT_IGNORED" });
     } finally {
       if (saved.dir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = saved.dir;
       if (saved.index === undefined) delete process.env.GIT_INDEX_FILE; else process.env.GIT_INDEX_FILE = saved.index;
@@ -272,7 +272,7 @@ describe("secret relay CLI — review r1 P0", () => {
   it("2 stops when git cannot tell (broken index)", async () => {
     const repo = await trackedRepo();
     await writeFile(join(repo, ".git", "index"), "garbage");
-    await expect(request(deps({ cwd: repo }))).rejects.toMatchObject({ code: "SECRET_GIT_CHECK_FAILED" });
+    await expect(request(deps({ cwd: repo }))).rejects.toMatchObject({ code: "SECRET_TARGET_NOT_IGNORED" });
     expect(server.bodies).toEqual([]);
   });
 
@@ -296,14 +296,14 @@ describe("secret relay CLI — review r1 P0", () => {
     await mkdir(work, { recursive: true });
     await writeFile(join(dir, "repo-like", ".git"), "gitdir: /elsewhere\n");   // worktree·submodule 은 파일
     await expect(request(deps({ cwd: work, envVars: { PATH: noGit } })))
-      .rejects.toMatchObject({ code: "SECRET_GIT_CHECK_FAILED", message: expect.stringMatching(/\.git found/) });
+      .rejects.toMatchObject({ code: "SECRET_TARGET_NOT_IGNORED", message: expect.stringMatching(/\.git found/) });
     expect(server.bodies).toEqual([]);
   });
 
   it("3 refuses a file with a multi-line value before asking the server", async () => {
     await writeFile(join(dir, ".env"), 'NOTES="first\nPASS=inner\nlast"\nKEEP=1\n');
-    await expect(request(deps({ cwd: dir }), "--overwrite")).rejects.toMatchObject({ code: "ENV_MULTILINE" });
-    expect(() => readEnvValues('NOTES="first\nPASS=inner\nlast"\n', ["PASS"], "f")).toThrow(expect.objectContaining({ code: "ENV_MULTILINE" }));
+    await expect(request(deps({ cwd: dir }), "--overwrite")).rejects.toMatchObject({ code: "ENV_LINE_UNSUPPORTED" });
+    expect(() => readEnvValues('NOTES="first\nPASS=inner\nlast"\n', ["PASS"], "f")).toThrow(expect.objectContaining({ code: "ENV_LINE_UNSUPPORTED" }));
     expect(server.bodies).toEqual([]);
   });
 
@@ -333,13 +333,140 @@ describe("secret relay CLI — review r1 P0", () => {
   });
 });
 
+describe("secret relay CLI — review r2 P0", () => {
+  let dir: string;
+  let server: FakeSecretServer;
+  const CODE = "0f1e2d3c-4b5a-4968-8776-655443322110";
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "ainecto-secret-r2-"));
+    server = new FakeSecretServer();
+    await server.start();
+  });
+
+  afterEach(async () => {
+    await server.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  function deps(input: { cwd: string; envVars?: NodeJS.ProcessEnv; stdin?: string; gitEnvs?: NodeJS.ProcessEnv[] }): SecretDeps & { out: () => string } {
+    let out = "";
+    const sink = { write: (text: string) => { out += text; return true; } } as unknown as NodeJS.WriteStream;
+    return {
+      io: { stdout: sink, stderr: sink, stdin: Readable.from(input.stdin === undefined ? [] : [Buffer.from(input.stdin, "utf8")]) as unknown as NodeJS.ReadStream },
+      json: false,
+      cwd: input.cwd,
+      envVars: input.envVars ?? { PATH: process.env.PATH, HOME: process.env.HOME },
+      relay: async () => createSecretRelay({
+        endpoint: server.endpoint,
+        tokenProvider: { getAccessToken: async () => "token", refreshAfterUnauthorized: async () => "token" },
+        log: new DaemonLog<RemoteLogRecord>(join(dir, "remote.log"), join(dir, "remote.log.1")),
+      }),
+      runner: (cwd, env) => {
+        input.gitEnvs?.push(env);
+        return systemCommandRunner({ cwd, env });
+      },
+      ownerOnlyFileModes: true,
+      sendCommand: "npx -y ainecto@latest",
+      interrupt: () => ({ signal: new AbortController().signal, dispose: () => undefined }),
+      out: () => out,
+    };
+  }
+
+  const request = (d: SecretDeps, ...extra: string[]) => executeSecret(d, ["request", "--key", "PASS", "--into", ".env", ...extra]);
+
+  async function waiting(): Promise<void> {
+    for (let i = 0; i < 200 && !server.hasWaiter; i += 1) await new Promise((done) => setTimeout(done, 10));
+    expect(server.hasWaiter).toBe(true);
+  }
+
+  async function repo(): Promise<string> {
+    const root = join(dir, "repo");
+    execFileSync("git", ["init", "-q", root]);
+    await writeFile(join(root, ".env"), "A=1\n");
+    execFileSync("git", ["-C", root, "add", ".env"]);
+    return root;
+  }
+
+  it("1 refuses any NODE_DEBUG (child_process tracing prints the git child's environment)", async () => {
+    const root = await repo();
+    await expect(request(deps({ cwd: root, envVars: { PATH: process.env.PATH, NODE_DEBUG: "child_process" } })))
+      .rejects.toMatchObject({ code: "SECRET_NODE_DEBUG" });
+    expect(server.bodies).toEqual([]);
+  });
+
+  it("1 gives git only the minimal environment (no tokens)", async () => {
+    const root = await repo();
+    const gitEnvs: NodeJS.ProcessEnv[] = [];
+    await expect(request(deps({ cwd: root, gitEnvs, envVars: { PATH: process.env.PATH, HOME: process.env.HOME, AINECTO_TOKEN: "tok-xyz", MY_SECRET: "v" } })))
+      .rejects.toThrow();
+    expect(gitEnvs.length).toBeGreaterThan(0);
+    for (const env of gitEnvs) {
+      expect(env).not.toHaveProperty("AINECTO_TOKEN");
+      expect(env).not.toHaveProperty("MY_SECRET");
+    }
+  });
+
+  it.skipIf(process.platform === "linux")("2 stops when only the index has .env and the target is spelled .ENV", async () => {
+    const root = await repo();
+    await rm(join(root, ".env"));
+    await expect(executeSecret(deps({ cwd: root }), ["request", "--key", "PASS", "--into", ".ENV"])).rejects.toMatchObject({ code: "SECRET_TARGET_NOT_IGNORED" });
+    expect(server.bodies).toEqual([]);
+  });
+
+  it("2 stops when git does not recognise the repository (.git/HEAD missing)", async () => {
+    const root = await repo();
+    await rm(join(root, ".git", "HEAD"));
+    await expect(request(deps({ cwd: root }))).rejects.toMatchObject({ code: "SECRET_TARGET_NOT_IGNORED" });
+    expect(server.bodies).toEqual([]);
+  });
+
+  it("2 writes inside a repository only when git ignores the file", async () => {
+    const root = join(dir, "ignored");
+    execFileSync("git", ["init", "-q", root]);
+    await writeFile(join(root, ".gitignore"), ".env\n");
+    const receiving = request(deps({ cwd: root }));
+    await waiting();
+    expect(await executeSecret(deps({ cwd: root, envVars: { PASS: VALUE } }), ["send", CODE, "--from-env", "PASS"])).toBe(0);
+    expect(await receiving).toBe(0);
+  });
+
+  it("3 refuses a file with any line outside the one-line grammar (APP-NOTES multi-line)", async () => {
+    const text = 'APP-NOTES="first\nPASS=inner\nlast"\nKEEP=1\n';
+    await writeFile(join(dir, ".env"), text);
+    await expect(request(deps({ cwd: dir }), "--overwrite")).rejects.toMatchObject({ code: "ENV_LINE_UNSUPPORTED" });
+    expect(() => readEnvValues(text, ["PASS"], "f")).toThrow(expect.objectContaining({ code: "ENV_LINE_UNSUPPORTED" }));
+    expect(() => readEnvValues('NOTES=prefix"first\nPASS=inner\nlast"\n', ["PASS"], "f")).toThrow(expect.objectContaining({ code: "ENV_LINE_UNSUPPORTED" }));
+    expect(server.bodies).toEqual([]);
+  });
+
+  it("4 refuses a UTF-16LE file without BOM (NUL bytes) and leaves it alone", async () => {
+    const bytes = Buffer.from("KEEP=1\r\nPASS=old\r\n", "utf16le");
+    await writeFile(join(dir, ".env"), bytes);
+    await expect(request(deps({ cwd: dir }))).rejects.toMatchObject({ code: "ENV_NOT_UTF8" });
+    expect(await readFile(join(dir, ".env"))).toEqual(bytes);
+    expect(server.bodies).toEqual([]);
+  });
+
+  it("5 keeps a leading U+FEFF in a stdin value and the target file's BOM", async () => {
+    await writeFile(join(dir, ".env"), "\uFEFFKEEP=1\n");
+    const receiving = request(deps({ cwd: dir }));
+    await waiting();
+    expect(await executeSecret(deps({ cwd: dir, stdin: `\uFEFF${VALUE}\n` }), ["send", CODE, "--from-stdin", "--key", "PASS"])).toBe(0);
+    expect(await receiving).toBe(0);
+    const written = await readFile(join(dir, ".env"), "utf8");
+    expect(written.startsWith("\uFEFFKEEP=1\n")).toBe(true);
+    expect(readEnvValues(written, ["PASS"], ".env")).toEqual({ PASS: `\uFEFF${VALUE}` });
+  });
+});
+
 describe(".env rules", () => {
   it("6 keeps export when overwriting (and when folding duplicates)", () => {
     expect(mergeEnv("export PASS=old\nPASS=dup\n", { PASS: "new" }, { overwrite: true, label: "f" })).toBe("export PASS=new\n");
   });
 
   it("reads plain, quoted and export lines, and names only the line on a bad value", () => {
-    expect(readEnvValues("export A=1\nB = 'x y'\nC=\"p$q\"\n", ["A", "B", "C"], "f")).toEqual({ A: "1", B: "x y", C: "p$q" });
+    expect(readEnvValues("export A=1\nB='x y'\nC=\"p$q\"\n", ["A", "B", "C"], "f")).toEqual({ A: "1", B: "x y", C: "p$q" });
     const bad = () => readEnvValues(`A=${VALUE}\n`, ["A"], "f");
     expect(bad).toThrow(/line 1/);
     expect(bad).not.toThrow(new RegExp(VALUE));
