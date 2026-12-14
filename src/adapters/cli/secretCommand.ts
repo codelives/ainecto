@@ -1,9 +1,9 @@
-import { readFile, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { isNodeError, replacePrivateFile } from "../../core/fs/privateFiles";
 import { PcCallError } from "../../core/http/pcHttp";
 import { renderSuccess } from "../../core/output/render";
-import { assertEnvWritable, ENV_KEY_PATTERN, envLine, mergeEnv, readEnvValues } from "../../core/secret/envFile";
+import { assertEnvWritable, decodeEnvBytes, ENV_KEY_PATTERN, envLine, mergeEnv, readEnvValues } from "../../core/secret/envFile";
 import type { SecretRelay } from "../../core/secret/relay";
 import { newReceiveKey, openSecret, sealSecret } from "../../core/secret/seal";
 import type { CommandRunner } from "../../core/setup/commandRunner";
@@ -24,8 +24,10 @@ export interface SecretDeps {
   cwd: string;
   envVars: NodeJS.ProcessEnv;
   relay: () => Promise<SecretRelay>;
-  /** 외부 명령(git)의 단일 지점 — 그 폴더에서 돈다. */
-  runner: (cwd: string) => CommandRunner;
+  /** 외부 명령(git)의 단일 지점 — 그 폴더·그 환경(상속한 GIT_* 를 뺀 것)에서 돈다. */
+  runner: (cwd: string, env: NodeJS.ProcessEnv) => CommandRunner;
+  /** 0600 이 소유자 전용을 보장하는가(paths.ownerOnlyFileModes) — 아니면(Windows) «0600» 이라고 말하지 않는다(리뷰 r1 P0-7 · 한계). */
+  ownerOnlyFileModes: boolean;
   /** 보내는 사람에게 알려 줄 명령의 앞부분(서버 선택 플래그 포함) — 예: `npx -y ainecto@latest --env dev`. */
   sendCommand: string;
   interrupt: () => { signal: AbortSignal; dispose: () => void };
@@ -57,6 +59,7 @@ interface Flags {
 }
 
 export async function executeSecret(deps: SecretDeps, argv: string[]): Promise<number> {
+  assertNoStreamTrace(deps.envVars);
   const [sub, ...rest] = argv;
   if (sub === "request") return await request(deps, flagsOf(rest));
   if (sub === "send") return await send(deps, flagsOf(rest));
@@ -69,7 +72,7 @@ async function request(deps: SecretDeps, flags: Flags): Promise<number> {
   const into = resolve(deps.cwd, flags.into);
   const label = into;
   await assertDirectory(dirname(into));
-  await assertNotTracked(deps, into);
+  await assertTarget(deps, into);
   assertEnvWritable(await readText(into), keys, { overwrite: flags.overwrite, label });
 
   const { key, publicKey } = await newReceiveKey();
@@ -89,11 +92,13 @@ async function request(deps: SecretDeps, flags: Flags): Promise<number> {
       if (got.state === "WAITING") continue;
       const values = await openSecret({ code: opened.code, own: key, keys, sealed: got.sealed });
       // 기다리는 사이 바뀌었을 수 있다 — 쓰기 직전에 다시 본다.
-      await assertNotTracked(deps, into);
+      await assertTarget(deps, into);
       await replacePrivateFile(into, mergeEnv(await readText(into), values, { overwrite: flags.overwrite, label }));
-      const data = { received: keys, from: got.senderName, into, mode: "0600" };
+      const windows = !deps.ownerOnlyFileModes;
+      const data = { received: keys, from: got.senderName, into, mode: windows ? "folder default (Windows)" : "0600" };
       deps.io.stdout.write(deps.json ? renderSuccess(data, { json: true })
-        : `Received ${keys.join(", ")} from ${got.senderName} and wrote them into ${into} (0600).\n`);
+        : `Received ${keys.join(", ")} from ${got.senderName} and wrote them into ${into} `
+          + `(${windows ? "on Windows its access follows the folder's permissions" : "0600"}).\n`);
       return 0;
     }
   } catch (error) {
@@ -133,7 +138,7 @@ async function send(deps: SecretDeps, flags: Flags): Promise<number> {
 async function readValues(deps: SecretDeps, flags: Flags, keys: readonly string[]): Promise<Record<string, string>> {
   if (flags.envFile !== undefined) {
     const path = resolve(deps.cwd, flags.envFile);
-    return readEnvValues(await readFile(path, "utf8"), keys, path);
+    return readEnvValues(decodeEnvBytes(await readFile(path), path), keys, path);
   }
   if (flags.envNames.length > 0) {
     const unset = keys.filter((key) => deps.envVars[key] === undefined);
@@ -147,17 +152,64 @@ async function readValues(deps: SecretDeps, flags: Flags, keys: readonly string[
   const chunks: Buffer[] = [];
   for await (const chunk of deps.io.stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
   const raw = Buffer.concat(chunks);
-  const value = raw.toString("utf8").replace(/\r?\n$/, "");
-  raw.fill(0);
-  for (const chunk of chunks) chunk.fill(0);
-  return { [keys[0] ?? ""]: value };
+  try {
+    return { [keys[0] ?? ""]: decodeEnvBytes(raw, "stdin").replace(/\r?\n$/, "") };
+  } finally {
+    raw.fill(0);
+    for (const chunk of chunks) chunk.fill(0);
+  }
 }
 
-/** 받을 .env 가 git 이 추적하는 파일이면 거절 — 값이 커밋되는 길. git 이 없거나 저장소 밖이면 추적 아님. */
-async function assertNotTracked(deps: SecretDeps, path: string): Promise<void> {
-  const result = await deps.runner(dirname(path))("git", ["ls-files", "--error-unmatch", "--", basename(path)]);
+/**
+ * 받을 .env 검사 — 요청 전과 쓰기 직전에 같은 판정.
+ *   심볼릭 링크면 거절(rename 이 링크를 일반 파일로 바꿔 버린다 · 리뷰 r1 P0-5).
+ *   git 이 추적하면 거절(값이 커밋되는 길). 판정은 실제 폴더(realpath)·실제 항목 이름(대소문자 무시 볼륨)으로, 상속한 GIT_* 없이.
+ *   추적 안 함(1)·저장소 밖만 통과 — 그 밖(git 없음·깨진 저장소 등 판정 불가)은 쓰기 전에 멈춘다(리뷰 r1 P0-2).
+ */
+async function assertTarget(deps: SecretDeps, path: string): Promise<void> {
+  const info = await lstat(path).catch((error: unknown) => {
+    if (isNodeError(error, "ENOENT")) return undefined;
+    throw error;
+  });
+  if (info?.isSymbolicLink()) {
+    throw new CliCommandError("SECRET_TARGET_LINK", `${path} is a symbolic link — write to the real file instead.`);
+  }
+  const dir = await realpath(dirname(path));
+  const name = await entryName(dir, basename(path));
+  const result = await deps.runner(dir, gitEnv(deps.envVars))("git", ["ls-files", "--error-unmatch", "--", name]);
+  if (result.exitCode === 1) return;
+  if (result.exitCode === 128 && /not a git repository \(or any/.test(result.stderr)) return;
   if (result.exitCode === 0) {
     throw new CliCommandError("SECRET_TARGET_TRACKED", `${path} is tracked by git — values written there would be committed. Use an untracked (ignored) file.`);
+  }
+  throw new CliCommandError("SECRET_GIT_CHECK_FAILED", `Could not tell whether ${path} is tracked by git `
+    + `(${result.missing ? "git not found" : `git exit ${result.exitCode}`}) — nothing was written.`);
+}
+
+/** 그 이름으로 열리는데 폴더 목록에 같은 철자가 없으면(대소문자 무시 볼륨) 목록의 실제 이름을 쓴다. */
+async function entryName(dir: string, name: string): Promise<string> {
+  const entries = await readdir(dir);
+  if (entries.includes(name)) return name;
+  const exists = await stat(resolve(dir, name)).then(() => true, () => false);
+  const actual = exists ? entries.filter((entry) => entry.toLowerCase() === name.toLowerCase()) : [];
+  return actual.length === 1 && actual[0] !== undefined ? actual[0] : name;
+}
+
+/** git 호출 환경 — 상속한 GIT_*(GIT_DIR·GIT_INDEX_FILE·GIT_WORK_TREE …)를 빼고, 판정에 쓰는 메시지를 영어로 고정. */
+function gitEnv(envVars: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = Object.fromEntries(Object.entries(envVars).filter(([key]) => !key.toUpperCase().startsWith("GIT_")));
+  return { ...env, LC_ALL: "C", LANGUAGE: "C" };
+}
+
+/**
+ * Node 스트림 추적(NODE_DEBUG 에 stream·* 류)이 켜져 있으면 stdin 원문 바이트가 stderr 에 찍힌다 — 값을 읽기 전에 거절(리뷰 r1 P0-1).
+ * Node debuglog 와 같은 규칙(쉼표 목록 · * 와일드카드 · 대소문자 무시).
+ */
+function assertNoStreamTrace(envVars: NodeJS.ProcessEnv): void {
+  const traced = (envVars.NODE_DEBUG ?? "").split(",").map((entry) => entry.trim()).filter(Boolean)
+    .some((entry) => new RegExp(`^${entry.replace(/[|\\{}()[\]^$+?.]/g, "\\$&").replace(/\*/g, ".*")}$`, "i").test("stream"));
+  if (traced) {
+    throw new CliCommandError("SECRET_NODE_DEBUG", "NODE_DEBUG turns on stream tracing, which would print input bytes. Unset NODE_DEBUG and run again.");
   }
 }
 
@@ -168,7 +220,7 @@ async function assertDirectory(path: string): Promise<void> {
 
 async function readText(path: string): Promise<string> {
   try {
-    return await readFile(path, "utf8");
+    return decodeEnvBytes(await readFile(path), path);
   } catch (error) {
     if (isNodeError(error, "ENOENT")) return "";
     throw error;

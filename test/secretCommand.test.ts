@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -96,7 +96,7 @@ describe("secret relay CLI", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  function deps(input: { cwd: string; stdin?: string; envVars?: NodeJS.ProcessEnv }): SecretDeps & { out: () => string } {
+  function deps(input: { cwd: string; stdin?: string; envVars?: NodeJS.ProcessEnv; platform?: NodeJS.Platform }): SecretDeps & { out: () => string } {
     let out = "";
     const sink = { write: (text: string) => { out += text; return true; } } as unknown as NodeJS.WriteStream;
     return {
@@ -109,7 +109,8 @@ describe("secret relay CLI", () => {
         tokenProvider: { getAccessToken: async () => "token", refreshAfterUnauthorized: async () => "token" },
         log: new DaemonLog<RemoteLogRecord>(logPath, `${logPath}.1`),
       }),
-      runner: (cwd) => systemCommandRunner({ cwd }),
+      runner: (cwd, env) => systemCommandRunner({ cwd, env }),
+      ownerOnlyFileModes: input.platform !== "win32",
       sendCommand: "npx -y ainecto@latest",
       interrupt: () => ({ signal: new AbortController().signal, dispose: () => undefined }),
       out: () => out,
@@ -197,7 +198,122 @@ describe("secret relay CLI", () => {
   });
 });
 
+describe("secret relay CLI — review r1 P0", () => {
+  let dir: string;
+  let server: FakeSecretServer;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "ainecto-secret-p0-"));
+    server = new FakeSecretServer();
+    await server.start();
+  });
+
+  afterEach(async () => {
+    await server.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  function deps(input: { cwd: string; envVars?: NodeJS.ProcessEnv; platform?: NodeJS.Platform }): SecretDeps & { out: () => string } {
+    let out = "";
+    const sink = { write: (text: string) => { out += text; return true; } } as unknown as NodeJS.WriteStream;
+    return {
+      io: { stdout: sink, stderr: sink, stdin: Readable.from([]) as unknown as NodeJS.ReadStream },
+      json: false,
+      cwd: input.cwd,
+      envVars: input.envVars ?? {},
+      relay: async () => createSecretRelay({
+        endpoint: server.endpoint,
+        tokenProvider: { getAccessToken: async () => "token", refreshAfterUnauthorized: async () => "token" },
+        log: new DaemonLog<RemoteLogRecord>(join(dir, "remote.log"), join(dir, "remote.log.1")),
+      }),
+      runner: (cwd, env) => systemCommandRunner({ cwd, env }),
+      ownerOnlyFileModes: input.platform !== "win32",
+      sendCommand: "npx -y ainecto@latest",
+      interrupt: () => ({ signal: new AbortController().signal, dispose: () => undefined }),
+      out: () => out,
+    };
+  }
+
+  async function trackedRepo(): Promise<string> {
+    const repo = join(dir, "repo");
+    execFileSync("git", ["init", "-q", repo]);
+    await writeFile(join(repo, ".env"), "A=1\n");
+    execFileSync("git", ["-C", repo, "add", ".env"]);
+    return repo;
+  }
+
+  const request = (d: SecretDeps, ...extra: string[]) => executeSecret(d, ["request", "--key", "PASS", "--into", ".env", ...extra]);
+
+  it("1 refuses when Node stream tracing is on (it would print raw input bytes)", async () => {
+    await expect(request(deps({ cwd: dir, envVars: { NODE_DEBUG: "fs,STR*" } }))).rejects.toMatchObject({ code: "SECRET_NODE_DEBUG" });
+    expect(server.bodies).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "linux")("2 finds a tracked file through a differently cased name (case-insensitive volume)", async () => {
+    const repo = await trackedRepo();
+    await expect(executeSecret(deps({ cwd: repo }), ["request", "--key", "PASS", "--into", ".ENV"])).rejects.toMatchObject({ code: "SECRET_TARGET_TRACKED" });
+    expect(server.bodies).toEqual([]);
+  });
+
+  it("2 ignores inherited GIT_DIR / GIT_INDEX_FILE", async () => {
+    const repo = await trackedRepo();
+    const saved = { dir: process.env.GIT_DIR, index: process.env.GIT_INDEX_FILE };
+    process.env.GIT_DIR = join(dir, "nowhere");
+    process.env.GIT_INDEX_FILE = join(dir, "other-index");
+    try {
+      await expect(request(deps({ cwd: repo, envVars: { ...process.env } }))).rejects.toMatchObject({ code: "SECRET_TARGET_TRACKED" });
+    } finally {
+      if (saved.dir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = saved.dir;
+      if (saved.index === undefined) delete process.env.GIT_INDEX_FILE; else process.env.GIT_INDEX_FILE = saved.index;
+    }
+    expect(server.bodies).toEqual([]);
+  });
+
+  it("2 stops when git cannot tell (broken index)", async () => {
+    const repo = await trackedRepo();
+    await writeFile(join(repo, ".git", "index"), "garbage");
+    await expect(request(deps({ cwd: repo }))).rejects.toMatchObject({ code: "SECRET_GIT_CHECK_FAILED" });
+    expect(server.bodies).toEqual([]);
+  });
+
+  it("3 refuses a file with a multi-line value before asking the server", async () => {
+    await writeFile(join(dir, ".env"), 'NOTES="first\nPASS=inner\nlast"\nKEEP=1\n');
+    await expect(request(deps({ cwd: dir }), "--overwrite")).rejects.toMatchObject({ code: "ENV_MULTILINE" });
+    expect(() => readEnvValues('NOTES="first\nPASS=inner\nlast"\n', ["PASS"], "f")).toThrow(expect.objectContaining({ code: "ENV_MULTILINE" }));
+    expect(server.bodies).toEqual([]);
+  });
+
+  it("4 refuses a file that is not UTF-8 and leaves its bytes alone", async () => {
+    const bytes = Buffer.concat([Buffer.from("KEEP="), Buffer.from([0xff, 0xfe]), Buffer.from("\n")]);
+    await writeFile(join(dir, ".env"), bytes);
+    await expect(request(deps({ cwd: dir }))).rejects.toMatchObject({ code: "ENV_NOT_UTF8" });
+    expect(await readFile(join(dir, ".env"))).toEqual(bytes);
+    expect(server.bodies).toEqual([]);
+  });
+
+  it("5 refuses a symbolic-link target", async () => {
+    await writeFile(join(dir, "real.env"), "A=1\n");
+    await symlink("real.env", join(dir, ".env"));
+    await expect(request(deps({ cwd: dir }))).rejects.toMatchObject({ code: "SECRET_TARGET_LINK" });
+    expect(server.bodies).toEqual([]);
+  });
+
+  it("7 does not claim 0600 on Windows", async () => {
+    const receiver = deps({ cwd: dir, platform: "win32" });
+    const receiving = request(receiver);
+    for (let i = 0; i < 200 && !server.hasWaiter; i += 1) await new Promise((done) => setTimeout(done, 10));
+    expect(await executeSecret(deps({ cwd: dir, envVars: { PASS: VALUE } }), ["send", "0f1e2d3c-4b5a-4968-8776-655443322110", "--from-env", "PASS"])).toBe(0);
+    expect(await receiving).toBe(0);
+    expect(receiver.out()).toContain("Received PASS from Ryan");
+    expect(receiver.out()).not.toContain("0600");
+  });
+});
+
 describe(".env rules", () => {
+  it("6 keeps export when overwriting (and when folding duplicates)", () => {
+    expect(mergeEnv("export PASS=old\nPASS=dup\n", { PASS: "new" }, { overwrite: true, label: "f" })).toBe("export PASS=new\n");
+  });
+
   it("reads plain, quoted and export lines, and names only the line on a bad value", () => {
     expect(readEnvValues("export A=1\nB = 'x y'\nC=\"p$q\"\n", ["A", "B", "C"], "f")).toEqual({ A: "1", B: "x y", C: "p$q" });
     const bad = () => readEnvValues(`A=${VALUE}\n`, ["A"], "f");

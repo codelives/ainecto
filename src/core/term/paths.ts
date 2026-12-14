@@ -86,6 +86,11 @@ export function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 }
 
+/** 파일 모드 0600 이 «이 사용자만 읽기»를 보장하는 플랫폼인가 — Windows 는 아니다(실제 접근은 폴더 ACL 상속을 따른다). */
+export function ownerOnlyFileModes(platform: NodeJS.Platform = process.platform): boolean {
+  return platform !== "win32";
+}
+
 /**
  * 웹 «+ 새 세션»에서 폴더를 비웠을 때 세션마다 만드는 폴더 — ★경로 틀은 여기 한 곳(KAN-1238).
  * 프로젝트 꼬리표가 있으면 `<앱 홈>/projects/<projectUuid>/sessions/<requestId>`, 없으면 `<앱 홈>/sessions/<requestId>`.

@@ -38,7 +38,7 @@ import { pcSettingsPath } from "../../core/pc/pcSettings";
 import { pcStatus } from "./pcStatus";
 import { readAccount } from "../../core/setup/accountSummary";
 import { CliCommandError } from "./errors";
-import { termPaths } from "../../core/term/paths";
+import { ownerOnlyFileModes, termPaths } from "../../core/term/paths";
 import { termRuntimeProblem } from "../../core/term/daemonLock";
 import { agentPaths } from "../../core/agent/paths";
 import { collectStatus, type CollectInput, type MachineStatus } from "../../core/setup/machineStatus";
@@ -278,7 +278,8 @@ export async function runAinectoCli(argv: string[], io: CliIO): Promise<number> 
           await ensurePrivateDir(paths.dir);
           return createSecretRelay({ endpoint: resolved.endpoint, tokenProvider: connect().auth, log: openRemoteLog(paths) });
         },
-        runner: (cwd) => systemCommandRunner({ cwd }),
+        runner: (cwd, env) => systemCommandRunner({ cwd, env }),
+        ownerOnlyFileModes: ownerOnlyFileModes(),
         sendCommand: ["npx -y ainecto@latest", launchFlags].filter(Boolean).join(" "),
         interrupt: () => {
           const controller = new AbortController();
