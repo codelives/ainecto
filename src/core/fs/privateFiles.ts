@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, rename, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 /**
@@ -51,8 +51,22 @@ export async function ensurePrivateDir(path: string): Promise<void> {
  */
 export async function writePrivateFileAtomic(path: string, text: string): Promise<void> {
   await ensurePrivateDir(dirname(path));
+  await replacePrivateFile(path, text);
+}
+
+/**
+ * 파일 하나를 통째로 바꿔 쓴다 — 같은 폴더의 임시 파일(처음부터 0600 · 남은 옛 임시 파일은 지우고 새로 만든다) → rename. 폴더 권한은 건드리지 않는다
+ * (프로젝트 폴더의 .env 처럼 남과 같이 쓰는 폴더). 실패하면 임시 파일을 지운다. 결과 파일은 0600.
+ */
+export async function replacePrivateFile(path: string, text: string): Promise<void> {
   const tmpPath = `${path}.${process.pid}.tmp`;
-  await writeFile(tmpPath, text, { mode: PRIVATE_FILE_MODE });
-  await chmod(tmpPath, PRIVATE_FILE_MODE);
-  await rename(tmpPath, path);
+  try {
+    await rm(tmpPath, { force: true });
+    await writeFile(tmpPath, text, { mode: PRIVATE_FILE_MODE, flag: "wx" });
+    await chmod(tmpPath, PRIVATE_FILE_MODE);
+    await rename(tmpPath, path);
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }

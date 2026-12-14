@@ -59,8 +59,8 @@ export function createPcHttp<Op extends string, R extends { event: string }, O e
   tokenProvider: TokenProvider;
   /** 한 호출의 기한(인증 갱신·본문 읽기 포함) — 붙잡는 호출은 + {@code holdMs}. */
   timeoutMs: number;
-  /** 연결 토큰 헤더 이름. */
-  sessionHeader: string;
+  /** 연결 토큰 헤더 이름 — 연결 토큰이 없는 입구(비밀값 전달)는 두지 않는다. */
+  sessionHeader?: string;
   logging: PcCallLogging<R, O>;
   /** 오류 종류 — 기능마다 이름을 달리 둘 때. */
   error?: (message: string, op: Op, status?: number, code?: string, maxBytes?: number) => PcCallError<Op>;
@@ -83,7 +83,7 @@ export function createPcHttp<Op extends string, R extends { event: string }, O e
     if (options.signal?.aborted) onStop();
     const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
-    if (sessionToken && op !== "open") headers[input.sessionHeader] = sessionToken;
+    if (sessionToken && input.sessionHeader && op !== "open") headers[input.sessionHeader] = sessionToken;
     try {
       const response = await fetchImpl(base + op, { method: "POST", headers, body: payload, signal: controller.signal });
       await response.clone().arrayBuffer();   // 본문까지 기한 안에

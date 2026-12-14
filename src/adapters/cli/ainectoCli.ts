@@ -19,6 +19,8 @@ import { executeDoctorCommand, executeStatusCommand } from "./statusCommand";
 import { executeTermCommand, stringEnv, TERM_HELP_LINES } from "./termCommand";
 import { executePcStart, executePcStop, executeRemoteSetting, runningPcGroups, turnOffPcs, type PcDeps } from "./pcCommand";
 import { executePair } from "./pairCommand";
+import { executeSecret, SECRET_HELP_LINES } from "./secretCommand";
+import { createSecretRelay } from "../../core/secret/relay";
 import { PAIR_WAIT_MS } from "../../core/pc/pcPairing";
 import { createPairRelay } from "../../core/pc/pcPairRelay";
 import { createPcNotifier } from "../../core/pc/pcNotify";
@@ -260,6 +262,29 @@ export async function runAinectoCli(argv: string[], io: CliIO): Promise<number> 
         findPcs: () => runningPcGroups(pcDeps()),
         turnOffPcs: (groups) => turnOffPcs(pcDeps(), groups),
         now: () => new Date(),
+      }, parsed.positionals.slice(1));
+    }
+
+    if (domain === "secret") {
+      // 비밀값 전달 — 호출 줄(요청 1 + 응답 1)은 remote.log 에(op = secret/…). 값은 어디에도 찍지 않는다.
+      const launchFlags = [parsed.env ? `--env ${parsed.env}` : "", parsed.endpoint ? `--endpoint ${parsed.endpoint}` : ""].filter(Boolean).join(" ");
+      return await executeSecret({
+        io,
+        json: parsed.json,
+        cwd: process.cwd(),
+        envVars: process.env,
+        relay: async () => {
+          const paths = termPaths();
+          await ensurePrivateDir(paths.dir);
+          return createSecretRelay({ endpoint: resolved.endpoint, tokenProvider: connect().auth, log: openRemoteLog(paths) });
+        },
+        runner: (cwd) => systemCommandRunner({ cwd }),
+        sendCommand: ["npx -y ainecto@latest", launchFlags].filter(Boolean).join(" "),
+        interrupt: () => {
+          const controller = new AbortController();
+          const off = onStopSignals(() => controller.abort());
+          return { signal: controller.signal, dispose: off };
+        },
       }, parsed.positionals.slice(1));
     }
 
@@ -635,6 +660,9 @@ function helpText(): string {
     "",
     "Terminal sessions on this machine (no tmux or cmux needed; macOS, Linux and Windows):",
     ...TERM_HELP_LINES,
+    "",
+    "Pass a secret between two AiNecto users (end-to-end encrypted, kept on the server in memory for 10 minutes, never printed):",
+    ...SECRET_HELP_LINES,
     "",
   ].join("\n");
 }

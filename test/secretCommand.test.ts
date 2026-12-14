@@ -1,0 +1,218 @@
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { executeSecret, type SecretDeps } from "../src/adapters/cli/secretCommand";
+import { envLine, mergeEnv, readEnvValues } from "../src/core/secret/envFile";
+import { createSecretRelay } from "../src/core/secret/relay";
+import { systemCommandRunner } from "../src/core/setup/commandRunner";
+import { DaemonLog } from "../src/core/term/daemonLog";
+import type { RemoteLogRecord } from "../src/core/term/remote";
+
+/** 표지 값 — 어떤 출력·로그·서버 본문에도 나오면 안 된다. */
+const VALUE = "s3cr3t-Hunter2-#not-in-output";
+const USER = "dbuser_ryan";
+
+/** /mcp/secret/{request,lookup,send,receive} 의 가짜 — 실제 HTTP · 받은 본문을 모두 남긴다(평문이 서버로 가지 않았는지 본다). */
+class FakeSecretServer {
+  server!: Server;
+  endpoint = "";
+  readonly bodies: string[] = [];
+  private entry: { code: string; publicKey: string; keys: string[]; sealed?: { ephemeralPublicKey: string; ciphertext: string } } | undefined;
+  private waiting: ServerResponse | undefined;
+
+  async start(): Promise<void> {
+    this.server = createServer((req, res) => void this.handle(req, res));
+    await new Promise<void>((done) => this.server.listen(0, "127.0.0.1", done));
+    this.endpoint = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}/mcp`;
+  }
+
+  async stop(): Promise<void> {
+    this.waiting?.end();
+    await new Promise<void>((done) => this.server.close(() => done()));
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const text = Buffer.concat(chunks).toString("utf8");
+    this.bodies.push(text);
+    const body = JSON.parse(text) as Record<string, unknown>;
+    const reply = (status: number, value: unknown): void => {
+      res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(value));
+    };
+    const op = req.url?.replace("/mcp/secret/", "");
+    if (op === "request") {
+      this.entry = { code: "0f1e2d3c-4b5a-4968-8776-655443322110", publicKey: String(body.publicKey), keys: body.keys as string[] };
+      reply(201, { code: this.entry.code, expiresAt: "2026-12-14T06:10:00Z", pollHoldSeconds: 1 });
+    } else if (op === "lookup") {
+      if (!this.entry || body.code !== this.entry.code) return reply(404, { code: "SECRET_NOT_FOUND", message: "No such secret request." });
+      reply(200, { requesterName: "Edwin", publicKey: this.entry.publicKey, keys: this.entry.keys, expiresAt: "2026-12-14T06:10:00Z" });
+    } else if (op === "send") {
+      if (!this.entry) return reply(404, { code: "SECRET_NOT_FOUND", message: "No such secret request." });
+      this.entry.sealed = { ephemeralPublicKey: String(body.ephemeralPublicKey), ciphertext: String(body.ciphertext) };
+      reply(202, {});
+      if (this.waiting) this.deliver(this.waiting);
+    } else if (op === "receive") {
+      if (!this.entry) return reply(404, { code: "SECRET_NOT_FOUND", message: "No such secret request." });
+      if (this.entry.sealed) return this.deliver(res);
+      this.waiting = res;
+    } else {
+      reply(404, { code: "NOT_FOUND", message: "?" });
+    }
+  }
+
+  private deliver(res: ServerResponse): void {
+    const sealed = this.entry?.sealed;
+    this.entry = undefined;   // 받는 순간 지운다
+    this.waiting = undefined;
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ state: "DELIVERED", senderName: "Ryan", ...sealed }));
+  }
+
+  /** 기다리는 receive 가 붙었나. */
+  get hasWaiter(): boolean {
+    return this.waiting !== undefined;
+  }
+}
+
+describe("secret relay CLI", () => {
+  let dir: string;
+  let server: FakeSecretServer;
+  let logPath: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "ainecto-secret-"));
+    logPath = join(dir, "remote.log");
+    server = new FakeSecretServer();
+    await server.start();
+  });
+
+  afterEach(async () => {
+    await server.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  function deps(input: { cwd: string; stdin?: string; envVars?: NodeJS.ProcessEnv }): SecretDeps & { out: () => string } {
+    let out = "";
+    const sink = { write: (text: string) => { out += text; return true; } } as unknown as NodeJS.WriteStream;
+    return {
+      io: { stdout: sink, stderr: sink, stdin: Readable.from(input.stdin === undefined ? [] : [input.stdin]) as unknown as NodeJS.ReadStream },
+      json: false,
+      cwd: input.cwd,
+      envVars: input.envVars ?? {},
+      relay: async () => createSecretRelay({
+        endpoint: server.endpoint,
+        tokenProvider: { getAccessToken: async () => "token", refreshAfterUnauthorized: async () => "token" },
+        log: new DaemonLog<RemoteLogRecord>(logPath, `${logPath}.1`),
+      }),
+      runner: (cwd) => systemCommandRunner({ cwd }),
+      sendCommand: "npx -y ainecto@latest",
+      interrupt: () => ({ signal: new AbortController().signal, dispose: () => undefined }),
+      out: () => out,
+    };
+  }
+
+  async function untilWaiting(): Promise<void> {
+    for (let i = 0; i < 200 && !server.hasWaiter; i += 1) await new Promise((done) => setTimeout(done, 10));
+    expect(server.hasWaiter).toBe(true);
+  }
+
+  it("moves values from the sender's .env into the receiver's .env without printing, logging or uploading them", async () => {
+    const receiverDir = join(dir, "receiver");
+    const senderDir = join(dir, "sender");
+    await mkdir(receiverDir);
+    await mkdir(senderDir);
+    await writeFile(join(receiverDir, ".env"), "# local\nAPP_PORT=8080\n");
+    await writeFile(join(senderDir, ".env"), `export DB_USER=${USER}\nDB_PASSWORD='${VALUE}'\nOTHER=x\n`);
+
+    const receiver = deps({ cwd: receiverDir });
+    const receiving = executeSecret(receiver, ["request", "--key", "DB_PASSWORD", "--key", "DB_USER", "--into", ".env"]);
+    await untilWaiting();
+    const sender = deps({ cwd: senderDir });
+    expect(await executeSecret(sender, ["send", "0f1e2d3c-4b5a-4968-8776-655443322110", "--from-env-file", ".env"])).toBe(0);
+    expect(await receiving).toBe(0);
+
+    const written = await readFile(join(receiverDir, ".env"), "utf8");
+    expect(written).toBe(`# local\nAPP_PORT=8080\nDB_PASSWORD='${VALUE}'\nDB_USER=${USER}\n`);
+    expect(readEnvValues(written, ["DB_PASSWORD", "DB_USER"], ".env")).toEqual({ DB_PASSWORD: VALUE, DB_USER: USER });
+    if (process.platform !== "win32") expect((await stat(join(receiverDir, ".env"))).mode & 0o777).toBe(0o600);
+
+    expect(receiver.out()).toContain("Received DB_PASSWORD, DB_USER from Ryan");
+    expect(sender.out()).toContain("Sent DB_PASSWORD, DB_USER to Edwin");
+    for (const leak of [receiver.out(), sender.out(), await readFile(logPath, "utf8"), ...server.bodies]) {
+      expect(leak).not.toContain(VALUE);
+      expect(leak).not.toContain(USER);
+    }
+  });
+
+  it("refuses a git-tracked target before asking the server", async () => {
+    const repo = join(dir, "repo");
+    execFileSync("git", ["init", "-q", repo]);
+    await writeFile(join(repo, ".env"), "A=1\n");
+    execFileSync("git", ["-C", repo, "add", ".env"]);
+
+    await expect(executeSecret(deps({ cwd: repo }), ["request", "--key", "DB_PASSWORD", "--into", ".env"]))
+      .rejects.toMatchObject({ code: "SECRET_TARGET_TRACKED" });
+    expect(server.bodies).toEqual([]);
+  });
+
+  it("refuses an existing key unless --overwrite, then replaces it", async () => {
+    await writeFile(join(dir, ".env"), "DB_PASSWORD=old\nDB_PASSWORD=older\nKEEP=1\n");
+    await expect(executeSecret(deps({ cwd: dir }), ["request", "--key", "DB_PASSWORD", "--into", ".env"]))
+      .rejects.toMatchObject({ code: "ENV_KEY_EXISTS" });
+    expect(server.bodies).toEqual([]);
+
+    const receiving = executeSecret(deps({ cwd: dir }), ["request", "--key", "DB_PASSWORD", "--into", ".env", "--overwrite"]);
+    await untilWaiting();
+    const sender = deps({ cwd: dir, stdin: `${VALUE}\n` });
+    expect(await executeSecret(sender, ["send", "0f1e2d3c-4b5a-4968-8776-655443322110", "--from-stdin", "--key", "DB_PASSWORD"])).toBe(0);
+    expect(await receiving).toBe(0);
+    expect(await readFile(join(dir, ".env"), "utf8")).toBe(`DB_PASSWORD='${VALUE}'\nKEEP=1\n`);
+    expect(sender.out()).not.toContain(VALUE);
+  });
+
+  it("never echoes a stray argument (it may be a value typed by mistake)", async () => {
+    const attempt = executeSecret(deps({ cwd: dir }), ["send", "0f1e2d3c-4b5a-4968-8776-655443322110", VALUE]);
+    await expect(attempt).rejects.toMatchObject({ code: "USAGE" });
+    await expect(attempt).rejects.not.toHaveProperty("message", expect.stringContaining(VALUE));
+    await expect(executeSecret(deps({ cwd: dir }), ["send", "0f1e2d3c-4b5a-4968-8776-655443322110", "--from-env", VALUE]))
+      .rejects.not.toHaveProperty("message", expect.stringContaining(VALUE));
+    expect(server.bodies).toEqual([]);
+  });
+
+  it("sends from an env var and refuses names the request did not ask for", async () => {
+    await writeFile(join(dir, ".env"), "");
+    const receiving = executeSecret(deps({ cwd: dir }), ["request", "--key", "DB_PASSWORD", "--into", ".env"]);
+    await untilWaiting();
+    await expect(executeSecret(deps({ cwd: dir, envVars: { DB_USER: USER } }), ["send", "0f1e2d3c-4b5a-4968-8776-655443322110", "--from-env", "DB_USER"]))
+      .rejects.toMatchObject({ code: "SECRET_KEYS_MISMATCH" });
+    expect(await executeSecret(deps({ cwd: dir, envVars: { DB_PASSWORD: VALUE } }),
+      ["send", "0f1e2d3c-4b5a-4968-8776-655443322110", "--from-env", "DB_PASSWORD"])).toBe(0);
+    expect(await receiving).toBe(0);
+    expect(readEnvValues(await readFile(join(dir, ".env"), "utf8"), ["DB_PASSWORD"], ".env")).toEqual({ DB_PASSWORD: VALUE });
+  });
+});
+
+describe(".env rules", () => {
+  it("reads plain, quoted and export lines, and names only the line on a bad value", () => {
+    expect(readEnvValues("export A=1\nB = 'x y'\nC=\"p$q\"\n", ["A", "B", "C"], "f")).toEqual({ A: "1", B: "x y", C: "p$q" });
+    const bad = () => readEnvValues(`A=${VALUE}\n`, ["A"], "f");
+    expect(bad).toThrow(/line 1/);
+    expect(bad).not.toThrow(new RegExp(VALUE));
+    expect(() => readEnvValues("A=1\nA=2\n", ["A"], "f")).toThrow(/lines 1 and 2/);
+    expect(() => readEnvValues("A=1\n", ["A", "B"], "f")).toThrow(/B not found/);
+  });
+
+  it("writes the simplest form that reads back the same, and refuses what cannot", () => {
+    for (const value of ["plain-1.2:3/4@5", "has space", "it's", "", "a$b"]) {
+      expect(readEnvValues(envLine("K", value), ["K"], "f")).toEqual({ K: value });
+    }
+    expect(() => envLine("K", "two\nlines")).toThrow(/line break/);
+    expect(() => envLine("K", `both'"`)).toThrow(/both quote kinds/);
+    expect(mergeEnv("A=1\r\n", { B: "2" }, { overwrite: false, label: "f" })).toBe("A=1\r\nB=2\r\n");
+  });
+});

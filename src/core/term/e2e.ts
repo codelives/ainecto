@@ -124,7 +124,7 @@ function concatBytes(...parts: Uint8Array[]): Uint8Array {
 }
 
 /** enc(…) — 칸마다 u16be(길이) ‖ 바이트. */
-function enc(...fields: Array<Uint8Array | string>): Uint8Array {
+export function enc(...fields: Array<Uint8Array | string>): Uint8Array {
   return concatBytes(...fields.map((field) => {
     const bytes = typeof field === "string" ? utf8(field) : field;
     if (bytes.length > 0xffff) {
@@ -143,7 +143,7 @@ function u64be(value: number): Uint8Array {
   return out;
 }
 
-async function sha256(data: Uint8Array): Promise<Uint8Array> {
+export async function sha256(data: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await subtle.digest("SHA-256", data));
 }
 
@@ -167,11 +167,11 @@ const ECDSA = { name: "ECDSA", namedCurve: "P-256" } as const;
 const ECDH = { name: "ECDH", namedCurve: "P-256" } as const;
 const SIGN_PARAMS = { name: "ECDSA", hash: "SHA-256" } as const;
 
-function base64url(bytes: Uint8Array): string {
+export function base64url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64url");
 }
 
-function fromBase64url(name: string, text: string, length: number): Uint8Array {
+export function fromBase64url(name: string, text: string, length: number): Uint8Array {
   if (!/^[A-Za-z0-9_-]+$/.test(text)) {
     throw new E2eError("E2E_BAD_INPUT", `${name} is not base64url.`);
   }
