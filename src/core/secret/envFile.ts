@@ -6,7 +6,7 @@
  * 읽는 도구마다 뜻이 달라 «다른 값이 조용히 건너가는» 길이 되기 때문이다.
  *
  *   `^(export )?KEY=VALUE$`   KEY = [A-Za-z_][A-Za-z0-9_]*
- *   VALUE  맨 값   공백·`#`·따옴표·백틱이 없는 글
+ *   VALUE  맨 값   공백·`#`·따옴표·백틱·역슬래시가 없는 글(셸에서 줄 끝 `\` 는 다음 줄을 앞 값에 붙인다 · 리뷰 r3 P0-4)
  *          '…'    안에 ' 가 없는 글 그대로
  *          "…"    안에 " · \ 가 없는 글 그대로
  *
@@ -16,7 +16,7 @@
  */
 
 export const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const ASSIGNMENT = /^(export )?([A-Za-z_][A-Za-z0-9_]*)=([^\s#'"`]*|'[^']*'|"[^"\\]*")$/;
+const ASSIGNMENT = /^(export )?([A-Za-z_][A-Za-z0-9_]*)=([^\s#'"`\\]*|'[^']*'|"[^"\\]*")$/;
 const IGNORABLE = /^\s*(#.*)?$/;
 const PLAIN_SAFE = /^[A-Za-z0-9_\-.:/@+=,%]*$/;
 const BOM = "\uFEFF";

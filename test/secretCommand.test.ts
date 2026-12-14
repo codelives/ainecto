@@ -440,6 +440,23 @@ describe("secret relay CLI — review r2 P0", () => {
     expect(server.bodies).toEqual([]);
   });
 
+  it("r3-4 send refuses a plain value ending in a backslash (it joins the next line in a shell)", async () => {
+    const receiving = request(deps({ cwd: dir }));
+    receiving.catch(() => undefined);
+    await waiting();
+    const senderDir = join(dir, "sender");
+    await mkdir(senderDir);
+    await writeFile(join(senderDir, ".env"), "NOTES=first\\\nPASS=inner\n");
+    await expect(executeSecret(deps({ cwd: senderDir }), ["send", CODE, "--from-env-file", ".env"])).rejects.toMatchObject({ code: "ENV_LINE_UNSUPPORTED" });
+    expect(server.bodies.some((body) => body.includes("ciphertext"))).toBe(false);
+  });
+
+  it("r3-4 request refuses a target whose plain value ends in a backslash", async () => {
+    await writeFile(join(dir, ".env"), "NOTES=first\\\n");
+    await expect(request(deps({ cwd: dir }))).rejects.toMatchObject({ code: "ENV_LINE_UNSUPPORTED" });
+    expect(server.bodies).toEqual([]);
+  });
+
   it("4 refuses a UTF-16LE file without BOM (NUL bytes) and leaves it alone", async () => {
     const bytes = Buffer.from("KEEP=1\r\nPASS=old\r\n", "utf16le");
     await writeFile(join(dir, ".env"), bytes);
