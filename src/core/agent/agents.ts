@@ -98,9 +98,10 @@ export interface AgentAdapter {
    * 프로세스를 띄운다(동기). 재개할 세션이 있으면 {@code resumeRef}. 준비가 실패하면 첫 {@code send} 가 «exited» 로 답한다.
    * {@code agentName} = 이 세션의 AiNecto 브리지를 그 이름 붙은 에이전트로 붙인다(할 일 차례만 — Chat 차례는 이름 없는 연결).
    * {@code readOnly} = AiNecto 읽기 도구만(Room 차례 — 방 사람 모두가 답을 본다 · 결재 11-27). 프로세스를 띄울 때 정해지고 바뀌지 않는다.
+   * {@code autoRun} = Auto 차례의 할 일 uuid — 브리지 {@code --auto-run}(서버가 이 세션의 읽기를 선택 프로젝트로 좁힌다 · KAN-1915 C1).
    */
   open(input: { conversationUuid: string; resumeRef?: string; textMaxCharacters: number; documentsMax: number; agentName?: string;
-    readOnly?: boolean }): AgentSession;
+    readOnly?: boolean; autoRun?: string }): AgentSession;
 }
 
 export interface AgentSession {
@@ -173,12 +174,14 @@ export interface AinectoBridge {
 /**
  * @param agentName serve 의 이름 붙은 에이전트 — 있으면 브리지 {@code --agent} 로(Agent 의 도구 호출도 serve 와 같은 이름의 연결).
  * @param readOnly ★읽기만 세션(Room 차례) — 브리지 {@code --read-only}: 읽기 도구만 보이고 부른다(stdioBridge · 세 엔진 공통 보장).
+ * @param autoRun ★Auto 차례만 — 그 할 일 uuid 를 브리지 {@code --auto-run} 으로(모든 요청에 회차 범위 머리글 · KAN-1915 C1). Chat·Room·카드 차례는 없음.
  * ★늘 {@code --connect-turn} — 이 브리지는 serve 가 띄운 Agent 에만 붙는다(Chat·Room·할 일 차례). 서버는 그 호출에 «안 읽은 알림» 줄을 안 붙인다
  * (버그 묶음 F S-29). 평소 대화형 세션의 {@code ainecto mcp} 에는 없다.
  */
-export function ainectoBridge(nodePath: string, cliScript: string, endpoint: string, agentName?: string, readOnly = false): AinectoBridge {
+export function ainectoBridge(nodePath: string, cliScript: string, endpoint: string, agentName?: string, readOnly = false,
+  autoRun?: string): AinectoBridge {
   return { command: nodePath, args: [cliScript, "--endpoint", endpoint, "mcp", ...(agentName ? ["--agent", agentName] : []),
-    ...(readOnly ? ["--read-only"] : []), "--connect-turn"] };
+    ...(readOnly ? ["--read-only"] : []), "--connect-turn", ...(autoRun ? ["--auto-run", autoRun] : [])] };
 }
 
 /** Agent 에 넘기는 환경 — 브리지가 CLI 로그인만 쓰게 {@code AINECTO_TOKEN} 을 뺀다. */

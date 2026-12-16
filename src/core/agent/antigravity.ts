@@ -22,7 +22,7 @@ export interface AntigravityDeps {
   /** 세션 폴더(연결 이름마다 하나 · 저장소 밖 앱 데이터 아래 · 우리 파일만 둔다). */
   workDir(agentName: string | undefined): string;
   /** 작업 폴더 {@code .agents/mcp_config.json} 내용(브리지 하나 — 읽기만 세션이면 읽기만 브리지 · 차례마다 다시 쓴다). */
-  mcpConfig(agentName: string | undefined, readOnly: boolean): Record<string, unknown>;
+  mcpConfig(agentName: string | undefined, readOnly: boolean, autoRun?: string): Record<string, unknown>;
   schema(textMaxCharacters: number, documentsMax: number): Record<string, unknown>;
 }
 
@@ -56,9 +56,9 @@ export function antigravityAdapter(deps: AntigravityDeps): AgentAdapter {
       if (run.spawnError || run.timedOut) return { ready: false, detail: run.spawnError ?? "timed out" };
       return antigravityAuth(run.code, deps.env, await modelProvider(deps.home));
     },
-    open: ({ conversationUuid, resumeRef, textMaxCharacters, documentsMax, agentName, readOnly = false }) =>
+    open: ({ conversationUuid, resumeRef, textMaxCharacters, documentsMax, agentName, readOnly = false, autoRun }) =>
       new AntigravitySession(conversationUuid, resumeRef, agentName, readOnly, deps.schema(textMaxCharacters, documentsMax), deps, processes,
-        readOnly ? readOnlyTools : tools),
+        readOnly ? readOnlyTools : tools, autoRun),
   };
 }
 
@@ -163,7 +163,7 @@ class AntigravitySession implements AgentSession {
 
   constructor(readonly conversationUuid: string, resumeRef: string | undefined, readonly agentName: string | undefined,
     readonly readOnly: boolean, private readonly schema: Record<string, unknown>, private readonly deps: AntigravityDeps,
-    private readonly processes: AgyProcesses, private readonly tools: AgyTools) {
+    private readonly processes: AgyProcesses, private readonly tools: AgyTools, private readonly autoRun?: string) {
     this.resumed = resumeRef !== undefined;
     this.sessionRef = resumeRef;
     this.cwd = deps.workDir(agentName);
@@ -237,7 +237,7 @@ class AntigravitySession implements AgentSession {
     let policy: McpPolicy;
     try {
       await mkdir(this.cwd, { recursive: true, mode: 0o700 });
-      await writeWorkspaceMcpConfig(this.cwd, this.deps.mcpConfig(this.agentName, this.readOnly));
+      await writeWorkspaceMcpConfig(this.cwd, this.deps.mcpConfig(this.agentName, this.readOnly, this.autoRun));
       policy = await antigravityMcpPolicy({ cwd: this.cwd, home: this.deps.home, pluginList: () => this.pluginList() });
     } catch (error) {
       policy = { ok: false, reason: `could not prepare the work folder: ${error instanceof Error ? error.message : String(error)}` };

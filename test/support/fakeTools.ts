@@ -25,10 +25,15 @@ interface FakeTodo {
   /** 그 할 일의 신원(list_agent_todos 의 agent 로 거른다). */
   agentUuid: string;
   kind: string;
+  /** 대상 uuid — 카드 할 일은 카드, Auto 회차는 워크스페이스. */
   cardUuid: string;
+  /** 대상 종류 — 기본 KANBAN_CARD(Auto 회차 = WORKSPACE). */
+  targetType?: string;
   commentId?: number;
   state: "OPEN" | "CLAIMED" | "DONE";
   note?: string;
+  /** 지금 살아 있는 임대 토큰. */
+  leaseToken?: string;
 }
 
 /**
@@ -47,6 +52,19 @@ export class FakeTools implements AgentTools {
   renewError: string | undefined;
   /** 이 도구가 한 번 실패한다. */
   failOnce = new Map<string, string>();
+  /** renew 마다 새 임대 토큰을 준다(기본: 같은 토큰). */
+  rotateLease = false;
+  /** auto_run_start 답 — 기본: 임대가 맞으면 RUN + 지시, 아니면 CLOSED(LEASE_LOST). undefined 를 돌려주면 그 도구를 모르는 옛 서버. */
+  autoStart: (args: Record<string, unknown>, todo: FakeTodo | undefined) => Record<string, unknown> | undefined = (args, todo) =>
+    todo?.state === "CLAIMED" && todo.leaseToken === args.leaseToken
+      ? { decision: "RUN", instruction: "auto instruction", configName: "아침 요약", missedCount: 0, projects: [{ uuid: "p-1", name: "A" }] }
+      : { decision: "CLOSED", reason: "LEASE_LOST" };
+  /** auto_run_finish 답 — 기본: 임대가 맞으면 저장(할 일 DONE), 아니면 saved=false. */
+  autoFinish: (args: Record<string, unknown>, todo: FakeTodo | undefined) => Record<string, unknown> = (args, todo) => {
+    if (todo?.state !== "CLAIMED" || todo.leaseToken !== args.leaseToken) return { saved: false, reason: "LEASE_LOST" };
+    todo.state = "DONE";
+    return { saved: true, runUuid: `run-${todo.todoId}` };
+  };
 
   addCard(card: Partial<FakeCard> & { uuid: string }): FakeCard {
     const full: FakeCard = { key: "KAN-1", title: "카드", status: "TODO", assignmentState: "PENDING", blocked: false,
@@ -57,6 +75,11 @@ export class FakeTools implements AgentTools {
 
   addTodo(todoId: string, kind: string, cardUuid: string, commentId?: number, agentUuid = "u-claude-code"): void {
     this.todos.push({ todoId, kind, cardUuid, agentUuid, state: "OPEN", ...(commentId !== undefined ? { commentId } : {}) });
+  }
+
+  /** Auto 회차 할 일(대상 = 워크스페이스) — 서버처럼 kinds 로 이름을 댈 때만 목록에 나온다. */
+  addAutoTodo(todoId: string, workspaceUuid: string, agentUuid = "u-claude-code"): void {
+    this.todos.push({ todoId, kind: "AUTO_PC_RUN", cardUuid: workspaceUuid, targetType: "WORKSPACE", agentUuid, state: "OPEN" });
   }
 
   tools(): string[] {
@@ -80,9 +103,17 @@ export class FakeTools implements AgentTools {
     }
     switch (tool) {
       case "list_agent_todos":
-        return { items: this.todos.filter((t) => t.state === "OPEN" && t.agentUuid === args.agent).map((t) => ({ todoId: t.todoId, kind: t.kind, state: "OPEN",
-          target: { type: "KANBAN_CARD", uuid: t.cardUuid, title: "카드", ...(t.commentId !== undefined ? { commentId: t.commentId } : {}) } })),
+        return { items: this.todos.filter((t) => t.state === "OPEN" && t.agentUuid === args.agent
+          && (Array.isArray(args.kinds) ? args.kinds.includes(t.kind) : t.kind !== "AUTO_PC_RUN")).map((t) => ({ todoId: t.todoId, kind: t.kind, state: "OPEN",
+          target: { type: t.targetType ?? "KANBAN_CARD", uuid: t.cardUuid, title: "카드", ...(t.commentId !== undefined ? { commentId: t.commentId } : {}) } })),
         hasMore: false };
+      case "auto_run_start": {
+        const answer = this.autoStart(args, this.todo(String(args.todoId)));
+        if (!answer) throw new AgentToolError("Unknown operation: auto_run_start", tool, "OPERATION_NOT_FOUND");
+        return answer;
+      }
+      case "auto_run_finish":
+        return this.autoFinish(args, this.todo(String(args.todoId)));
       case "update_agent_todos":
         return { results: (args.items as Array<Record<string, unknown>>).map((item) => this.updateTodo(item)) };
       case "kanban_list_cards":
@@ -157,12 +188,14 @@ export class FakeTools implements AgentTools {
         if (refusal) return { todoId, ok: false, error: refusal };
         if (todo.state !== "OPEN") return { todoId, ok: false, error: "CLAIMED_BY_OTHER" };
         todo.state = "CLAIMED";
-        return { todoId, ok: true, state: "CLAIMED", leaseToken: `lease-${todoId}`, claimExpiresAt: expires() };
+        todo.leaseToken = `lease-${todoId}`;
+        return { todoId, ok: true, state: "CLAIMED", leaseToken: todo.leaseToken, claimExpiresAt: expires() };
       }
       case "renew":
         if (this.renewError) return { todoId, ok: false, error: this.renewError };
         if (todo.state === "DONE") return { todoId, ok: false, error: "ALREADY_DONE" };
-        return { todoId, ok: true, state: "CLAIMED", leaseToken: `lease-${todoId}`, claimExpiresAt: expires() };
+        if (this.rotateLease) todo.leaseToken = `${todo.leaseToken ?? `lease-${todoId}`}+`;
+        return { todoId, ok: true, state: "CLAIMED", leaseToken: todo.leaseToken ?? `lease-${todoId}`, claimExpiresAt: expires() };
       case "complete":
         if (todo.kind === "CARD_ASSIGNED") return { todoId, ok: false, error: "BUSINESS_ACTION_REQUIRED" };
         todo.state = "DONE";

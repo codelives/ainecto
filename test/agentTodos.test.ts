@@ -97,6 +97,18 @@ describe("할 일 순수 함수(todoRun.ts)", () => {
     expect(todosIn({ items: [], hasMore: false })).toEqual({ items: [] });
   });
 
+  it("todosIn — Auto 회차(AUTO_PC_RUN)는 워크스페이스 대상만 받는다(다른 대상이면 버림) · 카드 종류의 워크스페이스 대상도 버림", () => {
+    expect(todosIn({
+      items: [
+        { todoId: "a", kind: "AUTO_PC_RUN", target: { type: "WORKSPACE", uuid: "ws-1" } },
+        { todoId: "b", kind: "AUTO_PC_RUN", target: { type: "KANBAN_CARD", uuid: "card-1" } },
+        { todoId: "c", kind: "CARD_ASSIGNED", target: { type: "WORKSPACE", uuid: "ws-1" } },
+        { todoId: "d", kind: "AUTO_PC_RUN", target: { type: "WORKSPACE" } },
+      ],
+      hasMore: false,
+    })).toEqual({ items: [{ todoId: "a", kind: "AUTO_PC_RUN", workspaceUuid: "ws-1" }] });
+  });
+
   it("renewDelayMs — 서버가 준 만료까지 남은 시간의 절반 · 못 읽으면 연장하지 않는다", () => {
     const now = Date.parse("2026-11-16T00:00:00Z");
     expect(renewDelayMs("2026-11-16T00:30:00Z", now)).toBe(15 * 60_000);

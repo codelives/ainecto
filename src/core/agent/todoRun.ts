@@ -4,7 +4,7 @@ import { clip, type AgentReply } from "./reply";
 import { AgentToolError, type AgentTools } from "./tools";
 
 /**
- * ★에이전트 할 일(자동 실행된 칸반 카드 — KAN-1113)을 serve 가 처리하는 한 곳. 받는 종류는 {@link TODO_KINDS} 둘.
+ * ★에이전트 할 일(자동 실행된 칸반 카드 — KAN-1113 · Auto 의 PC 실행 회차 — KAN-1915 C1)을 serve 가 처리하는 한 곳. 받는 종류는 {@link TODO_KINDS}.
  *
  * <pre>
  * 가져가기    list_agent_todos(이름 붙은 연결 · agent me) → update_agent_todos claim(임대) — 임대는 서버가 준 claimExpiresAt 의 절반마다 renew
@@ -15,15 +15,28 @@ import { AgentToolError, type AgentTools } from "./tools";
  *            → Agent 답 글을 실행 대화에 → 카드를 다시 읽어 막혔으면(판단 요청) 기다리고, 진행 중이면 결과 넘기기({@link handOverResult})
  * 판단 요청   Agent 가 한다(지시문): QUESTION 댓글 → block(주인) → report_work_progress BLOCKED → 멈춤
  * 승인       사람만 — 주인이 웹에서 한다(서버가 검토자·요청자에 따라 request_review 를 대신). 여기서 request_review·approve 하지 않는다
+ * Auto 회차  (AUTO_PC_RUN — 대상 WORKSPACE) {@link runAutoTodo}: auto_run_start → RUN 이면 읽기만 Auto 차례 한 번 → auto_run_finish
  * </pre>
  * 서버 호출은 전부 {@link AgentTools}(요청 1줄 + 응답 1줄). 한 건의 처리도 {@code todo_run} + {@code todo_run_result} 두 줄(같은 todoId).
  */
-export const TODO_KINDS = ["CARD_ASSIGNED", "DECISION_ANSWERED"] as const;
-export type TodoKind = (typeof TODO_KINDS)[number];
-/** 한 건의 종류 — 서버 할 일 둘 + 이 PC 가 다시 켜서 잇는 카드(RESUME — 서버 할 일이 아니다, runs.json). */
-export type RunKind = TodoKind | "RESUME";
+const CARD_TODO_KINDS = ["CARD_ASSIGNED", "DECISION_ANSWERED"] as const;
+type CardTodoKind = (typeof CARD_TODO_KINDS)[number];
+/** Auto 의 PC 실행 회차(서버가 기본 숨김 — kinds 로 이름을 댈 때만 목록에 나온다 · 끝내기는 auto_run_finish 로만). */
+export const AUTO_TODO_KIND = "AUTO_PC_RUN";
+export const TODO_KINDS = [...CARD_TODO_KINDS, AUTO_TODO_KIND] as const;
+/** 한 건의 카드 종류 — 서버 카드 할 일 둘 + 이 PC 가 다시 켜서 잇는 카드(RESUME — 서버 할 일이 아니다, runs.json). */
+export type RunKind = CardTodoKind | "RESUME";
 
-export interface AgentTodo {
+export type AgentTodo = CardTodo | AutoTodo;
+
+/** Auto 회차 할 일 — 대상은 그 설정의 워크스페이스. */
+export interface AutoTodo {
+  todoId: string;
+  kind: typeof AUTO_TODO_KIND;
+  workspaceUuid: string;
+}
+
+export interface CardTodo {
   /** 서버 할 일 id — RESUME 은 {@link resumeTodo} 가 지은 로컬 id. */
   todoId: string;
   kind: RunKind;
@@ -35,20 +48,22 @@ export interface AgentTodo {
 }
 
 /** runs.json 한 줄 → 다시 켜서 잇는 한 건. */
-export function resumeTodo(entry: { cardUuid: string; workId?: string }): AgentTodo {
+export function resumeTodo(entry: { cardUuid: string; workId?: string }): CardTodo {
   return { todoId: `resume:${entry.cardUuid}`, kind: "RESUME", cardUuid: entry.cardUuid, ...(entry.workId ? { workId: entry.workId } : {}) };
 }
 
-/** list_agent_todos 한 장 → 받는 할 일(카드를 가리키는 두 종류만) · 다음 장 커서. */
+/** list_agent_todos 한 장 → 받는 할 일(카드를 가리키는 두 종류 · 워크스페이스를 가리키는 Auto 회차) · 다음 장 커서. */
 export function todosIn(res: Record<string, unknown>): { items: AgentTodo[]; next?: string } {
   const raw = Array.isArray(res.items) ? res.items : [];
   const items = raw.flatMap((value): AgentTodo[] => {
     const item = record(value);
     const target = record(item.target);
     const kind = item.kind;
-    if (typeof item.todoId !== "string" || !isTodoKind(kind) || target.type !== "KANBAN_CARD" || typeof target.uuid !== "string") {
-      return [];
+    if (typeof item.todoId !== "string" || typeof target.uuid !== "string") return [];
+    if (kind === AUTO_TODO_KIND) {
+      return target.type === "WORKSPACE" ? [{ todoId: item.todoId, kind, workspaceUuid: target.uuid }] : [];
     }
+    if (!isCardTodoKind(kind) || target.type !== "KANBAN_CARD") return [];
     return [{ todoId: item.todoId, kind, cardUuid: target.uuid,
       ...(typeof target.commentId === "number" ? { commentId: target.commentId } : {}) }];
   });
@@ -56,8 +71,8 @@ export function todosIn(res: Record<string, unknown>): { items: AgentTodo[]; nex
   return { items, ...(res.hasMore === true && typeof last === "string" ? { next: last } : {}) };
 }
 
-function isTodoKind(value: unknown): value is TodoKind {
-  return typeof value === "string" && (TODO_KINDS as readonly string[]).includes(value);
+function isCardTodoKind(value: unknown): value is CardTodoKind {
+  return typeof value === "string" && (CARD_TODO_KINDS as readonly string[]).includes(value);
 }
 
 /** 다음 renew 까지 — ★서버가 준 만료 시각까지 남은 시간의 절반(새 상수 없음). 읽을 수 없으면 undefined(연장하지 않는다). */
@@ -228,8 +243,8 @@ export interface TodoRunDeps {
   runAgent(input: { todoId: string; conversationUuid: string; text: string }): Promise<AgentReply>;
 }
 
-/** 할 일 한 건 처리 — 실패는 던진다(이유는 todo_run_result 줄에). */
-export async function runTodo(deps: TodoRunDeps, todo: AgentTodo): Promise<TodoOutcome> {
+/** 카드 할 일 한 건 처리 — 실패는 던진다(이유는 todo_run_result 줄에). */
+export async function runTodo(deps: TodoRunDeps, todo: CardTodo): Promise<TodoOutcome> {
   const started = Date.now();
   deps.log.write({ event: "todo_run", todoId: todo.todoId, kind: todo.kind, cardUuid: todo.cardUuid });
   let outcome: TodoOutcome | undefined;
@@ -379,6 +394,87 @@ function record(value: unknown): Record<string, unknown> {
 
 function str(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+// ── Auto 회차(KAN-1915 C1) ─────────────────────────────────────────────
+
+/** Auto 회차 한 건의 끝. */
+export type AutoOutcome =
+  /** auto_run_finish 가 결과를 저장했다(성공·실패 회차 모두 — 할 일은 서버가 닫았다). */
+  | "saved"
+  /** finish 를 서버가 받지 않았다(saved=false — 임대를 잃음). 결과는 버리고 다시 보내지 않는다. */
+  | "discarded"
+  /** 서버 판정이 RUN 이 아니다(SKIP·CLOSED·모르는 값 — C2 의 CONFIRM 도) — 서버가 이미 닫았다. 아무것도 하지 않는다. */
+  | "not_run"
+  /** serve 가 멈추는 중이거나 그 차례가 멈췄다(임대를 잃음) — finish 없이 끝낸다(serve 가 놓는다). */
+  | "stopped";
+
+export interface AutoTodoDeps {
+  /** ★그 할 일 신원의 입구(tools.ts toolsAs) — start·finish 가 그 신원으로 간다. */
+  tools: AgentTools;
+  log: DaemonLog<AgentLogRecord>;
+  /** serve 가 멈추는 중이면 aborted. */
+  signal: AbortSignal;
+  /** ★Chat·Room 과 같은 실행기 — 읽기만 · 새 세션 · sessions.json 쓰기 0 · 대화 키 = 할 일 uuid · 브리지 {@code --auto-run <할 일>}. */
+  runAgent(input: { todoId: string; text: string }): Promise<AgentReply>;
+}
+
+/**
+ * Auto 회차 한 건 — auto_run_start(지금 쥔 임대 토큰) → 판정이 RUN 이면 서버가 만든 실행 지시(instruction)를 사용자 글로 읽기만 차례 한 번 →
+ * auto_run_finish(성공 = 답·연 문서·카드 · 실패 = FAILED + 기존 CLI 오류 코드). RUN 이 아니면 아무것도 하지 않는다(서버가 이미 닫았다).
+ * ★임대 토큰은 {@code claimed} 에서 그때그때 읽는다(keepLease 가 renew 로 바꾼다). 도구 실패는 던진다(임대는 그대로 — 끝나면 서버가 푼다).
+ * 시작 1줄 + 끝 1줄(todo_run · todo_run_result) — 판정·보낸 결과·서버 사유를 끝 줄에.
+ */
+export async function runAutoTodo(deps: AutoTodoDeps, todo: AutoTodo, claimed: ClaimedTodo): Promise<AutoOutcome> {
+  const started = Date.now();
+  deps.log.write({ event: "todo_run", todoId: todo.todoId, kind: todo.kind, workspaceUuid: todo.workspaceUuid });
+  let outcome: AutoOutcome | undefined;
+  let decision: string | undefined;
+  let sent: { status: "SUCCEEDED" | "FAILED"; errorCode?: string } | undefined;
+  let reason: string | undefined;
+  let runUuid: string | undefined;
+  let failure: Error | undefined;
+  try {
+    const start = await deps.tools.call("auto_run_start", { todoId: todo.todoId, leaseToken: claimed.leaseToken });
+    decision = str(start.decision) || undefined;
+    reason = str(start.reason) || undefined;
+    if (decision !== "RUN") {
+      outcome = "not_run";
+      return outcome;
+    }
+    if (deps.signal.aborted) {
+      outcome = "stopped";
+      return outcome;
+    }
+    // RUN 인데 지시가 없다(계약 위반) — 돌리지 않고 실패로 닫는다(열린 채 두면 임대가 끝날 때마다 다시 가져간다).
+    const instruction = str(start.instruction).trim() ? str(start.instruction) : undefined;
+    const reply = instruction === undefined ? undefined : await deps.runAgent({ todoId: todo.todoId, text: instruction });
+    if (deps.signal.aborted || reply?.status === "STOPPED") {
+      outcome = "stopped";
+      return outcome;
+    }
+    const lease = { todoId: todo.todoId, leaseToken: claimed.leaseToken };
+    const body: Record<string, unknown> = reply?.status === "DONE"
+      ? { ...lease, status: "SUCCEEDED", reply: reply.reply, documentUuids: reply.documentUuids,
+        ...(reply.cardUuids ? { cardUuids: reply.cardUuids } : {}) }
+      : { ...lease, status: "FAILED", errorCode: reply ? reply.errorCode ?? "AGENT_INTERNAL" : "MCP_PROTOCOL_ERROR" };
+    sent = { status: body.status as "SUCCEEDED" | "FAILED", ...(typeof body.errorCode === "string" ? { errorCode: body.errorCode } : {}) };
+    const finished = await deps.tools.call("auto_run_finish", body);
+    reason = str(finished.reason) || undefined;
+    runUuid = str(finished.runUuid) || undefined;
+    outcome = finished.saved === true ? "saved" : "discarded";
+    return outcome;
+  } catch (error) {
+    failure = error instanceof Error ? error : new Error(String(error));
+    throw error;
+  } finally {
+    deps.log.write({ event: "todo_run_result", todoId: todo.todoId, kind: todo.kind, workspaceUuid: todo.workspaceUuid,
+      outcome: outcome ?? `error: ${failure?.message ?? "unknown"}`, ...(decision ? { decision } : {}),
+      ...(sent ? { status: sent.status, ...(sent.errorCode ? { errorCode: sent.errorCode } : {}) } : {}),
+      ...(reason ? { reason } : {}), ...(runUuid ? { runUuid } : {}),
+      ...(failure instanceof AgentToolError ? { tool: failure.tool, ...(failure.code ? { code: failure.code } : {}) } : {}),
+      ms: Date.now() - started });
+  }
 }
 
 // ── 임대 ────────────────────────────────────────────────────────────────

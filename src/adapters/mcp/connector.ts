@@ -19,6 +19,8 @@ export interface ConnectorOptions {
   readOnly?: boolean;
   /** 브리지 인자 {@code --connect-turn} — serve 가 띄운 Agent 의 브리지(Connect 차례 표지 헤더). */
   connectTurn?: boolean;
+  /** 브리지 인자 {@code --auto-run} — Auto 차례 브리지(회차 범위 머리글). */
+  autoRun?: string;
   input: Readable;
   output: Writable;
   errorOutput: Writable;
@@ -40,6 +42,7 @@ export async function runConnector(options: ConnectorOptions): Promise<void> {
     // 에이전트의 MCP 연결 — 에이전트 «종류»는 브리지가 호스트의 initialize 에서 읽어 싣는다(«이름»은 위 agentName).
     channel: "mcp",
     ...(options.connectTurn ? { connectTurn: true } : {}),
+    ...(options.autoRun ? { autoRun: options.autoRun } : {}),
   });
   await runStdioBridge({
     input: options.input,

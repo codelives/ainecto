@@ -108,8 +108,9 @@ describe("ainecto agent serve — Room 차례(R2-b)", () => {
     const w = startServe({ todos: { tools, agentName: "tester" }, rejectRoom: true });
     await until(() => w.server.calls.find((c) => c.op === "poll"));
     await finish(w);
-    expect(w.server.calls.filter((c) => c.op === "open").map((c) => c.body.features)).toEqual([["stop", "todos", "room"], ["stop", "todos"]]);
-    expect(logRecords(w).filter((r) => r.event === "open_without_features").map((r) => r.features)).toEqual([["features.room"]]);
+    expect(w.server.calls.filter((c) => c.op === "open").map((c) => c.body.features))
+      .toEqual([["stop", "todos", "room", "auto"], ["stop", "todos", "room"], ["stop", "todos"]]);
+    expect(logRecords(w).filter((r) => r.event === "open_without_features").map((r) => r.features)).toEqual([["features.auto"], ["features.room"]]);
   });
 
   it("시작 줄이 Room 에서도 이 PC 에서 돈다고 말한다(연결됨 앞머리는 그대로)", async () => {

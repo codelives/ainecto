@@ -48,15 +48,20 @@ export type AgentLogRecord =
   | { event: "agent_version_unverified"; agent: string; version: string; verified: string }
   /** Antigravity: 한 차례의 토큰 수(비용 칸이 없다 — 로그로만). */
   | { event: "agent_usage"; pid: number; agent: string; conversationUuid: string; inputTokens?: number; outputTokens?: number }
-  /** Agent 한 차례 — Chat 요청은 {@code turnUuid}, 에이전트 할 일(자동 실행)은 {@code todoId}. */
-  | { event: "agent_request"; turnUuid?: string; todoId?: string; agent: string; conversationUuid: string; pid: number; textLength: number }
+  /** Agent 한 차례 — Chat 요청은 {@code turnUuid}, 에이전트 할 일(자동 실행)은 {@code todoId}. Auto 차례는 {@code autoRun}(브리지 범위 머리글의 할 일). */
+  | { event: "agent_request"; turnUuid?: string; todoId?: string; agent: string; conversationUuid: string; pid: number; textLength: number;
+      autoRun?: string }
   | { event: "agent_response"; turnUuid?: string; todoId?: string; agent: string; ms: number; outcome: string; status: string; errorCode?: string; subtype?: string;
       sessionId?: string; documents: number; createdDocuments: number; foundDocuments: number; cards: number; numTurns?: number; costUsd?: number }
   | { event: "bad_line"; pid: number; agent: string; length: number }
-  /** 에이전트 할 일 한 건 처리(todoRun.ts) — 시작 1줄 + 끝 1줄(같은 todoId). 끝 줄은 실패해도 반드시(실패한 도구·코드). */
-  | { event: "todo_run"; todoId: string; kind: string; cardUuid: string }
-  | { event: "todo_run_result"; todoId: string; kind: string; cardUuid: string; outcome: string; warning?: string; tool?: string; code?: string;
-      workId?: string; conversationUuid?: string; runDropped?: boolean; ms: number }
+  /**
+   * 에이전트 할 일 한 건 처리(todoRun.ts) — 시작 1줄 + 끝 1줄(같은 todoId). 끝 줄은 실패해도 반드시(실패한 도구·코드).
+   * 카드 할 일은 {@code cardUuid} · Auto 회차는 {@code workspaceUuid} + 서버 판정(decision) · 보낸 결과(status·errorCode) · 서버 사유(reason)·runUuid.
+   */
+  | { event: "todo_run"; todoId: string; kind: string; cardUuid?: string; workspaceUuid?: string }
+  | { event: "todo_run_result"; todoId: string; kind: string; cardUuid?: string; workspaceUuid?: string; outcome: string; warning?: string; tool?: string;
+      code?: string; workId?: string; conversationUuid?: string; runDropped?: boolean; decision?: string; status?: string; errorCode?: string;
+      reason?: string; runUuid?: string; ms: number }
   /** runs.json 읽기 — 없음(missing)·깨짐(unreadable → 비움)도 이 한 줄. */
   | { event: "runs_load"; entries: number; reason?: string }
   /**

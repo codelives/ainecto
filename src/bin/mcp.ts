@@ -17,6 +17,7 @@ try {
     agentFlag: args.agent,
     readOnly: args.readOnly,
     connectTurn: args.connectTurn,
+    autoRun: args.autoRun,
     input: process.stdin,
     output: process.stdout,
     errorOutput: process.stderr,

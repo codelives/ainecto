@@ -123,6 +123,7 @@ export async function runAinectoCli(argv: string[], io: CliIO): Promise<number> 
         agentFlag: bridgeArgs.agent,
         readOnly: bridgeArgs.readOnly,
         connectTurn: bridgeArgs.connectTurn,
+        autoRun: bridgeArgs.autoRun,
         input: io.stdin,
         output: io.stdout,
         errorOutput: io.stderr,

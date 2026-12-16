@@ -26,8 +26,9 @@ export interface CodexDeps {
   /**
    * 대화용 app-server 인자({@code codexAppServerArgs}) — 브리지를 붙일 이름 붙은 에이전트(없으면 이름 없는 연결)로 만든다.
    * {@code readOnly} 면 쓰기 도구 승인 줄을 싣지 않는다(묻지 않는 설정이라 쓰기 도구가 거절된다 — Room 차례).
+   * {@code autoRun} = Auto 차례의 할 일 uuid(브리지 {@code --auto-run}).
    */
-  appServerArgs(agentName: string | undefined, readOnly: boolean): string[];
+  appServerArgs(agentName: string | undefined, readOnly: boolean, autoRun?: string): string[];
   /** initialize 의 clientInfo.version. */
   clientVersion: string;
 }
@@ -56,8 +57,8 @@ export function codexAdapter(deps: CodexDeps): AgentAdapter {
         await server.child.stop();
       }
     },
-    open: ({ conversationUuid, resumeRef, textMaxCharacters, documentsMax, agentName, readOnly = false }) =>
-      new CodexSession(conversationUuid, resumeRef, agentReplySchema(textMaxCharacters, documentsMax), agentName, readOnly, deps),
+    open: ({ conversationUuid, resumeRef, textMaxCharacters, documentsMax, agentName, readOnly = false, autoRun }) =>
+      new CodexSession(conversationUuid, resumeRef, agentReplySchema(textMaxCharacters, documentsMax), agentName, readOnly, deps, autoRun),
   };
 }
 
@@ -212,9 +213,10 @@ class CodexSession implements AgentSession {
     readonly agentName: string | undefined,
     readonly readOnly: boolean,
     private readonly deps: CodexDeps,
+    autoRun?: string,
   ) {
     this.resumed = resumeRef !== undefined;
-    const server = startAppServer(deps, deps.appServerArgs(agentName, readOnly), {
+    const server = startAppServer(deps, deps.appServerArgs(agentName, readOnly, autoRun), {
       notification: (method, params) => this.onNotification(method, params),
       exit: (exit) => this.onExit(exit),
     });

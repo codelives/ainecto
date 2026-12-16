@@ -54,6 +54,11 @@ export const AGENT_NAME_HEADER = "X-AiNecto-Agent-Name";
  * 서버는 그때만 응답에 «안 읽은 알림» 줄을 붙이지 않는다(그 차례의 답은 사람에게 가는 메시지). 서버 McpInboxHint.CONNECT_TURN_HEADER 와 같아야 한다.
  */
 export const CONNECT_TURN_HEADER = "X-Ainecto-Connect-Turn";
+/**
+ * Auto 회차 범위(KAN-1915 C1) — `ainecto serve` 가 Auto 차례에 띄운 브리지만 그 할 일 uuid 를 싣는다({@code --auto-run}).
+ * 서버는 이 머리글이 있으면 그 할 일의 살아 있는 임대에서 «선택 프로젝트 집합»을 풀어 이 호출의 읽기를 그 안으로 좁힌다(무효면 HTTP 403).
+ */
+export const AUTO_RUN_HEADER = "X-AiNecto-Auto-Run";
 /** 서버 AgentTypeResolver.MAX_NAME_LENGTH 와 같다. */
 export const MAX_AGENT_NAME_LENGTH = 100;
 
@@ -82,6 +87,8 @@ export interface McpRpcClientOptions {
   agentName?: string;
   /** `ainecto serve` 가 띄운 Agent 의 브리지({@code --connect-turn}) — 모든 요청에 {@link CONNECT_TURN_HEADER}{@code : 1}. */
   connectTurn?: boolean;
+  /** Auto 차례의 브리지({@code --auto-run}) — 그 할 일 uuid. 모든 요청(initialize·tools/list·tools/call)에 {@link AUTO_RUN_HEADER}. */
+  autoRun?: string;
 }
 
 export class McpRpcError extends Error {
@@ -264,6 +271,9 @@ export class McpRpcClient {
     }
     if (this.options.connectTurn) {
       headers[CONNECT_TURN_HEADER.toLowerCase()] = "1";
+    }
+    if (this.options.autoRun) {
+      headers[AUTO_RUN_HEADER.toLowerCase()] = this.options.autoRun;
     }
     return this.fetchImpl(this.options.endpoint, {
       method: "POST",

@@ -16,7 +16,8 @@ export interface ClaudeCodeDeps {
   /** 서버 tools/list 에서 readOnlyHint 가 아닌 도구 이름. */
   writeTools: ReadonlySet<string>;
   /** K5 고정 인자 — 글·문서 상한(서버 값)과 이어 붙일 세션으로 만든다({@code claudeAgentArgs}). */
-  args(input: { textMaxCharacters: number; documentsMax: number; resumeSessionId?: string; agentName?: string; readOnly?: boolean }): string[];
+  args(input: { textMaxCharacters: number; documentsMax: number; resumeSessionId?: string; agentName?: string; readOnly?: boolean;
+    autoRun?: string }): string[];
 }
 
 /**
@@ -36,9 +37,9 @@ export function claudeCodeAdapter(deps: ClaudeCodeDeps): AgentAdapter {
       }
       return claudeAuthFromJson(run.stdout, run.code, run.stderrTail, hasApiKeyVariable(deps.env));
     },
-    open: ({ conversationUuid, resumeRef, textMaxCharacters, documentsMax, agentName, readOnly = false }) =>
+    open: ({ conversationUuid, resumeRef, textMaxCharacters, documentsMax, agentName, readOnly = false, autoRun }) =>
       new ClaudeCodeSession(conversationUuid, resumeRef, agentName, readOnly,
-        deps.args({ textMaxCharacters, documentsMax, resumeSessionId: resumeRef, agentName, readOnly }), deps),
+        deps.args({ textMaxCharacters, documentsMax, resumeSessionId: resumeRef, agentName, readOnly, autoRun }), deps),
   };
 }
 

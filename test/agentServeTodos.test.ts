@@ -23,7 +23,7 @@ describe("ainecto agent serve — 에이전트 할 일(자동 실행 카드, KAN
       "send_auto_run_message", "send_auto_run_message", "kanban_list_cards", "create_comments", "report_work_progress",
       ...tools.tools().slice(10),
     ]);
-    expect(tools.calls[0]?.args).toEqual({ state: ["OPEN"], kinds: ["CARD_ASSIGNED", "DECISION_ANSWERED"], agent: "u-claude-code" });
+    expect(tools.calls[0]?.args).toEqual({ state: ["OPEN"], kinds: ["CARD_ASSIGNED", "DECISION_ANSWERED", "AUTO_PC_RUN"], agent: "u-claude-code" });
     expect(tools.calls[1]?.args).toEqual({ items: [{ todoId: "todo-1", action: "claim" }] });
     // ★request_review 는 부르지 않는다 — 승인은 주인이 웹에서(서버가 검토 요청을 대신 한다).
     expect(named(tools, "kanban_card_action").map((c) => c.args.action)).toEqual(["accept", "start"]);
@@ -325,6 +325,7 @@ describe("ainecto agent serve — 에이전트 할 일(자동 실행 카드, KAN
     await finish(w);
     const opens = w.server.calls.filter((c) => c.op === "open").map((c) => c.body);
     expect(opens.map((b) => [b.agents, b.features])).toEqual([
+      [[{ id: "claude-code", ready: true, name: "tester" }], ["stop", "todos", "room", "auto"]],
       [[{ id: "claude-code", ready: true, name: "tester" }], ["stop", "todos", "room"]],
       [[{ id: "claude-code", ready: true, name: "tester" }], ["stop", "todos"]],
       [[{ id: "claude-code", ready: true, name: "tester" }], ["stop"]],
@@ -337,7 +338,7 @@ describe("ainecto agent serve — 에이전트 할 일(자동 실행 카드, KAN
     const w = startServe({ todos: { tools, agentName: "tester" } });
     await until(() => named(tools, "list_agent_todos")[0]);
     await finish(w);
-    expect(w.server.calls.filter((c) => c.op === "open").map((c) => c.body.features)).toEqual([["stop", "todos", "room"]]);
+    expect(w.server.calls.filter((c) => c.op === "open").map((c) => c.body.features)).toEqual([["stop", "todos", "room", "auto"]]);
 
     const oldTools = new FakeTools();
     const old = startServe({ todos: { tools: oldTools, agentName: "tester" }, rejectTodos: true });
@@ -345,10 +346,11 @@ describe("ainecto agent serve — 에이전트 할 일(자동 실행 카드, KAN
     await finish(old);
     const opens = old.server.calls.filter((c) => c.op === "open").map((c) => c.body);
     expect(opens.map((b) => [b.agents, b.features])).toEqual([
+      [[{ id: "claude-code", ready: true, name: "tester" }], ["stop", "todos", "room", "auto"]],
       [[{ id: "claude-code", ready: true, name: "tester" }], ["stop", "todos", "room"]],
       [[{ id: "claude-code", ready: true, name: "tester" }], ["stop", "todos"]],
       [[{ id: "claude-code", ready: true, name: "tester" }], ["stop"]]]);
     expect(logRecords(old).filter((r) => r.event === "open_without_features").map((r) => r.features))
-      .toEqual([["features.room"], ["features.todos"]]);
+      .toEqual([["features.auto"], ["features.room"], ["features.todos"]]);
   });
 });

@@ -9,8 +9,8 @@ import { clip, replyForOutcome, stoppedReply, type AgentReply } from "./reply";
 import { usableEntry, type AgentSessionEntry, type AgentSessionMap, type AgentSessionWrite } from "./sessions";
 import { withDeadline } from "./child";
 import type { AgentRunLog } from "./runs";
-import { claimTodo, closeTodo, keepLease, resumeTodo, runTodo, TODO_KINDS, todosIn, type AgentTodo, type ClaimedTodo, type LeaseKeeper,
-  type TodoOutcome } from "./todoRun";
+import { AUTO_TODO_KIND, claimTodo, closeTodo, keepLease, resumeTodo, runAutoTodo, runTodo, TODO_KINDS, todosIn, type AgentTodo, type CardTodo, type ClaimedTodo,
+  type LeaseKeeper, type TodoOutcome } from "./todoRun";
 import { toolsAs, type AgentIdentity, type AgentTools } from "./tools";
 
 export interface AgentOffer {
@@ -74,13 +74,15 @@ export interface ServeResult {
  * todos = 에이전트 할 일(자동 실행 카드)을 가져간다 — 할 일을 받는 serve 만 싣는다({@link pcFeatures}). ★서버는 이것을 알린 연결만 자동 실행의
  * «켜짐»으로 본다(옛 CLI 는 Chat 만 되고 할 일을 안 가져간다 — KAN-1113 Edwin #1890).
  * room = Room 에서 부른 차례(offer kind ROOM)를 읽기만 세션으로 돌린다 — ★서버는 이것을 알린 연결에만 Room 차례를 넘긴다(옛 CLI 는 대기로 남는다).
+ * auto = Auto 의 PC 실행 회차(할 일 AUTO_PC_RUN)를 가져가 읽기만 차례로 돌린다(KAN-1915 C1) — ★서버는 이것을 알린 연결에만 Auto 를 맡긴다
+ * (안 알린 옛 CLI 는 «CLI 업데이트 필요»로 실패·끔). 할 일 길이라 todos 처럼 할 일을 받는 serve 만 싣는다.
  */
-export const PC_FEATURES = ["stop", "todos", "room"] as const;
+export const PC_FEATURES = ["stop", "todos", "room", "auto"] as const;
 type PcFeature = (typeof PC_FEATURES)[number];
 
-/** 이 serve 가 open 에 알릴 기능 — 할 일을 받지 않으면 todos 를 싣지 않는다(순수 함수). */
+/** 이 serve 가 open 에 알릴 기능 — 할 일을 받지 않으면 todos·auto 를 싣지 않는다(순수 함수). */
 export function pcFeatures(takesTodos: boolean): PcFeature[] {
-  return PC_FEATURES.filter((f) => f !== "todos" || takesTodos);
+  return PC_FEATURES.filter((f) => (f !== "todos" && f !== "auto") || takesTodos);
 }
 
 interface ServerLimits {
@@ -115,6 +117,11 @@ interface TurnJob {
   /** Room 차례(읽기만 세션 · Room 규칙 줄) — {@link AgentOffer.kind}. */
   kind?: "ROOM";
   requester?: AgentRoomCall;
+  /**
+   * Auto 차례(KAN-1915 C1) — 그 할 일 uuid. ★읽기만 세션 · 새 세션(재개 값 없음) · sessions.json 읽기·쓰기 0 · 브리지 {@code --auto-run}.
+   * 차례가 끝나면 세션을 내린다(범위가 그 회차와 함께 끝난다).
+   */
+  autoRun?: string;
 }
 
 const todoKey = (todoId: string) => `todo:${todoId}`;
@@ -151,9 +158,9 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
     + `(${error instanceof Error ? error.message : String(error)}). `
     + "Set a valid name with `ainecto init --agent NAME` (or delete .ainecto/agent.local), then run `ainecto start` again.";
   let opened: Record<string, unknown>;
-  let roomAccepted: boolean;
+  let accepted: readonly string[];
   try {
-    ({ opened, room: roomAccepted } = await openLink(deps, openAgentsBody(deps.agents, folderName)));
+    ({ opened, features: accepted } = await openLink(deps, openAgentsBody(deps.agents, folderName)));
   } catch (error) {
     if (nameRefused(error)) {
       deps.print(nameRefusedMessage(error));
@@ -168,7 +175,7 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
   const displayName = (id: AgentId) => deps.adapters.get(id)?.displayName ?? id;
   const names = deps.agents.map((a) => displayName(a.id)).join(" / ");
   // Room 문장은 ★서버가 받은 open 의 기능에 room 이 있을 때만(옛 서버는 room 을 빼고 연다 — 그 서버는 Room 차례를 보내지 않는다).
-  deps.print(roomAccepted
+  deps.print(accepted.includes("room")
     ? `${SERVE_CONNECTED_PREFIX}${deps.hostName}. Requests to «My agent» in AiNecto Chat and in project rooms now run in ${names} on this machine`
       + " (in rooms the agent can only read AiNecto). Press Ctrl+C to stop."
     : `${SERVE_CONNECTED_PREFIX}${deps.hostName}. Requests to «My agent» in AiNecto Chat now run in ${names} on this machine. Press Ctrl+C to stop.`);
@@ -179,6 +186,8 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
       + (r.error === "AGENT_LIMIT" ? " Archive an agent you no longer use in AiNecto, then run `ainecto start` again." : ""));
   }
   const todos = deps.todos && identities.length > 0 ? { tools: deps.todos.tools, runs: deps.todos.runs, identities } : undefined;
+  // ★Auto 회차는 서버가 받은 open 의 기능에 auto 가 있을 때만 묻는다(그 종류를 모르는 옛 서버에 kinds 로 보내지 않는다).
+  const todoKinds = TODO_KINDS.filter((kind) => kind !== AUTO_TODO_KIND || accepted.includes("auto"));
   if (todos) {
     deps.print(`Auto-run cards handed to ${identities.map((i) => `${displayName(i.agent)} (${i.name})`).join(" and ")} run here.`);
   } else if (deps.todos && refused.length === 0) {
@@ -201,7 +210,7 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
   /** 지금 Agent 에 들어간 차례(없으면 undefined) — 멈춤 지시가 이것을 멈춘다. */
   /** abort = 이 차례의 멈춤 신호 — 알림 조회를 끊는다(입력 전 멈춤 · 코드 리뷰 C2 r3). */
   let current: { key: string; session: AgentSession; abort: AbortController } | undefined;
-  /** ★로컬 잠금 — 지금 돌고 있거나 줄에 선 할 일의 카드(카드마다 하나 · serve 에 한 번에 하나). */
+  /** ★로컬 잠금 — 지금 돌고 있거나 줄에 선 할 일(serve 에 한 번에 하나 — 서버 할 일은 todoId · 다시 켜서 잇는 카드는 카드 uuid). */
   let todoInFlight: string | undefined;
   let wakeTodos: (() => void) | undefined;
 
@@ -328,7 +337,7 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
    * 다른 작성자가 파일에서 이겼으면(CAS) 그 승자로 다시 연다(옛 자식이 승자를 되돌리지 않게 · 코드 리뷰 C2 P1-3).
    */
   const sessionFor = async (adapter: AgentAdapter, conversationUuid: string, agentName: string | undefined, readOnly: boolean,
-    entry: AgentSessionEntry | undefined, owner: string | undefined): Promise<AgentSession> => {
+    entry: AgentSessionEntry | undefined, owner: string | undefined, autoRun: string | undefined): Promise<AgentSession> => {
     const existing = live.get(adapter.id);
     const s = existing?.session;
     const sameOwner = existing?.owner === undefined || owner === undefined || existing.owner === owner;   // 둘 다 알려지고 다를 때만 다르다
@@ -343,7 +352,7 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
     }
     const session = adapter.open({ conversationUuid, resumeRef: entry?.sessionId,
       textMaxCharacters: limits.textMaxCharacters, documentsMax: limits.documentsMax, ...(agentName ? { agentName } : {}),
-      ...(readOnly ? { readOnly } : {}) });
+      ...(readOnly ? { readOnly } : {}), ...(autoRun ? { autoRun } : {}) });
     live.set(adapter.id, { session, owner });
     return session;
   };
@@ -427,7 +436,8 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
             return reply;
           }
           try {
-            if (asked.known) {   // 주인을 모르면 읽지도 쓰지도 않는다(entryRev 없음 = 쓰기 0)
+            // 주인을 모르면 읽지도 쓰지도 않는다(entryRev 없음 = 쓰기 0) · ★Auto 차례도 읽지도 쓰지도 않는다(회차마다 새 세션 · 다른 대화 맥락 0)
+            if (asked.known && offer.autoRun === undefined) {
               const stored = await deps.sessions.read(offer, adapter.id);
               entryRev = stored.rev;
               entry = usableEntry(stored.entry, owner);
@@ -438,10 +448,13 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
           }
         }
         // ★Room 차례는 읽기만 세션(결재 11-27) — 세션 칸도 대화 종류로 가른다(sessions.SessionConversation · 같은 UUID 의 Connect 칸을 잇지 않는다).
-        session = adapter ? await sessionFor(adapter, offer.conversationUuid, offer.agentName, offer.kind === "ROOM", entry, owner) : undefined;
+        // ★Auto 차례도 읽기만 세션(Room 과 같은 readOnly) + 브리지 --auto-run.
+        session = adapter ? await sessionFor(adapter, offer.conversationUuid, offer.agentName, offer.kind === "ROOM" || offer.autoRun !== undefined,
+          entry, owner, offer.autoRun) : undefined;
       } finally {
         deps.log.write({ event: "agent_request", turnUuid: offer.turnUuid, todoId: offer.todoId, agent: offer.agent,
-          conversationUuid: offer.conversationUuid, pid: session?.pid ?? -1, textLength: offer.text.length });
+          conversationUuid: offer.conversationUuid, pid: session?.pid ?? -1, textLength: offer.text.length,
+          ...(offer.autoRun ? { autoRun: offer.autoRun } : {}) });
       }
       if (stopping.has(offer.key) || stopReason) {
         // 시작 전에 멈춤(그 차례 · serve 전체) — 돌리지 않는다 · 조회·입력·칸 쓰기 0(코드 리뷰 C2 r3 P1-1)
@@ -534,6 +547,11 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
       reply = { status: "FAILED", errorCode: "AGENT_INTERNAL", reply: clip(`The PC agent failed: ${failure}`, limits.textMaxCharacters), documentUuids: [] };
       return reply;
     } finally {
+      // ★Auto 차례의 세션은 그 회차 것 — 끝나면 내린다(브리지의 범위 머리글도 회차와 함께 끝난다 · 다음 차례가 이어받지 않는다).
+      if (offer.autoRun !== undefined && session && adapter) {
+        if (live.get(adapter.id)?.session === session) live.delete(adapter.id);
+        await session.close();
+      }
       const result = outcome?.kind === "result" ? outcome.result : undefined;
       deps.log.write({
         event: "agent_response",
@@ -585,11 +603,31 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
     }
   };
 
-  /** 할 일 한 건 — 같은 실행기(runTurn) · ★그 할 일 신원의 종류 어댑터 · 브리지 이름 = 그 신원. 끝나면 잠금을 풀고 할 일 줄을 깨운다. */
+  /**
+   * 할 일 한 건 — 같은 실행기(runTurn) · ★그 할 일 신원의 종류 어댑터 · 브리지 이름 = 그 신원. 끝나면 잠금을 풀고 할 일 줄을 깨운다.
+   * Auto 회차는 {@link runAutoTodo}(끝내기는 auto_run_finish 가 한다 — complete 는 서버가 거절) · 멈추면 놓는다.
+   */
   const runTodoJob = async (job: Extract<Job, { kind: "todo" }>) => {
     const t = todos!;
-    const { claimed, identity } = job;
+    const { claimed, identity, todo } = job;
     const runs = t.runs;
+    if (todo.kind === AUTO_TODO_KIND) {
+      let stopped = false;
+      try {
+        // 대화 키 = 할 일 uuid · 브리지 범위 = 그 할 일(서버가 이 차례의 읽기를 선택 프로젝트로 좁힌다).
+        stopped = !claimed || await runAutoTodo({ tools: toolsAs(t.tools, identity), log: deps.log, signal: stopController.signal,
+          runAgent: ({ todoId, text }) => runTurn({ key: todoKey(todoId), todoId, conversationUuid: todoId, agent: identity.agent, text,
+            agentName: identity.name, autoRun: todoId }) }, todo, claimed) === "stopped";
+      } catch {
+        // 이유는 todo_run_result 줄에 — 임대는 그대로 두어 끝나면 서버가 푼다.
+      } finally {
+        job.lease?.stop();
+      }
+      if (claimed && (stopReason || stopped)) await closeTodo(toolsAs(t.tools, identity), deps.log, claimed, "release");
+      todoInFlight = undefined;
+      wakeTodos?.();
+      return;
+    }
     let outcome: TodoOutcome | undefined;
     try {
       outcome = await runTodo({
@@ -601,7 +639,7 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
         signal: stopController.signal,
         runAgent: ({ todoId, conversationUuid, text }) =>
           runTurn({ key: todoKey(todoId), todoId, conversationUuid, agent: identity.agent, text, agentName: identity.name }),
-      }, job.todo);
+      }, todo);
     } catch {
       // 이유는 todo_run_result 줄에 — 임대(또는 runs.json 줄)는 그대로 두어 다시 가져간다.
     } finally {
@@ -650,12 +688,12 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
     let after: string | undefined;
     do {
       const page = todosIn(await tools.call("list_agent_todos",
-        { state: ["OPEN"], kinds: [...TODO_KINDS], agent: identity.agentUuid, ...(after ? { after } : {}) }));
+        { state: ["OPEN"], kinds: todoKinds, agent: identity.agentUuid, ...(after ? { after } : {}) }));
       for (const todo of page.items) {
         if (stopReason) return false;
         const claimed = await claimTodo(tools, deps.log, todo);
         if (!claimed) continue;
-        todoInFlight = todo.cardUuid;
+        todoInFlight = todo.todoId;
         const lease = keepLease(tools, deps.log, claimed, () => requestStop(todoKey(todo.todoId)));
         queue.push({ kind: "todo", todo, identity, claimed, lease });
         wakeWorker?.();
@@ -671,7 +709,7 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
     if (!todos) return;
     // 이 PC 가 돌다 끊긴 카드(runs.json) 먼저 — 그 카드를 돌던 종류의 신원으로. 잇는지는 runTodo 가 서버의 지금 카드로 판정한다.
     // 그 종류의 신원이 지금 없으면(그 Agent 를 못 씀) 줄을 그대로 두고 건너뛴다.
-    let resumes: Array<{ todo: AgentTodo; identity: ServeIdentity }> = [];
+    let resumes: Array<{ todo: CardTodo; identity: ServeIdentity }> = [];
     try {
       resumes = todos.runs ? (await todos.runs.load()).flatMap((entry) => {
         const identity = todos.identities.find((i) => i.agent === (entry.agent ?? todos.identities[0]?.agent));
@@ -750,11 +788,11 @@ function serverLimits(value: unknown): ServerLimits {
 /**
  * link 를 연다 — 이 CLI 의 기능(features)을 알린다. ★옛 서버는 open 본문이 닫혀 있어 features 를 400 INVALID 로 거절한다 → 그때만
  * features 없이 한 번 더 연다(옛 서버는 멈춤 지시를 보내지 않는다).
- * ★가장 새 칸 room(Room R1 전 서버는 모른다)을 맨 먼저 뺀다 — 아니면 그 서버에서 stop·todos 까지 빠진다. room 을 뺀 연결에는 서버가
- * Room 차례를 넘기지 않는다(그 서버에는 Room 차례가 없다).
- * @return 서버의 open 응답 + {@code room} = 받아 준 시도의 기능에 room 이 있었나(시작 줄이 서버 응답과 맞게).
+ * ★가장 새 칸부터 뺀다 — auto(KAN-1915 C1 전 서버는 모른다) 다음 room(Room R1 전 서버는 모른다). 아니면 그 서버에서 stop·todos 까지 빠진다.
+ * 뺀 기능의 차례는 서버가 넘기지 않는다(그 서버에는 그 차례가 없다).
+ * @return 서버의 open 응답 + {@code features} = 받아 준 시도의 기능(시작 줄·Auto 할 일 묻기가 서버 응답과 맞게).
  */
-async function openLink(deps: ServeDeps, allAgents: ReadonlyArray<Record<string, unknown>>): Promise<{ opened: Record<string, unknown>; room: boolean }> {
+async function openLink(deps: ServeDeps, allAgents: ReadonlyArray<Record<string, unknown>>): Promise<{ opened: Record<string, unknown>; features: string[] }> {
   const base = { hostName: deps.hostName, cliVersion: deps.cliVersion };
   // ★open 본문의 agents[].id 는 서버가 닫힌 목록(AgentKind)으로 거른다 — 이 종류를 모르는 서버는 open 전체를 400 INVALID 로 거절한다.
   //   그래서 맨 처음 한 번만 다 싣고, 거절되면 이 종류를 빼고 아래 단계를 밟는다(그 서버는 이 종류의 요청을 보내지 않는다).
@@ -763,7 +801,8 @@ async function openLink(deps: ServeDeps, allAgents: ReadonlyArray<Record<string,
   const named = agents.some((a) => a.name !== undefined);
   const unnamed = agents.map(({ name: _name, ...rest }) => rest);
   const features = pcFeatures(deps.todos !== undefined);
-  const roomless = features.filter((f) => f !== "room");
+  const autoless = features.filter((f) => f !== "auto");
+  const roomless = autoless.filter((f) => f !== "room");
   const older = roomless.filter((f) => f !== "todos");
   // 옛 서버는 open 본문이 닫혀 있다 — 모르는 칸(features 의 todos · agents[].name · features)은 400 INVALID. 새 칸부터 하나씩 덜어 다시 연다.
   // todos 를 모르는 서버는 할 일 신원은 주더라도 자동 실행 대상을 가리지 않는다 — 그때도 할 일은 받는다(그 서버가 예전처럼 맡긴다).
@@ -779,14 +818,19 @@ async function openLink(deps: ServeDeps, allAgents: ReadonlyArray<Record<string,
     { body: { ...base, agents: unnamed }, dropped: "features" },
   ];
   const [first, ...rest] = steps;
-  const attempts = [{ body: { ...first!.body, features } }, { ...first!, dropped: "features.room" }, ...rest];
+  const attempts = [
+    { body: { ...first!.body, features } },
+    ...(autoless.length < features.length ? [{ body: { ...first!.body, features: autoless }, dropped: "features.auto" }] : []),
+    { ...first!, dropped: "features.room" },
+    ...rest,
+  ];
   for (let i = 0; ; i += 1) {
     const attempt = attempts[i]!;
     if (attempt.dropped) deps.log.write({ event: "open_without_features", features: [attempt.dropped] });
     try {
       const opened = await deps.http.call("open", attempt.body);
       const sent = attempt.body.features;
-      return { opened, room: Array.isArray(sent) && sent.includes("room") };
+      return { opened, features: Array.isArray(sent) ? sent.map(String) : [] };
     } catch (error) {
       const old = error instanceof AgentCallError && error.status === 400 && error.code === "INVALID";
       if (!old || i === attempts.length - 1) throw error;

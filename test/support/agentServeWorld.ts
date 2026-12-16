@@ -67,6 +67,8 @@ export class FakeServer implements AgentHttp {
   unknownAgentIds: string[] = [];
   /** features 의 room 을 모르는 서버(400 INVALID — Room R1 전 · 11-27 운영). */
   rejectRoom = false;
+  /** features 의 auto 를 모르는 서버(400 INVALID — KAN-1915 C1 전). */
+  rejectAuto = false;
 
   /** @param oldServer 옛 서버 — open 본문이 닫혀 있어 features 를 400 INVALID 로 거절한다. */
   constructor(private readonly oldServer = false, private readonly pollHoldSeconds = 20) {}
@@ -134,6 +136,9 @@ export class FakeServer implements AgentHttp {
       const sent = (Array.isArray(body.agents) ? body.agents : []) as Array<Record<string, unknown>>;
       if (sent.some((a) => this.unknownAgentIds.includes(String(a.id)))) throw new AgentCallError("Invalid request body.", "open", 400, "INVALID");
       if (this.rejectNames && sent.some((a) => a.name !== undefined)) throw new AgentCallError("Invalid request body.", "open", 400, "INVALID");
+      if (this.rejectAuto && Array.isArray(body.features) && body.features.includes("auto")) {
+        throw new AgentCallError("Invalid request body.", "open", 400, "INVALID");
+      }
       if (this.rejectRoom && Array.isArray(body.features) && body.features.includes("room")) {
         throw new AgentCallError("Invalid request body.", "open", 400, "INVALID");
       }
@@ -233,6 +238,8 @@ export interface WorldOptions {
   rejectTodos?: boolean;
   /** features 의 room 을 모르는 서버(Room R1 전). */
   rejectRoom?: boolean;
+  /** features 의 auto 를 모르는 서버(KAN-1915 C1 전) — 기본: room·todos·이름을 모르는 서버면 auto 도 모른다. */
+  rejectAuto?: boolean;
   /** open 에 실을 빌드 식별(없으면 싣지 않는다). */
   cliBuild?: string;
   /** cliBuild 를 모르는 서버. */
@@ -265,6 +272,7 @@ export function startServe(options: WorldOptions = {}): World {
   server.rejectNames = options.rejectNames ?? false;
   server.rejectTodos = options.rejectTodos ?? false;
   server.rejectRoom = options.rejectRoom ?? false;
+  server.rejectAuto = options.rejectAuto ?? (server.rejectRoom || (options.rejectTodos ?? false) || (options.rejectNames ?? false));
   server.rejectBuild = options.rejectBuild ?? false;
   server.unknownAgentIds = options.unknownAgentIds ?? [];
   const stop = new AbortController();
@@ -276,16 +284,19 @@ export function startServe(options: WorldOptions = {}): World {
   const all: AgentAdapter[] = [
     // 가짜 Agent 가 받은 인자 = 브리지 이름(할 일 차례만) + 재개 값 — 시험이 «누구로 붙었나»를 본다.
     // 읽기만 세션(Room 차례)이면 «--read-only» 를 싣는다 — 시험이 «어느 세션이 읽기만인가»를 본다(실제 인자는 agentAdapterArgs 시험).
-    claudeCodeAdapter({ ...shared, args: ({ resumeSessionId, agentName, readOnly }) =>
-      [...(agentName ? ["--agent", agentName] : []), ...(resumeSessionId ? ["--resume", resumeSessionId] : []), ...(readOnly ? ["--read-only"] : [])] }),
+    // Auto 차례면 «--auto-run <할 일>» 을 싣는다 — 시험이 «어느 세션의 브리지가 회차 범위를 싣나»를 본다(실제 인자는 autoRunBridge 시험).
+    claudeCodeAdapter({ ...shared, args: ({ resumeSessionId, agentName, readOnly, autoRun }) =>
+      [...(agentName ? ["--agent", agentName] : []), ...(resumeSessionId ? ["--resume", resumeSessionId] : []), ...(readOnly ? ["--read-only"] : []),
+        ...(autoRun ? ["--auto-run", autoRun] : [])] }),
     // 운영(agentCommand)과 같은 인자 — 할 일 차례의 이름·읽기만은 브리지 인자 안 «--agent»·«--read-only»(Codex 명령 끝에 붙이면 실제 codex 0.171.0 이 거절한다).
     // 가짜 Codex 가 진짜처럼 사용자 설정과 합친다(KAN-1617).
-    codexAdapter({ ...shared, appServerArgs: (agentName, readOnly) =>
-      codexAppServerArgs(ainectoBridge("node", "/x/ainecto.js", "https://dev.ainecto.com/mcp", agentName, readOnly), []), clientVersion: "0.0.0" }),
+    codexAdapter({ ...shared, appServerArgs: (agentName, readOnly, autoRun) =>
+      codexAppServerArgs(ainectoBridge("node", "/x/ainecto.js", "https://dev.ainecto.com/mcp", agentName, readOnly, autoRun), []), clientVersion: "0.0.0" }),
     antigravityAdapter({ spawnImpl: options.unkillableAgy ? unkillableAgySpawn(options.unkillableAgy) : fakeSpawn, env: shared.env, home: join(dir, "home"), log, writeTools: WRITE_TOOLS,
       tools: [...WRITE_TOOLS, "search"].map((name) => ({ name })), workDir: (name) => join(dir, "app", "antigravity", name ?? "chat"),
       // 브리지 설정은 운영 함수 그대로(읽기만 세션이면 --read-only) — 가짜 agy 가 차례마다 받은 설정을 남긴다.
-      mcpConfig: (name, readOnly) => antigravityMcpConfig(ainectoBridge("node", "ainecto.js", "http://127.0.0.1/mcp", name, readOnly)), schema: agentReplySchema }),
+      mcpConfig: (name, readOnly, autoRun) => antigravityMcpConfig(ainectoBridge("node", "ainecto.js", "http://127.0.0.1/mcp", name, readOnly, autoRun)),
+      schema: agentReplySchema }),
   ];
   const installed = options.installed ?? ["claude-code"];
   const adapters = new Map(all.filter((a) => installed.includes(a.id)).map((a) => [a.id, a] as const));
