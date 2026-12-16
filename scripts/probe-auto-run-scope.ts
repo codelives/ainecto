@@ -108,8 +108,10 @@ async function main(): Promise<void> {
       check(`② out-of-scope get_document ${doc}`, "403 PROJECT_PERMISSION_DENIED",
         await call(scoped, "get_document", { uuid: doc }), denied("PROJECT_PERMISSION_DENIED"));
     }
-    check(`③ search_documents «${args.outMarker}»`, "no out-marker in result",
-      await call(scoped, "search_documents", { q: args.outMarker }), (a) => a.kind === "ok" && !a.text.includes(args.outMarker));
+    // 응답은 질의어를 그대로 돌려준다(query) — 표식 글자가 아니라 범위 밖 문서 uuid 가 결과에 없는지를 본다
+    check(`③ search_documents «${args.outMarker}»`, "no out-of-scope document in result",
+      await call(scoped, "search_documents", { q: args.outMarker }),
+      (a) => a.kind === "ok" && !args.outDocs.some((doc) => a.text.includes(doc)));
     check(`③ search_documents «${args.inMarker}»`, "ok, mentions in-doc",
       await call(scoped, "search_documents", { q: args.inMarker }), (a) => a.kind === "ok" && a.text.includes(args.inDoc));
     check("④ list_workspaces", "ok (one workspace — partial view)", await call(scoped, "list_workspaces", {}), (a) => a.kind === "ok");
