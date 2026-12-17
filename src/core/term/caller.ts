@@ -57,22 +57,28 @@ export function matchCaller<T extends { pid: number; started: string | undefined
   return { ok: false, reason: "outside" };
 }
 
-/** 바깥 — 이 연결을 낸 프로세스의 계보. 판정할 수 없으면 TERM_MAIL_CALLER_UNVERIFIED. */
+/** 바깥 — 이 연결을 낸 프로세스의 계보. 판정할 수 없으면 TERM_MAIL_CALLER_UNVERIFIED(어느 단계에서 왜 — 사유를 글에 싣는다: 로그에 남는다). */
 export async function callerLineage(socket: Socket): Promise<LineageEntry[]> {
   // 둘은 서로 기다리지 않는다(Windows 는 둘 다 powershell 이라 차례로 하면 응답 기한을 많이 먹는다) — 연결 상대는 이미 살아 있어 표에 있다.
-  const [pid, table] = await Promise.all([peerPid(socket), processTable(undefined, DAEMON_RESPONSE_TIMEOUT_MS)]);
-  if (pid === undefined) {
-    throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "Could not tell which process is calling on this OS, so no mailbox is opened.");
+  const [peer, table] = await Promise.all([peerPid(socket), processTable(undefined, DAEMON_RESPONSE_TIMEOUT_MS)]);
+  if (!peer.ok) {
+    throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", `Could not tell which process is calling on this OS, so no mailbox is opened (peer lookup: ${peer.reason}).`);
   }
-  const lineage = table === undefined ? [] : lineageOf(parseProcessTable(table), pid);
+  if (!table.ok) {
+    throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", `Could not read the calling process and its parents, so no mailbox is opened (process table: ${table.reason}).`);
+  }
+  const lineage = lineageOf(parseProcessTable(table.text), peer.pid);
   if (lineage.length === 0) {
-    throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "Could not read the calling process and its parents, so no mailbox is opened.");
+    throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", `Could not read the calling process and its parents, so no mailbox is opened (pid ${peer.pid} is not in the process table).`);
   }
   return lineage;
 }
 
-/** holder — 지금 그 pid 의 생성 시각(없거나 모르면 undefined). 세션 등록 때와 우편 처리 직전에 같은 프로세스인지 본다. */
-export async function processStarted(pid: number): Promise<string | undefined> {
+/** holder — 지금 그 pid 의 생성 시점. 없거나 모르면 started 없이 사유만(세션 등록 뒤 첫 확인 때와 우편 처리 직전에 같은 프로세스인지 본다). */
+export async function processStarted(pid: number): Promise<{ started?: string; reason?: string }> {
+  if (pid <= 0) return { reason: `pid ${pid} is not known yet` };
   const table = await processTable(pid, DAEMON_RESPONSE_TIMEOUT_MS);
-  return table === undefined ? undefined : parseProcessTable(table).get(pid)?.started;
+  if (!table.ok) return { reason: `process table: ${table.reason}` };
+  const started = parseProcessTable(table.text).get(pid)?.started;
+  return started === undefined ? { reason: `pid ${pid} is not running` } : { started };
 }

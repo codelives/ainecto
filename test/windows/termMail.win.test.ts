@@ -10,7 +10,14 @@ import { alive, cli, forceKill, LONG, ok, outerPid, rig, ROOT, TSX, until, useWi
  */
 let counter = 0;
 
-type Mail = { ok: true; data: Record<string, unknown> } | { ok: false; code: string; stdout: string };
+type Mail = { ok: true; data: Record<string, unknown> } | { ok: false; code: string; message: string; stdout: string };
+
+/** 실패 진단 — 바깥·holder 로그의 실패 줄 끝부분(사유 코드·글만 있다 · 본문·비밀값은 로그에 없다). CI 로그에서 원인을 바로 읽게. */
+async function diagnostics(): Promise<string> {
+  const tails = await Promise.all([rig.paths.log, rig.paths.holderLog].map(async (log) => (await readFile(log, "utf8").catch(() => ""))
+    .split("\n").filter((line) => /"ok":false|error|crash|exit/i.test(line)).slice(-8).join("\n")));
+  return `\n--- daemon.log ---\n${tails[0]}\n--- holder.log ---\n${tails[1]}`;
+}
 
 /** 세션 안의 cmd 에서 `ainecto term mail … --json` 을 한 번 친다 — 표준 입력·출력은 파일로. */
 async function inside(session: string, args: string[], body?: string): Promise<Mail> {
@@ -27,12 +34,13 @@ async function inside(session: string, args: string[], body?: string): Promise<M
     expect(stdout.trim().split("\n")).toHaveLength(1);
     return { ok: true, data: (JSON.parse(stdout) as { data: Record<string, unknown> }).data };
   }
-  return { ok: false, code: (JSON.parse(readFileSync(file("err"), "utf8")) as { error: { code: string } }).error.code, stdout };
+  const error = (JSON.parse(readFileSync(file("err"), "utf8")) as { error: { code: string; message: string } }).error;
+  return { ok: false, code: error.code, message: error.message, stdout };
 }
 
 async function stored(session: string, args: string[], body?: string): Promise<Record<string, unknown>> {
   const result = await inside(session, args, body);
-  if (!result.ok) throw new Error(`term mail ${args.join(" ")} failed: ${result.code}`);
+  if (!result.ok) throw new Error(`term mail ${args.join(" ")} failed: ${result.code} — ${result.message}${await diagnostics()}`);
   return result.data;
 }
 

@@ -200,8 +200,11 @@ class Holder {
   private manifestWrite: Promise<void> = Promise.resolve();
   private infoWrite: Promise<void> = Promise.resolve();
   private endedWrite: Promise<void> = Promise.resolve();
-  /** 세션 PTY 자식의 생성 시각 — 등록 때 한 번 잰다(우편 호출자 판정 · caller.ts). 모르면 undefined → 그 세션의 판정은 거절된다. */
-  private readonly processStarts = new WeakMap<TermSession, Promise<string | undefined>>();
+  /**
+   * 세션 PTY 자식의 생성 시점 — 그 pid 가 처음 보일 때 한 번 잰다(우편 호출자 판정 · caller.ts). 보통은 등록 때이고, Windows ConPTY 는
+   * 생성 직후 pid 가 0 이라(node-pty 가 연결을 마친 뒤에 채움) 첫 우편 확인 때다. 모르면 started 없음 → 그 세션의 판정은 거절된다.
+   */
+  private readonly processStarts = new WeakMap<TermSession, { pid: number; probe: Promise<{ started?: string; reason?: string }> }>();
   /** 책을 못 읽은 동안 ack 한 instance — 다시 읽은 파일에서 되살리지 않는다. */
   private readonly endedAcked = new Set<string>();
   private resolveFinished: (code: number) => void = () => undefined;
@@ -619,17 +622,38 @@ class Holder {
     if (!caller) {
       throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "The term daemon did not identify the calling process, so no mailbox is opened.");
     }
-    const live = await Promise.all([...this.sessions.values()].map(async (session) => ({ session, pid: session.info().pid,
-      started: await this.processStarts.get(session) })));
+    const live = await Promise.all([...this.sessions.values()].map(async (session) => {
+      const pid = session.info().pid;
+      const probe = await this.processStart(session, pid);
+      return { session, pid, started: probe.started, reason: probe.reason };
+    }));
     const match = matchCaller(caller, live);
+    // 사유(pid·생성 시점·조회 실패)는 오류 글로 — holder 로그·바깥 로그에 남아 로그만 보고 어느 단계인지 말할 수 있다.
     if (!match.ok && match.reason === "outside") {
       throw new TermError("TERM_MAIL_NOT_IN_SESSION", "This command is not running inside a session of this term holder, so it has no mailbox. "
-        + "Run it from a shell or an agent inside `ainecto term`.");
+        + `Run it from a shell or an agent inside \`ainecto term\` (caller ${caller.map((entry) => entry.pid).join("<")}; sessions ${live.map((entry) => entry.pid).join(",")}).`);
     }
-    if (match.ok && await processStarted(match.session.pid) === match.session.started && this.sessions.get(match.session.session.name) === match.session.session) {
+    if (!match.ok) {
+      const entry = live.find((candidate) => caller.some((step) => step.pid === candidate.pid));
+      throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "The session this command runs in could not be confirmed, so no mailbox is opened "
+        + `(session pid ${entry?.pid}: ${entry?.reason ?? `started ${entry?.started}, caller saw ${caller.find((step) => step.pid === entry?.pid)?.started}`}).`);
+    }
+    const now = await processStarted(match.session.pid);
+    if (now.started === match.session.started && this.sessions.get(match.session.session.name) === match.session.session) {
       return match.session.session;
     }
-    throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "The session this command runs in changed or ended while it was being checked, so no mailbox is opened.");
+    throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "The session this command runs in changed or ended while it was being checked, so no mailbox is opened "
+      + `(recheck of pid ${match.session.pid}: ${now.reason ?? `started ${now.started}, recorded ${match.session.started}`}).`);
+  }
+
+  /** 그 세션 PTY 자식의 생성 시점 — pid 가 바뀌었거나(0 → 실제 pid) 아직 안 쟀으면 지금 잰다. */
+  private processStart(session: TermSession, pid: number): Promise<{ started?: string; reason?: string }> {
+    let record = this.processStarts.get(session);
+    if (record?.pid !== pid) {
+      record = { pid, probe: processStarted(pid) };
+      this.processStarts.set(session, record);
+    }
+    return record.probe;
   }
 
   /**
@@ -669,7 +693,7 @@ class Holder {
         computing,
       );
       this.sessions.set(entry.name, session);
-      this.processStarts.set(session, processStarted(session.info().pid));
+      void this.processStart(session, session.info().pid);
       this.notifySessions();
       this.log.write({ event: "session_start", name: entry.name, pid: session.info().pid, cwd: entry.cwd, shell: entry.command === null });
       return session;
