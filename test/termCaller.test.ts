@@ -2,7 +2,7 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { processTable } from "../src/core/os/launch";
+import { processTable, windowsProcessTableScript } from "../src/core/os/launch";
 import { lineageOf, matchCaller, parseProcessTable } from "../src/core/term/caller";
 import { parsePeerCredentials, peerPid } from "../src/core/term/ipc";
 
@@ -71,9 +71,19 @@ describe("연결 상대 — 운영체제가 그 연결에 붙인 값만(P0-4: �
     expect(parsePeerCredentials("9 1000 1000", "linux", undefined)).toBeUndefined();
   });
 
+  it("Windows GetNamedPipeClientProcessId — pid 하나뿐인 출력만(0 = 못 읽음)", () => {
+    expect(parsePeerCredentials("4242", "win32", undefined)).toBe(4242);
+    for (const bad of ["", "0", "4242 1", "Add-Type : error", "4242\r\n9"]) expect(parsePeerCredentials(bad, "win32", undefined)).toBeUndefined();
+  });
+
   it("다른 플랫폼은 이 출력으로 판정하지 않는다", () => {
-    expect(parsePeerCredentials("4242", "win32", undefined)).toBeUndefined();
     expect(parsePeerCredentials("4242", "freebsd", 501)).toBeUndefined();
+  });
+
+  it("Windows 프로세스 표 스크립트 — pid 를 주면 그 하나만 · 부모가 자식보다 늦게 생겼으면(재사용된 pid) 부모를 0 으로 끊는다", () => {
+    expect(windowsProcessTableScript(42)).toContain("-Filter 'ProcessId = 42'");
+    expect(windowsProcessTableScript(undefined)).not.toContain("-Filter");
+    expect(windowsProcessTableScript(undefined)).toContain("$born[$parent] -gt $born[$id]) { $parent = 0 }");
   });
 });
 
