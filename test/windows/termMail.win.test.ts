@@ -12,10 +12,13 @@ let counter = 0;
 
 type Mail = { ok: true; data: Record<string, unknown> } | { ok: false; code: string; message: string; stdout: string };
 
-/** 실패 진단 — 바깥·holder 로그의 실패 줄 끝부분(사유 코드·글만 있다 · 본문·비밀값은 로그에 없다). CI 로그에서 원인을 바로 읽게. */
+/**
+ * 실패 진단 — 바깥·holder 로그의 끝 줄들을 거르지 않고(bad_message·daemon_stop 처럼 «실패» 낱말이 없는 줄도 원인이다).
+ * 로그에는 사유 코드·글·길이만 있다(본문·비밀값 없음). CI 로그에서 원인을 바로 읽게.
+ */
 async function diagnostics(): Promise<string> {
   const tails = await Promise.all([rig.paths.log, rig.paths.holderLog].map(async (log) => (await readFile(log, "utf8").catch(() => ""))
-    .split("\n").filter((line) => /"ok":false|error|crash|exit/i.test(line)).slice(-8).join("\n")));
+    .split("\n").filter((line) => line.length > 0).slice(-12).join("\n")));
   return `\n--- daemon.log ---\n${tails[0]}\n--- holder.log ---\n${tails[1]}`;
 }
 

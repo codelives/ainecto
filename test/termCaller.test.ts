@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { processTable, windowsProcessTableScript, type Probe } from "../src/core/os/launch";
 import { lineageOf, matchCaller, parseProcessTable } from "../src/core/term/caller";
 import { parsePeerCredentials, peerPid } from "../src/core/term/ipc";
+import { parseClientMessage } from "../src/core/term/protocol";
 
 /**
  * 우편 호출자 판정(term 우편함 04 · 설계 «2 주소와 접근 범위») — 설계 «11» ‘주소’ 줄의 순수한 부분.
@@ -37,6 +38,17 @@ describe("프로세스 표와 계보", () => {
     expect(lineageOf(table, 900).map((entry) => entry.pid)).toEqual([900, 901]);
     expect(lineageOf(table, 4242)).toEqual([]);
     expect(lineageOf(table, 720)[0]).toEqual({ pid: 720, started: "Thu Dec 17 06:10:09 2026" });
+  });
+
+  it("pid 0 은 계보에 넣지 않는다 — Windows 는 부모를 끊을 때 0, System 의 부모도 0(holder 말은 pid ≥ 1 만 받는다 → 넣으면 연결이 끊긴다)", () => {
+    const windows = parseProcessTable(["0 0 1", "4 0 2", "300 4 3", "900 777 9", "777 0 5"].join("\n"));
+    expect(lineageOf(windows, 300).map((entry) => entry.pid)).toEqual([300, 4]);
+    expect(lineageOf(windows, 900).map((entry) => entry.pid)).toEqual([900, 777]);
+    expect(lineageOf(windows, 0)).toEqual([]);
+    // 끊기는 까닭 — pid 0 이 실린 줄은 holder 가 «모양이 틀린 줄»로 보고 답 없이 연결을 닫는다(TERM_DAEMON_GONE).
+    expect(() => parseClientMessage(JSON.stringify({ id: "r", op: "mail-status", caller: [{ pid: 300, started: "3" }, { pid: 0, started: "1" }] })))
+      .toThrow(expect.objectContaining({ code: "TERM_BAD_REQUEST" }));
+    expect(parseClientMessage(JSON.stringify({ id: "r", op: "mail-status", caller: lineageOf(windows, 300) }))).toMatchObject({ op: "mail-status" });
   });
 });
 

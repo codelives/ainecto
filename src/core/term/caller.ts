@@ -28,11 +28,14 @@ export function parseProcessTable(text: string): Map<number, { ppid: number; sta
   return table;
 }
 
-/** pid 부터 위로 — 표에 없는 부모·고리에서 멈춘다. 순수 함수. */
+/**
+ * pid 부터 위로 — 표에 없는 부모·고리·pid 0 에서 멈춘다. 순수 함수.
+ * ★pid 0 은 프로세스가 아니다(Windows 의 System Idle · System 의 부모 · 끊은 부모) — 계보에 넣으면 holder 가 그 줄을 거절하고 답 없이 연결을 닫는다.
+ */
 export function lineageOf(table: ReadonlyMap<number, { ppid: number; started: string }>, pid: number): LineageEntry[] {
   const lineage: LineageEntry[] = [];
   const seen = new Set<number>();
-  for (let current = pid; !seen.has(current); ) {
+  for (let current = pid; current > 0 && !seen.has(current); ) {
     const row = table.get(current);
     if (!row) break;
     seen.add(current);

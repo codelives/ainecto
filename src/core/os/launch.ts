@@ -460,10 +460,10 @@ function powershellArgs(script: string): string[] {
   return ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(wrapped, "utf16le").toString("base64")];
 }
 
-/** Windows 프로세스 표 스크립트 — `pid 부모 생성틱` 줄들(순수). pid 를 주면 그 하나. 생성 시각이 없는 줄(System Idle 등)은 뺀다. */
+/** Windows 프로세스 표 스크립트 — `pid 부모 생성틱` 줄들(순수). pid 를 주면 그 하나. pid 0(System Idle)·생성 시각이 없는 줄은 뺀다. */
 export function windowsProcessTableScript(pid: number | undefined): string {
   return [
-    `$rows = @(Get-CimInstance -ClassName Win32_Process${pid === undefined ? "" : ` -Filter 'ProcessId = ${Math.trunc(pid)}'`} | Where-Object { $_.CreationDate })`,
+    `$rows = @(Get-CimInstance -ClassName Win32_Process${pid === undefined ? "" : ` -Filter 'ProcessId = ${Math.trunc(pid)}'`} | Where-Object { $_.CreationDate -and $_.ProcessId -gt 0 })`,
     "$born = @{}",
     "foreach ($p in $rows) { $born[[uint32]$p.ProcessId] = $p.CreationDate.ToUniversalTime().Ticks }",
     "foreach ($p in $rows) {",
