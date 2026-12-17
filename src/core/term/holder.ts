@@ -347,11 +347,23 @@ class Holder {
     if (message.op === "in" || message.op === "resize") {
       // 흐름 줄은 답이 없다 — 임대 없는 연결의 것은 버린다(넘기기 뒤 옛 바깥이 남긴 입력).
       if (!this.leased(connection)) return;
-      if (message.op === "in") connection.attachedTo?.input(connection, Buffer.from(message.d, "base64"));
+      if (message.op === "in") this.input(connection, Buffer.from(message.d, "base64"));
       else connection.attachedTo?.resizeFrom(connection, message.cols, message.rows);
       return;
     }
     void this.request(connection, message);
+  }
+
+  /**
+   * 붙은 연결의 날것 입력 — 답이 없는 흐름이라, 세션이 거절하면(대기 상한·세션 끝) 바이트를 중간에서 버리고 잇지 않고 그 연결을 명시적으로 닫는다
+   * (입력 큐 설계 «3.4 수명·상한»). 사용자 터미널은 끊김으로 알게 된다.
+   */
+  private input(connection: HolderConnection, bytes: Buffer): void {
+    const session = connection.attachedTo;
+    session?.input(connection, bytes).catch((error: unknown) => {
+      this.log.write({ event: "detach", conn: connection.id, name: session.name, reason: `input refused: ${errorCode(error)}` });
+      connection.end();
+    });
   }
 
   /** 요청 1줄 + 응답 1줄 — 응답 줄은 성공·실패·RETRY 어느 경우에도 반드시 남는다(실행 원칙 3). */

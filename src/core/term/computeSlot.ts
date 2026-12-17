@@ -100,6 +100,7 @@ export async function runCheck(module: ComputeModule, check: ComputeCheck): Prom
       ...Object.entries(check.keys ?? {}).map(([name, bytes]) => differs(`key ${name}`, module.key(view, name) ?? null, bytes)),
       check.paste && differs("paste", module.paste(view, check.paste.text), check.paste.bytes),
       check.reset !== undefined ? differs("reset", module.reset(view), check.reset) : undefined,
+      check.prompt !== undefined ? differs("prompt", module.prompt(view), check.prompt) : undefined,
     ];
     return problems.find((problem): problem is string => typeof problem === "string");
   } catch (error) {
@@ -117,7 +118,7 @@ function moduleShapeProblem(candidate: unknown): string | undefined {
   }
   if (!Array.isArray(value.needs) || !value.needs.every((need) => typeof need === "string")) return "the module has no needs list";
   if (!Array.isArray(value.checks)) return "the module has no checks";
-  for (const fn of ["read", "readStyled", "modes", "key", "paste", "reset"]) {
+  for (const fn of ["read", "readStyled", "modes", "key", "paste", "reset", "prompt"]) {
     if (typeof value[fn] !== "function") return `the module has no ${fn}()`;
   }
   return undefined;

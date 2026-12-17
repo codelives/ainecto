@@ -85,6 +85,11 @@ export class ProgramStatus {
         return "blocked";
       }
     }
+    return this.rootState();
+  }
+
+  /** 루트(id 없음)의 상태만 — 직접 입력 보호가 «새 루트 턴»을 본다(inputQueue.ts). 하위 id 는 보지 않는다. */
+  rootState(): AgentState {
     return this.records.get("") ?? "unknown";
   }
 

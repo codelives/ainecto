@@ -8,6 +8,7 @@ import type { IPty } from "node-pty";
 import { defaultShellCommand, planLaunch } from "../os/launch";
 import { compute as builtInCompute, type ComputeModule, type ComputeView, type ScreenModes } from "./compute";
 import { TermError } from "./errors";
+import { InputQueue } from "./inputQueue";
 import { ProgramStatus, type AgentState } from "./programStatus";
 import type { SessionKind, TermEvent } from "./protocol";
 import { QueryFilter, type BoundaryEvent } from "./queryFilter";
@@ -110,6 +111,11 @@ export class TermSession {
   private readonly boundary = new QueryFilter((event) => this.observeBoundary(event));
   /** 앱 상태 — 세션 경계가 끝낸 시퀀스만 본다. */
   private readonly status = new ProgramStatus();
+  /**
+   * 입력 실행자(inputQueue.ts) — send·key·attach raw·시스템 항목의 PTY 쓰기 순서를 여기 한 곳이 정한다.
+   * ★PTY 에 쓰는 곳은 {@link writePty} 하나 — 이 실행자와 터미널 응답(질의 답)만 부른다.
+   */
+  private readonly queue = new InputQueue({ settled: () => this.settled(), failed: (what, error) => this.computing.failed(what, error) });
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
   private readonly headlessAnswers: boolean[] = [];
   private exited = false;
@@ -189,18 +195,36 @@ export class TermSession {
     return this.compute().modes(this.view());
   }
 
-  async send(text: string, paste: boolean): Promise<void> {
-    await this.settled();
-    this.pty.write(paste ? this.compute().paste(this.view(), text) : text);
+  /** 글 한 건 — 받은 순서대로, 화면을 다 그린 뒤 쓴다(입력 실행자). */
+  send(text: string, paste: boolean): Promise<void> {
+    return this.queue.submit({
+      bytes: Buffer.byteLength(text, "utf8"),
+      settle: true,
+      write: () => this.writePty(paste ? this.compute().paste(this.view(), text) : text),
+    });
   }
 
-  async key(name: string): Promise<void> {
-    await this.settled();
-    const bytes = this.compute().key(this.view(), name);
-    if (bytes === undefined) {
-      throw new TermError("TERM_UNKNOWN_KEY", `Unknown key "${name}".`);
-    }
-    this.pty.write(bytes);
+  /** 키 하나 — 받은 순서대로, 화면을 다 그린 뒤 지금 모드의 바이트로 쓴다. */
+  key(name: string): Promise<void> {
+    return this.queue.submit({
+      bytes: Buffer.byteLength(name, "utf8"),
+      settle: true,
+      write: () => {
+        const bytes = this.compute().key(this.view(), name);
+        if (bytes === undefined) {
+          throw new TermError("TERM_UNKNOWN_KEY", `Unknown key "${name}".`);
+        }
+        this.writePty(bytes);
+      },
+    });
+  }
+
+  /**
+   * 시스템 항목(우편 표시) 한 줄을 둔다 — 있던 것은 바꾸고, undefined 면 치운다. 붙은 화면 0 · 앱 상태 idle/done(어느 id 든 blocked 면 아님) ·
+   * 빈 입력칸 · 직접 입력 보호가 풀렸을 때만 반영 대기 뒤 한 번 쓴다(입력 실행자). Enter 는 붙이지 않는다.
+   */
+  offerSystemInput(text: string | undefined): void {
+    this.queue.offer(text === undefined ? undefined : { ready: () => this.systemReady(), write: () => this.writePty(text) });
   }
 
   /** 지금까지 받은 출력을 모두 그린 뒤의 글자. watch 중인 쪽이 읽으면 다음 알림을 다시 켠다. */
@@ -229,6 +253,7 @@ export class TermSession {
   attach(sink: SessionSink, cols: number, rows: number): void {
     const state: AttachState = { pending: [], cols, rows, filter: this.boundary.forkForNewReader() };
     this.attached.set(sink, state);
+    this.queue.invalidate();
     this.takeSize(sink, state);
     this.writeScreen("", false, () => {
       sink.send({ event: "screen", d: Buffer.from(this.serializer.serialize(), "utf8").toString("base64") });
@@ -245,19 +270,21 @@ export class TermSession {
     if (this.sizeOwner === sink) {
       this.sizeOwner = undefined;
     }
+    this.queue.invalidate();
     return this.resetSequence();
   }
 
-  input(sink: SessionSink, bytes: Buffer): void {
+  /** 붙은 터미널의 날것 입력 — 받은 순서대로(앞선 건이 없으면 그 자리에서). 대기 상한을 넘으면 거절된다(holder 가 그 연결을 닫는다). */
+  input(sink: SessionSink, bytes: Buffer): Promise<void> {
     const state = this.attached.get(sink);
     if (!state) {
-      return;
+      return Promise.resolve();
     }
     if (this.sizeOwner !== sink) {
       this.takeSize(sink, state);
     }
     // ★바이트 그대로 — 덩어리마다 글자로 바꾸면 경계에 걸친 한글·이모지가 깨진다(리뷰 #81 T3).
-    this.pty.write(bytes);
+    return this.queue.submit({ bytes: bytes.length, settle: false, write: () => this.writePty(bytes) });
   }
 
   resizeFrom(sink: SessionSink, cols: number, rows: number): void {
@@ -292,6 +319,7 @@ export class TermSession {
     if (this.sizeOwner === sink) {
       this.sizeOwner = undefined;
     }
+    this.queue.invalidate();
   }
 
   /** SIGHUP — tmux kill-session 과 같다. 끝나면 onExit 이 부른다. */
@@ -312,6 +340,7 @@ export class TermSession {
     }
     this.pty.resize(cols, rows);
     this.screen.resize(cols, rows);
+    this.queue.invalidate();
   }
 
   private handleOutput(data: string): void {
@@ -336,17 +365,35 @@ export class TermSession {
    * 같은 덩어리 뒤의 DA 질의에 대한 답(헤드리스·주인 화면)보다 먼저 PTY 에 들어간다.
    */
   private observeBoundary(event: BoundaryEvent): void {
+    const before = `${this.status.rootState()}/${this.status.agentState()}`;
     const reply = this.status.observe(event);
-    if (reply !== undefined && !this.exited) {
-      this.pty.write(reply);
+    if (reply !== undefined) {
+      this.writePty(reply);
+    }
+    // 상태가 바뀔 때만 실행자에 알린다 — 같은 보고의 반복은 새 턴이 아니다.
+    if (`${this.status.rootState()}/${this.status.agentState()}` !== before) {
+      this.queue.observe(this.status.rootState());
     }
   }
 
   /** 헤드리스 화면의 질의 응답 — 지금 그리는 덩어리를 흘릴 때 주인이 없었으면 PTY 로 돌려준다. */
   private answerQuery(answer: string): void {
-    if (!this.exited && this.headlessAnswers[0] === true) {
-      this.pty.write(answer);
+    if (this.headlessAnswers[0] === true) {
+      this.writePty(answer);
     }
+  }
+
+  /** PTY 에 쓰는 곳은 여기 하나 — 입력 실행자와 터미널 응답만 부른다. */
+  private writePty(data: string | Buffer): void {
+    if (!this.exited) {
+      this.pty.write(data);
+    }
+  }
+
+  /** 시스템 항목을 지금 써도 되나 — 화면을 다 그린 뒤 실행자가 동기로 본다. */
+  private systemReady(): boolean {
+    const state = this.status.agentState();
+    return !this.exited && this.attached.size === 0 && (state === "idle" || state === "done") && this.compute().prompt(this.view()) === "blank";
   }
 
   /** 헤드리스 화면에 쓰는 곳은 여기 하나 — 덩어리마다 «헤드리스가 답하나»를 같은 순서로 줄 세운다. */
@@ -369,6 +416,7 @@ export class TermSession {
 
   private handleExit(exitCode: number, signal: number): void {
     this.exited = true;
+    this.queue.close();
     const reset = Buffer.from(this.resetSequence(), "utf8").toString("base64");
     for (const sink of new Set([...this.attached.keys(), ...this.watchers.keys()])) {
       sink.send({ event: "exit", exitCode, signal, reset });

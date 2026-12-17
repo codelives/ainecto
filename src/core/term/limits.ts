@@ -29,3 +29,16 @@ export const DAEMON_LOG_MAX_BYTES = 10 * 1024 * 1024;
  * input-buffer-size 1,048,576 바이트(둘 다 넘으면 버린다; 우리는 중계라 버리지 않는다).
  */
 export const TERM_STRING_HOLD_MAX_CHARS = 1_048_576;
+
+/**
+ * 세션 입력 큐(inputQueue.ts)의 대기 상한 — 64건 또는 256KiB 중 먼저 닿는 쪽에서 새 입력을 쓰기 전에 거절한다
+ * (Ryan 승인 2026-12-17 · 설계 _workspace/design/ainecto-term-session-mailbox-design.md «12 상수» 사용자 입력 큐). 실행 중인 한 건은 세지 않는다.
+ */
+export const INPUT_QUEUE_MAX_ITEMS = 64;
+export const INPUT_QUEUE_MAX_BYTES = 256 * 1024;
+
+/**
+ * 반영 대기 — 시스템 항목(우편 표시)을 쓰기 전 화면이 따라올 시간. 한 값을 입력 큐와 표시 뒤 확인이 함께 쓴다
+ * (Ryan 승인 2026-12-17 · 같은 설계 «12 상수» 반영 대기 300ms). ★앱이 받았다는 확인이 아니다.
+ */
+export const INPUT_REFLECT_WAIT_MS = 300;

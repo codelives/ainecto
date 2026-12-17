@@ -1,6 +1,7 @@
 import headless from "@xterm/headless";
 import { keyBytes, pasteBytes } from "../src/core/term/keys";
-import { screenLines, terminalResetSequence } from "../src/core/term/screen";
+import { compute } from "../src/core/term/compute";
+import { screenLines, terminalResetSequence, trackScreenFlags } from "../src/core/term/screen";
 
 describe("term key table", () => {
   const normal = { applicationCursorKeys: false };
@@ -105,5 +106,44 @@ describe("term screen text", () => {
     expect(terminalResetSequence(off, false)).toBe("\x1b[0m\x1b[?25h");
     expect(terminalResetSequence({ ...off, mouseTrackingMode: "any", bracketedPasteMode: true }, true))
       .toBe("\x1b[0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1049l\x1b[?25h");
+  });
+});
+
+describe("term prompt box (우편함 02 ‘초안’)", () => {
+  const RULE = "─".repeat(30);
+  const GRAY = "\x1b[38;5;240m";
+  const DIM = "\x1b[2m";
+  const OFF = "\x1b[0m";
+  /** 위 가로줄 · 입력 줄들 · 아래 가로줄을 그리고 커서를 (입력 첫 줄, col) 에 둔다(1부터 센 열). */
+  async function judge(rows: string[], cursorCol: number, extra = ""): Promise<string> {
+    const terminal = new headless.Terminal({ cols: 40, rows: 10, allowProposedApi: true });
+    const flags = trackScreenFlags(terminal);
+    const output = `answer\r\n${RULE}\r\n${rows.join("\r\n")}\r\n${RULE}\r\n\x1b[3;${cursorCol}H${extra}`;
+    await new Promise<void>((resolve) => terminal.write(output, resolve));
+    return compute.prompt({ terminal, flags });
+  }
+
+  it("빈칸 — 프롬프트 바로 뒤의 보이는 커서 + 그 앱의 자리 안내 모양(Claude 240 · Codex 흐림)만", async () => {
+    expect(await judge(["❯ "], 3)).toBe("blank");
+    expect(await judge([`❯ ${GRAY}Try "fix lint errors"${OFF}`], 3)).toBe("blank");
+    expect(await judge([`› ${DIM}Ask Codex to do anything${OFF}`], 3)).toBe("blank");
+  });
+
+  it("초안 — 기본색 글·커서가 옮겨 간 회색 글·공백·여러 줄·흐린 화살표·붙여넣기 표지·다른 앱의 안내 색", async () => {
+    expect(await judge(["❯ hello"], 8)).toBe("draft");
+    expect(await judge([`❯ ${GRAY}hello${OFF}`], 8)).toBe("draft");
+    expect(await judge(["❯    "], 6)).toBe("draft");
+    expect(await judge(["❯ ", "second line"], 3)).toBe("draft");
+    expect(await judge(["❯ ", `${DIM}↓ 3 more lines${OFF}`], 3)).toBe("draft");
+    expect(await judge([`❯ \x1b[36m[Pasted text #1 +39 lines]${OFF}`], 3)).toBe("draft");
+    expect(await judge([`❯ ${DIM}Try "fix lint errors"${OFF}`], 3)).toBe("draft");
+    expect(await judge([`› ${GRAY}Ask Codex to do anything${OFF}`], 3)).toBe("draft");
+  });
+
+  it("판정 불가 — 숨은 커서·가로줄 밖·프롬프트 없음(메뉴가 덮음)·대체 화면", async () => {
+    expect(await judge(["❯ "], 3, "\x1b[?25l")).toBe("unknown");
+    expect(await judge(["❯ "], 3, "\x1b[1;1H")).toBe("unknown");
+    expect(await judge(["  1. Yes  2. No"], 3)).toBe("unknown");
+    expect(await judge(["❯ "], 3, `\x1b[?1049h${RULE}\r\n❯ \r\n${RULE}\x1b[2;3H`)).toBe("unknown");
   });
 });

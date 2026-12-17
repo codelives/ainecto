@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { IBuffer, IBufferCell, IBufferLine, IModes, Terminal } from "@xterm/headless";
 import type { ClickTarget } from "./keys";
 
@@ -109,6 +110,48 @@ export function styledScreen(buffer: IBuffer, rows: number, range: ReadRange, cu
     ...(cursorVisible && cursorRow >= 0 ? { cursor: { row: cursorRow, col: cursorColumn(buffer, cell) } } : {}),
     top,
   };
+}
+
+/** 입력칸 판정 — 빈칸 · 초안 · 판정 불가(우편함 설계 «5 어떤 화면을 믿을 수 있는가»). 빈칸만 시스템 표시의 후보다. */
+export type PromptState = "blank" | "draft" | "unknown";
+
+/**
+ * 지원하는 앱의 프롬프트 글자 → 그 앱이 빈 입력칸에 그리는 자리 안내의 속성(실측: _workspace/design/ainecto-term-realtime-notify-20261217.md 실측 10).
+ * Claude Code = 256색 240 · Codex = 흐림(SGR 2). 다른 글자·속성은 지원하지 않는다(판정 불가 또는 초안).
+ */
+const PROMPT_HINTS: ReadonlyMap<string, CellStyle> = new Map<string, CellStyle>([["❯", { fg: 240 }], ["›", { dim: true }]]);
+const RULE_LINE = /^─+$/;
+
+/**
+ * 입력칸 판정 — 커서 줄을 감싼 위아래 `─` 가로줄 사이가 입력칸, 그 첫 줄의 첫 글자가 지원 프롬프트여야 한다(아니면 판정 불가 — 메뉴·대화상자가 덮은 화면).
+ * 빈칸 = 보이는 커서가 프롬프트 한 칸 뒤(입력 시작점)에 있고, 그 뒤 글은 없거나 «그 앱의» 자리 안내 속성 하나로 줄 끝까지, 다른 입력 줄은 모두 빈 줄.
+ * ★색만으로 통과하지 않는다 — 커서가 옮겨 간 회색 글·공백·여러 줄·흐린 화살표·붙여넣기 표지·다른 앱의 안내 색은 모두 초안이다.
+ * 숨은 커서·대체 화면·가로줄을 못 찾음은 판정 불가.
+ */
+export function promptState(screen: StyledScreen, alternate: boolean): PromptState {
+  const { lines, cursor } = screen;
+  if (alternate || cursor === undefined) return "unknown";
+  const isRule = (row: number): boolean => RULE_LINE.test((lines[row] ?? "").trim());
+  let top = cursor.row - 1;
+  while (top >= 0 && !isRule(top)) top -= 1;
+  let bottom = cursor.row + 1;
+  while (bottom < lines.length && !isRule(bottom)) bottom += 1;
+  if (top < 0 || bottom >= lines.length) return "unknown";
+  const first = lines[top + 1] ?? "";
+  const at = first.search(/\S/);
+  const hint = at >= 0 ? PROMPT_HINTS.get(first.charAt(at)) : undefined;
+  if (hint === undefined) return "unknown";
+  const start = at + 2;
+  if (cursor.row !== top + 1 || cursor.col !== start || first.slice(at + 1, start).trim() !== "") return "draft";
+  for (let row = top + 2; row < bottom; row += 1) {
+    if (lines[row] !== "") return "draft";
+  }
+  if (first.length <= start) return "blank";
+  const runs = screen.runs[top + 1] ?? [];
+  for (let index = 0; index + 2 < runs.length; index += 3) {
+    if (runs[index] === start && runs[index + 1] === first.length && isDeepStrictEqual(screen.styles[runs[index + 2] ?? -1], hint)) return "blank";
+  }
+  return "draft";
 }
 
 /** 줄 글의 지문 — 원격 웹의 클릭 이름이 «본 줄»을 이것으로 싣는다(SHA-256 hex, 글은 UTF-8). */

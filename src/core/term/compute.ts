@@ -1,7 +1,10 @@
 import type { Terminal } from "@xterm/headless";
 import { CLI_VERSION_LABEL } from "../version";
 import { keyBytes, pasteBytes } from "./keys";
-import { clickCell, lineHash, mouseEncoding, screenLines, screenView, styledScreen, terminalResetSequence, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
+import {
+  clickCell, lineHash, mouseEncoding, promptState, screenLines, screenView, styledScreen, terminalResetSequence,
+  type PromptState, type ReadRange, type ScreenFlags, type StyledScreen,
+} from "./screen";
 import { XTERM_VERSION } from "./xtermVersion";
 
 /**
@@ -47,6 +50,7 @@ export interface ComputeCheck {
   keys?: Record<string, string | null>;
   paste?: { text: string; bytes: string };
   reset?: string;
+  prompt?: PromptState;
 }
 
 export interface ComputeModule {
@@ -64,6 +68,8 @@ export interface ComputeModule {
   paste(view: ComputeView, text: string): string;
   /** 붙었던 터미널을 떼거나 세션이 끝날 때 사용자 터미널을 되돌리는 글자. */
   reset(view: ComputeView): string;
+  /** 입력칸 판정(우편함 02) — 빈칸만 시스템 표시(inputQueue)의 후보. */
+  prompt(view: ComputeView): PromptState;
   checks: readonly ComputeCheck[];
 }
 
@@ -102,6 +108,8 @@ export const compute: ComputeModule = {
   }),
   paste: (view, text) => pasteBytes(text, view.terminal.modes.bracketedPasteMode),
   reset: (view) => terminalResetSequence(view.terminal.modes, alternate(view)),
+  prompt: (view) => promptState(
+    styledScreen(view.terminal.buffer.active, view.terminal.rows, { scrollback: false }, view.flags.cursorVisible), alternate(view)),
   checks: [
     {
       name: "plain shell screen",
@@ -119,6 +127,22 @@ export const compute: ComputeModule = {
       keys: { enter: "\r", "ctrl-c": "\x03", up: "\x1b[A", "wheel-up": "", [`click:n80x24@0:1:0:${lineHash("red dim")}`]: "", "no-such-key": null },
       paste: { text: "a\nb", bytes: "a\nb" },
       reset: "\x1b[0m\x1b[?25h",
+      prompt: "unknown",
+    },
+    {
+      // 우편함 02 — 빈 입력칸(가로줄 사이 프롬프트 + 그 앱의 자리 안내 속성)과 커서가 옮겨 간 같은 회색 글(초안).
+      name: "prompt box (blank)",
+      cols: 30,
+      rows: 6,
+      output: `${"─".repeat(30)}\r\n❯ \x1b[38;5;240mTry "fix"\x1b[0m\r\n${"─".repeat(30)}\x1b[2;3H`,
+      prompt: "blank",
+    },
+    {
+      name: "prompt box (draft)",
+      cols: 30,
+      rows: 6,
+      output: `${"─".repeat(30)}\r\n❯ \x1b[38;5;240mTry "fix"\x1b[0m\r\n${"─".repeat(30)}\x1b[2;8H`,
+      prompt: "draft",
     },
     {
       name: "full-screen app (cursor keys · bracketed paste · alternate)",

@@ -1,4 +1,5 @@
-import { realpath } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import headless from "@xterm/headless";
 import type { TermEvent } from "../src/core/term/protocol";
@@ -107,5 +108,50 @@ describe("TermSession (real PTY)", () => {
     // 하위 blocked 는 루트 idle 로 덮이지 않는다.
     expect(session.info().agentState).toBe("blocked");
     session.kill();
+  }, 30_000);
+
+  it("입력 실행자(term 우편함 02) — 앞선 send 가 화면을 기다리는 동안 온 raw 키는 그 뒤에 쓴다(도착 순서)", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-order-"));
+    const out = join(dir, "got");
+    const session = await TermSession.start(
+      { name: "order", cwd: dir, command: ["/bin/sh", "-c", `stty raw -echo; head -c 2 > '${out}'; sleep 30`], env: ENV, createdAt: new Date().toISOString() },
+      () => undefined,
+    );
+    const sink = new RecordingSink();
+    session.attach(sink, 80, 24);
+    await new Promise((done) => setTimeout(done, 500));
+    const sent = session.send("a", false);
+    await session.input(sink, Buffer.from("b"));
+    await sent;
+    await until(async () => (await readFile(out, "utf8").catch(() => "")).length === 2, "two bytes");
+    expect(await readFile(out, "utf8")).toBe("ab");
+    session.kill();
+    await rm(dir, { recursive: true, force: true });
+  }, 30_000);
+
+  it("입력 실행자(term 우편함 02) — 시스템 항목은 붙은 화면이 있으면 보류하고, 뗀 뒤 루트 idle·빈 입력칸에서 한 번만 쓴다", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-system-"));
+    const out = join(dir, "got");
+    const rule = "─".repeat(20);
+    const script = [
+      "stty raw -echo", `printf '\\033[2J\\033[H%s\\r\\n❯ \\r\\n%s\\033[2;3H\\033]7501;state=idle\\007' '${rule}' '${rule}'`,
+      `head -c 4 > '${out}'`, "sleep 30",
+    ].join("; ");
+    const session = await TermSession.start(
+      { name: "system", cwd: dir, command: ["/bin/sh", "-c", script], env: ENV, createdAt: new Date().toISOString() },
+      () => undefined,
+    );
+    await until(() => session.info().agentState === "idle", "idle report");
+    const sink = new RecordingSink();
+    session.attach(sink, 80, 24);
+    session.offerSystemInput("MAIL");
+    await new Promise((done) => setTimeout(done, 1_000));
+    expect(await readFile(out, "utf8").catch(() => "")).toBe("");
+
+    session.detach(sink);
+    await until(async () => (await readFile(out, "utf8").catch(() => "")).length === 4, "system input");
+    expect(await readFile(out, "utf8")).toBe("MAIL");
+    session.kill();
+    await rm(dir, { recursive: true, force: true });
   }, 30_000);
 });
