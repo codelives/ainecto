@@ -42,3 +42,10 @@ export const INPUT_QUEUE_MAX_BYTES = 256 * 1024;
  * (Ryan 승인 2026-12-17 · 같은 설계 «12 상수» 반영 대기 300ms). ★앱이 받았다는 확인이 아니다.
  */
 export const INPUT_REFLECT_WAIT_MS = 300;
+
+/**
+ * 세션 우편함(mailbox.ts)의 용량 — 미확인 우편 128건, 한 건의 자유 글 UTF-8 8KiB(수신함 본문 기준 최대 1MiB · 긴 산출물은 참조로)
+ * (Ryan 승인 2026-12-17 · 설계 _workspace/design/ainecto-term-session-mailbox-design.md «12 상수» 우편 용량). 넘으면 저장하지 않고 거절한다.
+ */
+export const MAILBOX_MAX_ITEMS = 128;
+export const MAIL_MAX_BYTES = 8 * 1024;

@@ -1,8 +1,11 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, readFile, readlink, rename, symlink, unlink } from "node:fs/promises";
+import type { Socket } from "node:net";
 import { basename } from "node:path";
 import { isNodeError, PRIVATE_FILE_MODE, writePrivateFileAtomic } from "../fs/privateFiles";
+import { unixSocketTable } from "../os/launch";
 import { TermError } from "./errors";
+import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 
 /**
  * 데몬 주소 — ★만들기·열기·증명이 한 곳(설계 windows-pc r3 3-1). 플랫폼마다 수단이 다른 것은 이 파일 안에 가둔다.
@@ -12,6 +15,7 @@ import { TermError } from "./errors";
  *                 그래서 데몬마다 ① 무작위 pipe 이름 ② 무작위 비밀값을 만들어 주소 파일(0600 — 사용자 프로필 ACL)에 적고,
  *                 클라이언트는 nonce 를 보내 HMAC 증명을 확인한 «뒤에만» 요청(env 포함)을 보낸다. 강제 종료 뒤 남이 옛 이름을
  *                 다시 만들어도 비밀값을 몰라 증명하지 못한다 — 사칭 쪽이 받는 것은 nonce 하나뿐이다.
+ * 연결 상대 확인({@link peerPid} — 우편 호출자 판정)도 플랫폼마다 수단이 달라 여기 둔다.
  * ★Unix 에 hello 를 넣지 않는 이유: 업그레이드 직후 떠 있는 옛 데몬이 hello 를 몰라 macOS·Linux 사용자가 끊긴다.
  */
 
@@ -152,4 +156,37 @@ export async function unlinkIfPresent(path: string): Promise<void> {
       throw error;
     }
   }
+}
+
+/**
+ * 받은 연결을 낸 프로세스의 pid(우편 호출자 판정 — caller.ts). 모르면 undefined — 판정을 거절한다(설계 «2 주소와 접근 범위»).
+ *   macOS : lsof 표에서 내 fd 의 소켓 주소를 «->주소»로 가리키는 상대 하나({@link parseLsofPeer} · 2026-12-17 실측).
+ *   그 밖 : 아직 확인한 수단이 없다(Linux·Windows — launch.unixSocketTable 이 undefined).
+ * 받은 쪽 fd 는 Node 가 공개하지 않는 핸들 칸이라 모양을 확인하고 쓴다.
+ */
+export async function peerPid(socket: Socket): Promise<number | undefined> {
+  const handle: unknown = Reflect.get(socket, "_handle");
+  const fd: unknown = handle && typeof handle === "object" ? Reflect.get(handle, "fd") : undefined;
+  if (typeof fd !== "number" || fd < 0) return undefined;
+  const listing = await unixSocketTable(DAEMON_RESPONSE_TIMEOUT_MS);
+  return listing === undefined ? undefined : parseLsofPeer(listing, process.pid, fd);
+}
+
+/**
+ * `lsof -F pfdn` 표 → 내(pid·fd) 소켓 주소를 가리키는 상대 pid. 없거나 둘 이상이면 undefined(같은 소켓을 나눠 쥔 프로세스는 판정하지 않는다). 순수 함수.
+ */
+export function parseLsofPeer(text: string, ownPid: number, fd: number): number | undefined {
+  const records: { pid: number; fd: string; device?: string; name?: string }[] = [];
+  let pid = 0;
+  for (const line of text.split("\n")) {
+    const value = line.slice(1);
+    if (line.startsWith("p")) pid = Number(value);
+    else if (line.startsWith("f")) records.push({ pid, fd: value });
+    else if (line.startsWith("d") && records.length > 0) records[records.length - 1]!.device = value;
+    else if (line.startsWith("n") && records.length > 0) records[records.length - 1]!.name = value;
+  }
+  const own = records.find((record) => record.pid === ownPid && record.fd === String(fd))?.device;
+  if (!own) return undefined;
+  const peers = new Set(records.filter((record) => record.name === `->${own}` && record.pid !== ownPid).map((record) => record.pid));
+  return peers.size === 1 ? [...peers][0] : undefined;
 }

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { createServer, type Server, type Socket } from "node:net";
 import { ensurePrivateDir, isNodeError } from "../fs/privateFiles";
 import { stuckProcessHint } from "../os/launch";
+import { callerLineage, type LineageEntry } from "./caller";
 import { spawnResident, TermClient } from "./client";
 import { acquireOuterStartLock } from "./daemonLock";
 import { DaemonLog } from "./daemonLog";
@@ -25,7 +26,18 @@ import {
 import { DAEMON_RESPONSE_TIMEOUT_MS, DAEMON_START_ATTEMPTS } from "./limits";
 import { outerSocketPath, type TermPaths } from "./paths";
 import { isAlive, readDaemonInfo, readHolderInfo } from "./residentInfo";
-import { encodeLine, LineDecoder, parseClientMessage, parseDaemonMessage, RETRY_CODE, stampDeadline, type TermRequest, type TermResponse } from "./protocol";
+import {
+  encodeLine,
+  isMailRequest,
+  LineDecoder,
+  parseClientMessage,
+  parseDaemonMessage,
+  RETRY_CODE,
+  stampDeadline,
+  type TermMailRequestBody,
+  type TermRequest,
+  type TermResponse,
+} from "./protocol";
 
 export type { DaemonReadiness } from "./holder";
 
@@ -521,6 +533,10 @@ class CliLink {
         void this.outer.handOver(this, request, startedAt);
         return true;
       default: {
+        if (isMailRequest(request)) {
+          this.forwardMail(request, startedAt);
+          return true;
+        }
         this.pending.set(request.id, { op: request.op, startedAt });
         this.outer.began();
         // 입력 요청은 응답 기한을 싣고 간다 — 구 CLI(칸 없음)면 처음 받은 지금부터.
@@ -532,14 +548,45 @@ class CliLink {
   }
 
   /**
-   * 줄을 holder 로 — 연결은 처음 보낼 때 잇는다(임대를 쥔 뒤). 잇지 못하면 보내지 않은 요청이라 RETRY 로 답한다(다음 바깥에서 다시).
+   * 우편 요청(term 우편함 04) — ★holder 가 우편함을 모르면(구 holder) 보내지 않고 거절한다. 아니면 이 연결을 낸 프로세스의 계보를
+   * 운영체제에서 확인해(caller.ts) caller 칸을 덮어써 보낸다 — CLI 가 실은 값은 버린다. 확인하지 못하면 보내지 않고 거절한다(본문을 내주지 않는다).
+   */
+  private forwardMail(request: TermMailRequestBody & { id: string }, startedAt: number): void {
+    if (this.outer.holder.talk[request.op] === undefined) {
+      this.reply(request, { id: request.id, ok: false, error: { code: "TERM_MAIL_UNSUPPORTED", message: "The running term holder is older than "
+        + "session mailboxes, so its sessions have no mailbox. Sessions get one after the holder is replaced (it is replaced when no session needs it)." } },
+      startedAt);
+      return;
+    }
+    this.pending.set(request.id, { op: request.op, startedAt });
+    this.outer.began();
+    // 연결 상대가 살아 있을 때 바로 잰다 — 결과는 줄의 차례가 왔을 때 쓴다(거절도 값으로 받아 둔다: 처리되지 않은 거절이 바깥을 죽이지 않게).
+    const lineage = callerLineage(this.socket).then(
+      (caller): { caller: LineageEntry[] } => ({ caller }),
+      (error: unknown): { error: unknown } => ({ error }),
+    );
+    this.forward(async () => {
+      const checked = await lineage;
+      if ("caller" in checked) return JSON.stringify({ ...request, caller: checked.caller });
+      if (this.pending.delete(request.id)) {
+        this.outer.ended();
+        this.reply(request, { id: request.id, ok: false, error: { code: errorCode(checked.error), message: errorMessage(checked.error) } }, startedAt);
+      }
+      return undefined;
+    });
+  }
+
+  /**
+   * 줄을 holder 로 — 연결은 처음 보낼 때 잇는다(임대를 쥔 뒤). 줄 대신 «줄을 만드는 일»을 주면 차례가 왔을 때 만든다(undefined = 보내지 않음). 잇지 못하면 보내지 않은 요청이라 RETRY 로 답한다(다음 바깥에서 다시).
    * ★holder 에 못 붙는 바깥은 쓸모가 없다 — 끝나기 시작해 공용 주소부터 거둔 뒤에 RETRY 를 준다. 안 그러면 다시 보낸 요청이 같은 바깥에
    *   와서 RETRY 를 또 받는다(holder 가 막 끝나 이 바깥이 아직 임대 끊김을 못 본 사이 — 마지막 kill 과 new 의 경합 · CLI RETRY 상한 3).
    */
-  private forward(line: string, request?: TermRequest): void {
+  private forward(next: string | (() => Promise<string | undefined>), request?: TermRequest): void {
     const deadline = request !== undefined && (request.op === "send" || request.op === "key") ? request.deadline : undefined;
     this.chain = this.chain
       .then(async () => {
+        const line = typeof next === "string" ? next : await next();
+        if (line === undefined) return;
         const holderSocket = await this.holderSocket();
         // ★넘기기 직전 — 응답 기한이 지났으면 보내지 않는다(보낸 CLI 는 이미 «응답 없음»으로 끝냈다).
         if (deadline !== undefined && Date.now() > deadline) {

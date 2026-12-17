@@ -1,0 +1,78 @@
+import type { Socket } from "node:net";
+import { processTable } from "../os/launch";
+import { TermError } from "./errors";
+import { peerPid } from "./ipc";
+import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
+
+/**
+ * 우편 호출자 판정(term 우편함 04 · 설계 «2 주소와 접근 범위») — «내 우편함»은 호출 프로세스가 속한 살아 있는 PTY 로 찾는다.
+ *   바깥: 운영체제에서 연결 상대 pid(ipc.peerPid) → 부모 계보(pid·생성 시점) 를 holder 에 싣는다.
+ *   holder: 계보에서 가장 가까운 «holder 가 등록한 PTY 자식»의 pid·생성 시점을 등록 때 기록과 맞추고, 처리 직전에 다시 확인한다.
+ * ★호출자가 보낸 pid·이름(AINECTO_TERM_SESSION)·--from 은 쓰지 않는다. 확인 수단이 없거나 계보가 끊기면(분리된 도구) 판정을 거절한다 —
+ *   이름을 따라 다른 세션의 본문을 내주는 대체 경로는 없다. 같은 OS 사용자의 셸·파일을 격리하는 보안 장치는 아니다.
+ */
+
+/** 계보 한 칸 — 자기부터 위로. started = 그 프로세스의 생성 시각(ps lstart · UTC · C 로캘 — launch.processTable). */
+export interface LineageEntry {
+  pid: number;
+  started: string;
+}
+
+/** ps 표(`pid ppid lstart`) → pid 별 부모·생성 시각. 모양이 틀린 줄은 뺀다. 순수 함수. */
+export function parseProcessTable(text: string): Map<number, { ppid: number; started: string }> {
+  const table = new Map<number, { ppid: number; started: string }>();
+  for (const line of text.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S.*\S)\s*$/.exec(line);
+    if (match) table.set(Number(match[1]), { ppid: Number(match[2]), started: match[3]! });
+  }
+  return table;
+}
+
+/** pid 부터 위로 — 표에 없는 부모·고리에서 멈춘다. 순수 함수. */
+export function lineageOf(table: ReadonlyMap<number, { ppid: number; started: string }>, pid: number): LineageEntry[] {
+  const lineage: LineageEntry[] = [];
+  const seen = new Set<number>();
+  for (let current = pid; !seen.has(current); ) {
+    const row = table.get(current);
+    if (!row) break;
+    seen.add(current);
+    lineage.push({ pid: current, started: row.started });
+    current = row.ppid;
+  }
+  return lineage;
+}
+
+export type CallerMatch<T> = { ok: true; session: T } | { ok: false; reason: "outside" | "replaced" };
+
+/**
+ * 계보에서 가장 가까운 세션(중첩이면 안쪽만). 그 pid 의 생성 시각이 세션 등록 때 기록과 다르거나 기록이 없으면 «replaced» —
+ * 바깥 세션으로 넘어가지 않는다(PID 재사용). 순수 함수.
+ */
+export function matchCaller<T extends { pid: number; started: string | undefined }>(lineage: readonly LineageEntry[], sessions: readonly T[]): CallerMatch<T> {
+  for (const entry of lineage) {
+    const session = sessions.find((candidate) => candidate.pid === entry.pid);
+    if (!session) continue;
+    return session.started !== undefined && session.started === entry.started ? { ok: true, session } : { ok: false, reason: "replaced" };
+  }
+  return { ok: false, reason: "outside" };
+}
+
+/** 바깥 — 이 연결을 낸 프로세스의 계보. 판정할 수 없으면 TERM_MAIL_CALLER_UNVERIFIED. */
+export async function callerLineage(socket: Socket): Promise<LineageEntry[]> {
+  const pid = await peerPid(socket);
+  if (pid === undefined) {
+    throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "Could not tell which process is calling on this OS, so no mailbox is opened.");
+  }
+  const table = await processTable(undefined, DAEMON_RESPONSE_TIMEOUT_MS);
+  const lineage = table === undefined ? [] : lineageOf(parseProcessTable(table), pid);
+  if (lineage.length === 0) {
+    throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "Could not read the calling process and its parents, so no mailbox is opened.");
+  }
+  return lineage;
+}
+
+/** holder — 지금 그 pid 의 생성 시각(없거나 모르면 undefined). 세션 등록 때와 우편 처리 직전에 같은 프로세스인지 본다. */
+export async function processStarted(pid: number): Promise<string | undefined> {
+  const table = await processTable(pid, DAEMON_RESPONSE_TIMEOUT_MS);
+  return table === undefined ? undefined : parseProcessTable(table).get(pid)?.started;
+}

@@ -348,6 +348,32 @@ export async function processGroupOf(pid: number, platform: NodeJS.Platform = pr
   });
 }
 
+/**
+ * 프로세스 표 `pid ppid lstart`(macOS·Linux ps) — 우편 호출자 판정(term/caller.ts)이 계보와 생성 시각을 읽는다. pid 를 주면 그 하나(없으면 빈 표).
+ * ★생성 시각은 UTC·C 로캘 글자로 — 바깥·holder 의 환경(TZ·로캘)이 달라도 같은 프로세스는 같은 값. 다른 플랫폼·ps 실패는 undefined.
+ */
+export async function processTable(pid: number | undefined, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
+  if (platform !== "darwin" && platform !== "linux") return undefined;
+  const select = pid === undefined ? ["-A"] : ["-p", String(pid)];
+  return await new Promise((resolve) => {
+    execFile("ps", [...select, "-o", "pid=,ppid=,lstart="], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, timeout: timeoutMs }, (error, stdout) => {
+      // ps -p 는 그 pid 가 없으면 1 로 끝난다(빈 표) — 끝 코드가 있는 실패는 표로 본다. 못 띄움·시간 초과는 모른다.
+      resolve(error && typeof error.code !== "number" ? undefined : String(stdout));
+    });
+  });
+}
+
+/**
+ * 이 사용자의 유닉스 소켓 표 — macOS `lsof -n -U -F pfdn`(연결 상대 확인 · term/ipc.ts peerPid). 다른 플랫폼은 아직 수단이 없어 undefined.
+ * lsof 는 일부를 못 읽으면 1 로 끝나도 표를 낸다 — 표가 있으면 쓴다.
+ */
+export async function unixSocketTable(timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
+  if (platform !== "darwin") return undefined;
+  return await new Promise((resolve) => {
+    execFile("lsof", ["-n", "-U", "-F", "pfdn"], { timeout: timeoutMs }, (_error, stdout) => resolve(String(stdout).length > 0 ? String(stdout) : undefined));
+  });
+}
+
 /** 프로세스 그룹을 못 읽어 끄기를 확인 못 했을 때 덧붙일 안내 — Windows 는 아직 그룹 조회가 없다(다음 판 · 결재 10c0a5e0). */
 export function processGroupUnavailableHint(platform: NodeJS.Platform = process.platform): string {
   return platform === "win32"
