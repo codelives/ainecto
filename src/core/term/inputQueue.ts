@@ -1,4 +1,4 @@
-import { TermError } from "./errors";
+import { inputCancelled, inputExpired, TermError } from "./errors";
 import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_QUEUE_MAX_BYTES, INPUT_QUEUE_MAX_ITEMS, INPUT_REFLECT_WAIT_MS } from "./limits";
 import type { AgentState } from "./programStatus";
 
@@ -14,7 +14,8 @@ import type { AgentState } from "./programStatus";
  *   오래 기다려도 승격하지 않는다. 다시 검사하는 때는 사건(도착·상태 전환·사용자 줄 소진·invalidate·새 항목)뿐 — 같은 상태에서 되풀이하지 않는다.
  * - 직접 입력 보호: 사용자 입력을 실제로 쓰면 «작성 중일 수 있다»로 본다. 그 뒤 새 루트 working 진입 → 그 루트의 done/idle 을 순서대로 봐야 푼다.
  *   쓰기 전부터 하던 작업의 끝·시간 경과로는 풀지 않는다.
- * - 수명(입력 큐 설계 «3.4 수명·상한»): 사용자 입력은 입력원(연결 하나)·유효성(임대 세대)·마감(받은 때 + 데몬 응답 기한, 단조 시계)을 지닌다.
+ * - 수명(입력 큐 설계 «3.4 수명·상한»): 사용자 입력은 입력원(연결 하나)·유효성(임대 세대)·마감을 지닌다. 마감은 보낸 CLI 가 정한 응답 기한의
+ *   남은 시간(없으면 데몬 응답 기한 전체)을 받은 때부터 단조 시계로 잰다 — 이미 지났으면 받지 않는다.
  *   쓰기 직전에 마감·유효성을 다시 보고, 입력원이 끊기면 그 미실행분만 거절한다. 세션 끝은 화면을 기다리던 건까지 바로 거절한다.
  *   «미실행» = 아직 쓰지 않은 건 — 화면을 기다리는 건도 포함한다. 이미 쓴 건은 되돌리지 않는다.
  * - 답이 없는 흐름(attach raw · settle false)은 한 조각이라도 못 쓰면 그 입력원을 닫는다 — 줄 선 나머지와 뒤에 올 조각을 모두 거절한다
@@ -32,6 +33,8 @@ export interface UserInput {
   source: object;
   /** 쓰기 직전에 본다 — false 면(받은 뒤 임대가 바뀜) 쓰지 않고 거절한다. */
   valid(): boolean;
+  /** 응답 기한까지 남은 ms(보낸 CLI 가 정한 기한 − 지금). 없으면(attach raw · 기한 없는 구 바깥) 데몬 응답 기한 전체. 0 이하면 받지 않는다. */
+  remaining?: number;
   /** PTY 에 쓴다(동기). 던지면 그 건만 실패한다. */
   write(): void;
 }
@@ -53,7 +56,7 @@ export interface InputQueueHost {
 
 interface Pending {
   input: UserInput;
-  /** 이 단조 시각(performance.now)을 넘기면 쓰지 않는다 — 받은 때 + 데몬 응답 기한(그 뒤엔 보낸 쪽이 이미 «응답 없음»으로 끝냈다). */
+  /** 이 단조 시각(performance.now)을 넘기면 쓰지 않는다 — 받은 때 + 남은 응답 기한(그 뒤엔 보낸 쪽이 이미 «응답 없음»으로 끝냈다). */
   deadline: number;
   resolve: () => void;
   reject: (error: unknown) => void;
@@ -86,7 +89,12 @@ export class InputQueue {
       return Promise.reject(ended());
     }
     if (this.closedSources.has(input.source)) {
-      return Promise.reject(cancelled("its connection already lost earlier input"));
+      return Promise.reject(inputCancelled("its connection already lost earlier input"));
+    }
+    // 남은 기한 — 보낸 쪽의 값이라도 데몬 응답 기한보다 길게 기다리지 않는다.
+    const remaining = Math.min(input.remaining ?? DAEMON_RESPONSE_TIMEOUT_MS, DAEMON_RESPONSE_TIMEOUT_MS);
+    if (remaining <= 0) {
+      return Promise.reject(inputExpired());
     }
     if (this.user.length >= INPUT_QUEUE_MAX_ITEMS || this.queuedBytes + input.bytes > INPUT_QUEUE_MAX_BYTES) {
       const full = new TermError("TERM_INPUT_QUEUE_FULL",
@@ -98,7 +106,7 @@ export class InputQueue {
     // ★입력이 «도착»하면 준비를 바로 취소한다 — 실제 쓰기 때 보호를 다시 건다.
     this.cancelPrepare();
     return new Promise<void>((resolve, reject) => {
-      this.user.push({ input, deadline: performance.now() + DAEMON_RESPONSE_TIMEOUT_MS, resolve, reject });
+      this.user.push({ input, deadline: performance.now() + remaining, resolve, reject });
       this.queuedBytes += input.bytes;
       this.drain();
     });
@@ -169,11 +177,11 @@ export class InputQueue {
   /** 쓰기 직전 — 마감·유효성을 다시 보고 쓴다. 못 쓰는 건은 {@link fail} 로. */
   private writeUser(pending: Pending): void {
     if (performance.now() > pending.deadline) {
-      this.fail(pending, cancelled(`it waited longer than ${DAEMON_RESPONSE_TIMEOUT_MS / 1000} s behind earlier input`));
+      this.fail(pending, inputExpired());
       return;
     }
     if (!pending.input.valid()) {
-      this.fail(pending, cancelled("the term daemon that sent it no longer holds the holder lease"));
+      this.fail(pending, inputCancelled("the term daemon that sent it no longer holds the holder lease"));
       return;
     }
     this.guard = "working";
@@ -198,14 +206,14 @@ export class InputQueue {
     if (this.running?.input.source === source) {
       const running = this.running;
       this.running = undefined;
-      running.reject(cancelled(why));
+      running.reject(inputCancelled(why));
     }
     for (let index = this.user.length - 1; index >= 0; index -= 1) {
       const pending = this.user[index]!;
       if (pending.input.source !== source) continue;
       this.user.splice(index, 1);
       this.queuedBytes -= pending.input.bytes;
-      pending.reject(cancelled(why));
+      pending.reject(inputCancelled(why));
     }
   }
 
@@ -245,10 +253,6 @@ export class InputQueue {
     if (this.preparing?.timer !== undefined) clearTimeout(this.preparing.timer);
     this.preparing = undefined;
   }
-}
-
-function cancelled(why: string): TermError {
-  return new TermError("TERM_INPUT_CANCELLED", `This input was not written because ${why}; nothing was sent.`);
 }
 
 function ended(): TermError {

@@ -7,7 +7,7 @@ import { stuckProcessHint } from "../os/launch";
 import { spawnResident, TermClient } from "./client";
 import { acquireOuterStartLock } from "./daemonLock";
 import { DaemonLog } from "./daemonLog";
-import { errorCode, errorMessage, TermError } from "./errors";
+import { errorCode, errorMessage, inputExpired, TermError } from "./errors";
 import { NO_LEASE_CODE, requestMeta, type DaemonReadiness } from "./holder";
 import { holderCaps, newerVersion, type HolderCaps, type OuterCaps } from "./holderTalk";
 import {
@@ -25,7 +25,7 @@ import {
 import { DAEMON_RESPONSE_TIMEOUT_MS, DAEMON_START_ATTEMPTS } from "./limits";
 import { outerSocketPath, type TermPaths } from "./paths";
 import { isAlive, readDaemonInfo, readHolderInfo } from "./residentInfo";
-import { encodeLine, LineDecoder, parseClientMessage, parseDaemonMessage, RETRY_CODE, type TermRequest, type TermResponse } from "./protocol";
+import { encodeLine, LineDecoder, parseClientMessage, parseDaemonMessage, RETRY_CODE, stampDeadline, type TermRequest, type TermResponse } from "./protocol";
 
 export type { DaemonReadiness } from "./holder";
 
@@ -520,11 +520,14 @@ class CliLink {
       case "handover":
         void this.outer.handOver(this, request, startedAt);
         return true;
-      default:
+      default: {
         this.pending.set(request.id, { op: request.op, startedAt });
         this.outer.began();
-        this.forward(line);
+        // 입력 요청은 응답 기한을 싣고 간다 — 구 CLI(칸 없음)면 처음 받은 지금부터.
+        const stamped = stampDeadline(request, startedAt + DAEMON_RESPONSE_TIMEOUT_MS);
+        this.forward(stamped === request ? line : encodeLine(stamped).trimEnd(), stamped);
         return true;
+      }
     }
   }
 
@@ -533,10 +536,17 @@ class CliLink {
    * ★holder 에 못 붙는 바깥은 쓸모가 없다 — 끝나기 시작해 공용 주소부터 거둔 뒤에 RETRY 를 준다. 안 그러면 다시 보낸 요청이 같은 바깥에
    *   와서 RETRY 를 또 받는다(holder 가 막 끝나 이 바깥이 아직 임대 끊김을 못 본 사이 — 마지막 kill 과 new 의 경합 · CLI RETRY 상한 3).
    */
-  private forward(line: string): void {
+  private forward(line: string, request?: TermRequest): void {
+    const deadline = request !== undefined && (request.op === "send" || request.op === "key") ? request.deadline : undefined;
     this.chain = this.chain
       .then(async () => {
-        (await this.holderSocket()).write(`${line}\n`);
+        const holderSocket = await this.holderSocket();
+        // ★넘기기 직전 — 응답 기한이 지났으면 보내지 않는다(보낸 CLI 는 이미 «응답 없음»으로 끝냈다).
+        if (deadline !== undefined && Date.now() > deadline) {
+          this.failOne(request!.id, inputExpired());
+          return;
+        }
+        holderSocket.write(`${line}\n`);
       })
       .catch(async (error: unknown) => {
         await this.outer.holderUnreachable();
@@ -591,6 +601,15 @@ class CliLink {
     } else {
       this.reply({ id: message.id, op: waiting.op }, response, waiting.startedAt);
     }
+  }
+
+  /** 보내지 않은 요청 하나를 그 자리에서 실패로 답한다. */
+  private failOne(id: string, error: TermError): void {
+    const waiting = this.pending.get(id);
+    if (!waiting) return;
+    this.pending.delete(id);
+    this.reply({ id, op: waiting.op }, { id, ok: false, error: { code: error.code, message: error.message } }, waiting.startedAt);
+    this.outer.ended();
   }
 
   private failPending(code: string, text: string): void {

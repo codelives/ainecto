@@ -55,8 +55,8 @@ const BUILT_IN_COMPUTE: SessionCompute = {
   },
 };
 
-/** 사용자 입력의 출처 — holder 의 연결 하나와 «아직 그 연결의 임대 세대인가»(입력 실행자가 쓰기 직전에 본다). */
-export type InputOrigin = Pick<UserInput, "source" | "valid">;
+/** 사용자 입력의 출처 — holder 의 연결 하나 · «아직 그 연결의 임대 세대인가»(입력 실행자가 쓰기 직전에 본다) · 남은 응답 기한. */
+export type InputOrigin = Pick<UserInput, "source" | "valid" | "remaining">;
 
 /** 세션의 출력·이벤트를 받는 쪽(연결 하나). */
 export interface SessionSink {

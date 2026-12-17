@@ -243,6 +243,18 @@ describe("term input queue (우편함 02)", () => {
     expect(writes).toEqual([]);
   });
 
+  it("기한(P0-3 재확인) — 보낸 쪽 기한이 이미 지난 입력은 받지 않고, 남은 시간만 단조 시계로 재서 넘기면 쓰지 않는다", async () => {
+    const { queue, writes, settle } = rig();
+    const submit = (text: string, remaining: number) =>
+      queue.submit({ bytes: 1, settle: true, source: {}, valid: () => true, remaining, write: () => writes.push(text) });
+    await expect(submit("late", 0)).rejects.toMatchObject({ code: "TERM_INPUT_CANCELLED" });
+    const short = submit("short", 100);
+    await vi.advanceTimersByTimeAsync(101);
+    await settle();
+    await expect(short).rejects.toMatchObject({ code: "TERM_INPUT_CANCELLED" });
+    expect(writes).toEqual([]);
+  });
+
   it("세션 끝(P0-3) — close 는 화면을 기다리던 건도 기다리지 않고 바로 거절한다", async () => {
     const { queue, writes, settle, user } = rig();
     const waiting = user("one");

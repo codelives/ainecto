@@ -21,6 +21,16 @@ export function sandboxBlocked(socket: string): TermError {
     + "(or set sandbox_workspace_write.network_access = true, which also opens the internet), then run the command again.");
 }
 
+/** 쓰지 않은 입력 — 입력 실행자(마감·입력원 끊김·임대 교체)와 바깥(넘기기 전 기한 지남)이 같은 코드·문장 틀로 낸다. */
+export function inputCancelled(why: string): TermError {
+  return new TermError("TERM_INPUT_CANCELLED", `This input was not written because ${why}; nothing was sent.`);
+}
+
+/** 응답 기한이 지난 입력 — 보낸 CLI 는 이미 «응답 없음»으로 끝냈다. */
+export function inputExpired(): TermError {
+  return inputCancelled("its sender stopped waiting for an answer (the response time limit passed)");
+}
+
 /** 데몬이 없을 때(또는 그 세션이 목록에 없을 때)의 «그런 세션 없음». */
 export function noSession(name: string): TermError {
   return new TermError("TERM_NO_SESSION", `No session named "${name}" (no term sessions are running).`);

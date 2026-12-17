@@ -345,10 +345,14 @@ class Holder {
     return this.lease !== undefined && (this.lease.connection === connection || connection.outer === this.lease.outer);
   }
 
-  /** 이 연결이 낸 입력의 출처 — 지금 임대 세대를 붙잡는다(쓰기 직전에 같은 세대·같은 임대인지 다시 본다). */
-  private origin(connection: HolderConnection): InputOrigin {
+  /**
+   * 이 연결이 낸 입력의 출처 — 지금 임대 세대를 붙잡는다(쓰기 직전에 같은 세대·같은 임대인지 다시 본다).
+   * deadline(보낸 CLI 의 응답 기한 · epoch ms)이 있으면 남은 시간을 넘긴다 — 이미 지났으면 실행자가 받지 않는다.
+   */
+  private origin(connection: HolderConnection, deadline?: number): InputOrigin {
     const generation = this.leaseGeneration;
-    return { source: connection, valid: () => this.leaseGeneration === generation && this.leased(connection) };
+    return { source: connection, valid: () => this.leaseGeneration === generation && this.leased(connection),
+      ...(deadline !== undefined ? { remaining: deadline - Date.now() } : {}) };
   }
 
   private receive(connection: HolderConnection, message: TermClientMessage): void {
@@ -501,12 +505,12 @@ class Holder {
       }
       case "send": {
         const session = this.session(request.name, request.instance);
-        await session.send(request.text, request.paste, this.origin(connection));
+        await session.send(request.text, request.paste, this.origin(connection, request.deadline));
         return { data: { name: request.name, instance: session.instance, sent: request.text.length } };
       }
       case "key": {
         const session = this.session(request.name, request.instance);
-        await session.key(request.key, this.origin(connection));
+        await session.key(request.key, this.origin(connection, request.deadline));
         return { data: { name: request.name, instance: session.instance, key: request.key } };
       }
       case "read": {

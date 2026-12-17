@@ -64,8 +64,12 @@ export type TermRequestBody =
    * 다리는 서버 2xx 뒤에만, ls 답에 ended 칸이 있을 때만 보낸다(옛 데몬은 모르는 op 에 연결을 끊는다).
    */
   | { op: "listed-to"; to: string; instances: string[] }
-  | { op: "send"; name: string; text: string; paste: boolean; instance?: string }
-  | { op: "key"; name: string; key: string; instance?: string }
+  /**
+   * deadline = 응답 기한(epoch ms · Date.now) — 보낸 CLI 가 답을 기다리기 시작한 때 + 데몬 응답 기한. 이 시각이 지나면 바깥·holder 는 받지 않고
+   * 실행자는 쓰지 않는다(입력 큐 설계 «3.4»). 구 CLI 는 칸이 없다 — 바깥이 처음 받은 때로 채운다({@link stampDeadline}). 구 holder 는 칸을 버린다.
+   */
+  | { op: "send"; name: string; text: string; paste: boolean; instance?: string; deadline?: number }
+  | { op: "key"; name: string; key: string; instance?: string; deadline?: number }
   /** styles = 글자 속성·커서까지(원격 화면) — 옛 데몬은 버리고 글자만 준다. */
   | { op: "read"; name: string; scrollback: boolean; lines?: number; styles?: boolean; instance?: string }
   | { op: "kill"; name: string; instance?: string }
@@ -145,6 +149,14 @@ export type TermEvent =
 
 /** 데몬이 끝나는 중이라 받지 않은 요청의 오류 코드 — 클라이언트는 다음 데몬으로 다시 보낸다(설계 2-1). */
 export const RETRY_CODE = "TERM_DAEMON_RETRY";
+
+/**
+ * 입력 요청(send·key)에 응답 기한을 단다 — 이미 있으면 그대로(처음 정한 기한이 끝까지 간다). 다른 op 는 그대로. 순수 함수.
+ * CLI 는 답을 기다리기 시작할 때, 바깥은 기한 없이 온 구 CLI 의 요청을 처음 받을 때 부른다.
+ */
+export function stampDeadline<T extends TermRequestBody>(request: T, deadline: number): T {
+  return (request.op === "send" || request.op === "key") && request.deadline === undefined ? { ...request, deadline } : request;
+}
 
 export function encodeLine(message: TermClientMessage | TermResponse | TermEvent): string {
   return `${JSON.stringify(message)}\n`;
@@ -245,9 +257,10 @@ export function parseClientMessage(line: string): TermClientMessage {
       return { id, op, name: stringField(record, "name"), label, ...optionalInstance(record) };
     }
     case "send":
-      return { id, op, name: stringField(record, "name"), text: stringField(record, "text"), paste: record.paste === true, ...optionalInstance(record) };
+      return { id, op, name: stringField(record, "name"), text: stringField(record, "text"), paste: record.paste === true, ...optionalInstance(record),
+        ...optionalDeadline(record) };
     case "key":
-      return { id, op, name: stringField(record, "name"), key: stringField(record, "key"), ...optionalInstance(record) };
+      return { id, op, name: stringField(record, "name"), key: stringField(record, "key"), ...optionalInstance(record), ...optionalDeadline(record) };
     case "read":
       return { id, op, name: stringField(record, "name"), scrollback: record.scrollback === true, lines: optionalSize(record, "lines"),
         ...(record.styles === true ? { styles: true } : {}), ...optionalInstance(record) };
@@ -500,6 +513,14 @@ function noInputField(record: Record<string, unknown>, key: string): "none" {
 }
 
 /** 인스턴스 칸 — 없으면 칸 없음(이름만), 있으면 빈 글이 아닌 문자열. */
+function optionalDeadline(record: Record<string, unknown>): { deadline?: number } {
+  if (record.deadline === undefined) return {};
+  if (typeof record.deadline !== "number" || !Number.isSafeInteger(record.deadline) || record.deadline <= 0) {
+    throw new TermProtocolError(`"deadline" must be a positive integer (epoch milliseconds).`);
+  }
+  return { deadline: record.deadline };
+}
+
 function optionalInstance(record: Record<string, unknown>): { instance?: string } {
   if (record.instance === undefined) return {};
   const instance = stringField(record, "instance");

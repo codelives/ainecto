@@ -20,6 +20,7 @@ import {
   LineDecoder,
   parseDaemonMessage,
   RETRY_CODE,
+  stampDeadline,
   type TermEvent,
   type TermRequest,
   type TermRequestBody,
@@ -114,6 +115,8 @@ export class TermClient {
 
   request(body: TermRequestBody): Promise<unknown> {
     const id = randomUUID();
+    // ★응답 기한은 여기서 한 번 정한다 — 아래 타이머와 같은 순간·같은 값. 입력 요청은 이 시각을 싣고 가서 바깥·holder·실행자가 넘겼는지 본다.
+    const deadline = Date.now() + DAEMON_RESPONSE_TIMEOUT_MS;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -137,7 +140,7 @@ export class TermClient {
           reject(error);
         },
       });
-      const request: TermRequest = { ...body, id };
+      const request: TermRequest = stampDeadline({ ...body, id }, deadline);
       this.socket.write(encodeLine(request));
     });
   }
