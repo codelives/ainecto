@@ -4,6 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertLogPairs, cli, daemonPids, holderPids, LONG, ok, pcBridgeSession, rig, ROOT, screen, sessions, TSX, until, useTermRig, type Run } from "./termRig";
+import { daemonCaps, termRequest } from "../src/core/term/client";
+import { termPaths } from "../src/core/term/paths";
 
 /**
  * 로컬 우편함과 명령(term 우편함 04) — 진짜 CLI·진짜 바깥·진짜 holder·진짜 PTY. 우편 명령은 «세션 안의 셸»이 친다:
@@ -226,6 +228,11 @@ describe("term mail — 구 holder", () => {
     expect(await failed("a", ["status"])).toBe("TERM_MAIL_UNSUPPORTED");
     expect(await failed("a", send(id.b!, 1), "구 holder")).toBe("TERM_MAIL_UNSUPPORTED");
     expect(await failed("b", ["check"])).toBe("TERM_MAIL_UNSUPPORTED");
+    // 웹 사용자 제출(term 우편함 03)도 같다 — holder 말에 없으니 원격 다리는 알리지 않고, 와도 바깥이 보내지 않고 거절(미실행 확정).
+    const caps = await daemonCaps(termPaths(rig.home));
+    expect(caps.daemon && caps.caps?.talk.submit).toBeUndefined();
+    await expect(termRequest(termPaths(rig.home), { op: "submit", name: "a", parts: ["x"] }, { start: false }))
+      .rejects.toMatchObject({ code: "TERM_SUBMIT_UNSUPPORTED" });
     expect((await sessions()).map((session) => session.name).sort()).toEqual(["a", "b"]);
   }, LONG * 2);
 });

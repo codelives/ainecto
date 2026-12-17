@@ -268,3 +268,99 @@ describe("term input queue (우편함 02)", () => {
     expect(writes).toEqual([]);
   });
 });
+
+/**
+ * 웹 사용자 제출(term 우편함 03) — 설계 «11 시험 상황표»의 ‘사용자 제출’·‘미확정’ 줄. 본문 → 반영 대기 → 다시 다 그린 뒤 Enter 가 한 건이다.
+ */
+describe("term input queue — 사용자 제출 한 건(우편함 03)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** 제출 한 건 — 본문·Enter 를 writes 에 남긴다. check·enterCheck 가 던지면 그 단계에서 멈춘다. */
+  function submitOf(r: ReturnType<typeof rig>, body: string, options: { source?: object; check?: () => void; enterCheck?: () => void } = {}) {
+    return r.queue.submit({
+      bytes: Buffer.byteLength(body), settle: true, source: options.source ?? {}, valid: () => true,
+      ...(options.check ? { check: options.check } : {}),
+      write: () => r.writes.push(body),
+      enter: { check: options.enterCheck ?? (() => undefined), write: () => r.writes.push("⏎") },
+    });
+  }
+
+  it("사용자 제출 — 본문과 Enter 사이에 다른 탭의 빠른 키(날것·키 이름)가 와도 Enter 뒤에 쓴다 · Enter 는 본문을 쓴 때부터 반영 대기 뒤", async () => {
+    const r = rig();
+    const other = {};
+    const done = submitOf(r, "설명 /tmp/a.png 질문");
+    await r.settle();
+    expect(r.writes).toEqual(["설명 /tmp/a.png 질문"]);
+    const raw = r.user("x", false, other);
+    const named = r.user("up", true, other);
+    await r.settle();
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS - 1);
+    await r.settle();
+    expect(r.writes).toEqual(["설명 /tmp/a.png 질문"]);
+    await vi.advanceTimersByTimeAsync(1);
+    await r.settle();
+    await done;
+    await raw;
+    await named;
+    expect(r.writes).toEqual(["설명 /tmp/a.png 질문", "⏎", "x", "up"]);
+  });
+
+  it("미확정 — 본문 뒤 세션이 끝나면 TERM_SUBMIT_PARTIAL(Enter 0) · 본문 뒤 차단이 보이면 TERM_SUBMIT_PARTIAL 이고 다음 입력은 그대로", async () => {
+    const ended = rig();
+    const cut = submitOf(ended, "본문");
+    await ended.settle();
+    ended.queue.close();
+    await expect(cut).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS * 2);
+    await ended.settle();
+    expect(ended.writes).toEqual(["본문"]);
+
+    const blocked = rig();
+    const asked = submitOf(blocked, "본문", { enterCheck: () => { throw new Error("blocked"); } });
+    const next = blocked.user("k", false);
+    await blocked.settle();
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
+    await blocked.settle();
+    await expect(asked).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
+    await next;
+    expect(blocked.writes).toEqual(["본문", "k"]);
+  });
+
+  it("미확정 — 본문 쓰기가 던지면 TERM_SUBMIT_UNKNOWN(이미 들어갔을 수 있다 · Enter 0 · 다시 쓰지 않음)", async () => {
+    const r = rig();
+    const done = r.queue.submit({
+      bytes: 1, settle: true, source: {}, valid: () => true,
+      write: () => { throw new Error("EIO"); },
+      enter: { check: () => undefined, write: () => r.writes.push("⏎") },
+    });
+    await r.settle();
+    await expect(done).rejects.toMatchObject({ code: "TERM_SUBMIT_UNKNOWN" });
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS * 2);
+    await r.settle();
+    expect(r.writes).toEqual([]);
+  });
+
+  it("사용자 제출 — 쓰기 전 검사가 거절하면 아무것도 쓰지 않고 그 오류(미실행 확정) · 본문을 쓴 뒤 보낸 연결이 끊겨도 Enter 까지 끝낸다", async () => {
+    const refused = rig();
+    const attached = submitOf(refused, "본문", { check: () => { throw Object.assign(new Error("attached"), { code: "TERM_SUBMIT_ATTACHED" }); } });
+    await refused.settle();
+    await expect(attached).rejects.toMatchObject({ code: "TERM_SUBMIT_ATTACHED" });
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS * 2);
+    expect(refused.writes).toEqual([]);
+
+    const r = rig();
+    const link = {};
+    const done = submitOf(r, "본문", { source: link });
+    await r.settle();
+    r.queue.cancel(link);
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
+    await r.settle();
+    await done;
+    expect(r.writes).toEqual(["본문", "⏎"]);
+  });
+});

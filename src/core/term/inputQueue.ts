@@ -1,4 +1,4 @@
-import { inputCancelled, inputExpired, TermError } from "./errors";
+import { inputCancelled, inputExpired, submitPartial, submitUnknown, TermError } from "./errors";
 import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_QUEUE_MAX_BYTES, INPUT_QUEUE_MAX_ITEMS, INPUT_REFLECT_WAIT_MS } from "./limits";
 import type { AgentState } from "./programStatus";
 
@@ -20,6 +20,9 @@ import type { AgentState } from "./programStatus";
  *   «미실행» = 아직 쓰지 않은 건 — 화면을 기다리는 건도 포함한다. 이미 쓴 건은 되돌리지 않는다.
  * - 답이 없는 흐름(attach raw · settle false)은 한 조각이라도 못 쓰면 그 입력원을 닫는다 — 줄 선 나머지와 뒤에 올 조각을 모두 거절한다
  *   (중간이 빠진 채 뒤의 Enter 를 잇지 않는다). holder 는 그 거절을 받으면 연결을 끊는다.
+ * - 웹 사용자 제출(term 우편함 03 · 입력 큐 설계 «4»): 본문 → (본문을 쓴 때부터) 반영 대기 → 다시 다 그린 뒤 Enter 까지가 «한 건»이다.
+ *   그 사이 온 입력은 모두 Enter 뒤에 쓴다. 본문을 쓴 뒤에는 보낸 연결이 끊겨도 끝내고(받은 한 건은 원래 인스턴스에서), 세션 끝·Enter 직전
+ *   검사 거절이면 partial · 쓰기가 던지면 unknown 으로 거절한다 — 어느 쪽도 다시 쓰거나 지우지 않는다.
  * 실제 PTY 쓰기와 조건(붙은 화면·앱 상태·입력칸)은 세션이 넘긴다 — 이 파일은 순서·취소·보호만 안다.
  */
 
@@ -35,8 +38,15 @@ export interface UserInput {
   valid(): boolean;
   /** 응답 기한까지 남은 ms(보낸 CLI 가 정한 기한 − 지금). 없으면(attach raw · 기한 없는 구 바깥) 데몬 응답 기한 전체. 0 이하면 받지 않는다. */
   remaining?: number;
+  /** 쓰기 직전에 본다(동기) — 던지면 쓰지 않고 그 오류로 거절한다(미실행 확정). */
+  check?(): void;
   /** PTY 에 쓴다(동기). 던지면 그 건만 실패한다. */
   write(): void;
+  /**
+   * 본문 뒤 Enter(웹 사용자 제출 — term 우편함 03). 있으면 write() 를 쓴 때부터 반영 대기 → 다 그린 뒤 check → write 까지 한 건이다.
+   * check 가 던지면 Enter 를 쓰지 않는다(partial).
+   */
+  enter?: { check(): void; write(): void };
 }
 
 /** 시스템 항목 한 개(우편 표시). */
@@ -56,6 +66,8 @@ export interface InputQueueHost {
 
 interface Pending {
   input: UserInput;
+  /** 본문을 썼고 Enter 를 기다린다(웹 사용자 제출) — 그 반영 대기 타이머. */
+  enterTimer?: NodeJS.Timeout;
   /** 이 단조 시각(performance.now)을 넘기면 쓰지 않는다 — 받은 때 + 남은 응답 기한(그 뒤엔 보낸 쪽이 이미 «응답 없음»으로 끝냈다). */
   deadline: number;
   resolve: () => void;
@@ -146,7 +158,12 @@ export class InputQueue {
     this.system = undefined;
     const running = this.running;
     this.running = undefined;
-    running?.reject(ended());
+    if (running?.enterTimer !== undefined) {
+      clearTimeout(running.enterTimer);
+      running.reject(submitPartial("the session ended"));
+    } else {
+      running?.reject(ended());
+    }
     for (const pending of this.user.splice(0)) pending.reject(ended());
     this.queuedBytes = 0;
   }
@@ -184,13 +201,46 @@ export class InputQueue {
       this.fail(pending, inputCancelled("the term daemon that sent it no longer holds the holder lease"));
       return;
     }
-    this.guard = "working";
     try {
-      pending.input.write();
-      pending.resolve();
+      pending.input.check?.();
     } catch (error) {
       this.fail(pending, error);
+      return;
     }
+    this.guard = "working";
+    const enter = pending.input.enter;
+    try {
+      pending.input.write();
+    } catch (error) {
+      this.fail(pending, enter ? submitUnknown(error) : error);
+      return;
+    }
+    if (!enter) {
+      pending.resolve();
+      return;
+    }
+    // 본문을 썼다 — Enter 까지 이 건이 줄을 쥔다(drain 은 running 이 비어야 다음 건을 쓴다).
+    this.running = pending;
+    pending.enterTimer = setTimeout(() => {
+      void this.host.settled().then(() => {
+        if (this.running !== pending) return;   // 그 사이 세션 끝 — close 가 partial 로 거절했다
+        this.running = undefined;
+        try {
+          enter.check();
+        } catch (error) {
+          pending.reject(submitPartial(error instanceof Error ? error.message : String(error)));
+          this.drain();
+          return;
+        }
+        try {
+          enter.write();
+          pending.resolve();
+        } catch (error) {
+          pending.reject(submitUnknown(error));
+        }
+        this.drain();
+      });
+    }, INPUT_REFLECT_WAIT_MS);
   }
 
   /** 한 건을 못 썼다 — 거절하고, 답이 없는 흐름이면 그 입력원을 닫는다(뒤 조각을 잇지 않는다). */
@@ -203,7 +253,8 @@ export class InputQueue {
   private closeSource(source: object, why: string): void {
     if (this.closedSources.has(source)) return;
     this.closedSources.add(source);
-    if (this.running?.input.source === source) {
+    // 본문을 쓴 제출은 끝낸다(받은 한 건은 원래 인스턴스에서 — 입력 큐 설계 «4» 6).
+    if (this.running?.input.source === source && this.running.enterTimer === undefined) {
       const running = this.running;
       this.running = undefined;
       running.reject(inputCancelled(why));

@@ -519,6 +519,11 @@ class Holder {
         await session.key(request.key, this.origin(connection, request.deadline));
         return { data: { name: request.name, instance: session.instance, key: request.key } };
       }
+      case "submit": {
+        const session = this.session(request.name, request.instance);
+        await session.submit(request.parts, this.origin(connection, request.deadline));
+        return { data: { name: request.name, instance: session.instance, parts: request.parts.length } };
+      }
       case "read": {
         // ★화면과 인스턴스 id 는 같은 세션 객체에서(§14-6 4) — 웹은 이 값으로 다음 명령을 겨눈다.
         const session = this.session(request.name, request.instance);
@@ -906,12 +911,14 @@ async function assertDirectory(path: string): Promise<void> {
 }
 
 /** 로그에 실을 요청 메타 — ★글·키 내용·환경변수는 싣지 않는다(키 이름은 싣는다). 바깥 로그도 이것을 쓴다. */
-export function requestMeta(request: TermRequest): { name?: string; textLength?: number; key?: string } {
+export function requestMeta(request: TermRequest): { name?: string; textLength?: number; key?: string; parts?: number } {
   switch (request.op) {
     case "send":
       return { name: request.name, textLength: request.text.length };
     case "key":
       return { name: request.name, key: request.key };
+    case "submit":
+      return { name: request.name, parts: request.parts.length, textLength: request.parts.reduce((sum, part) => sum + part.length, 0) };
     case "new":
     case "read":
     case "kill":

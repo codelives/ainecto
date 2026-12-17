@@ -233,6 +233,27 @@ export class TermSession {
   }
 
   /**
+   * 웹 사용자 제출 한 건(term 우편함 03) — 조각마다 지금 모드의 붙여넣기 규칙을 적용해 한 번에 쓰고, 본문을 쓴 때부터 반영 대기 뒤 Enter 를 따로 쓴다.
+   * 그 사이 다른 입력은 끼지 않는다(입력 실행자). 조각이 없으면 Enter 한 번. ★로컬에 붙은 화면이 있으면 쓰기 전에 거절 · 어느 id 든 blocked 면
+   * 지연 Enter 가 붙는 제출은 본문 전에 거절하고, 본문 뒤 Enter 직전에 다시 봐서 붙음·차단이면 Enter 를 쓰지 않는다(partial).
+   */
+  submit(parts: readonly string[], origin: InputOrigin): Promise<void> {
+    const enter = (): void => this.writePty(this.compute().key(this.view(), "enter")!);
+    const bytes = parts.reduce((sum, part) => sum + Buffer.byteLength(part, "utf8"), 0);
+    if (parts.length === 0) {
+      return this.queue.submit({ ...origin, bytes, settle: true, check: () => this.submitReady(false), write: enter });
+    }
+    return this.queue.submit({
+      ...origin,
+      bytes,
+      settle: true,
+      check: () => this.submitReady(true),
+      write: () => this.writePty(parts.map((part) => this.compute().paste(this.view(), part)).join("")),
+      enter: { check: () => this.submitReady(true), write: enter },
+    });
+  }
+
+  /**
    * 시스템 항목(우편 표시) 한 줄을 둔다 — 있던 것은 바꾸고, undefined 면 치운다. 붙은 화면 0 · 앱 상태 idle/done(어느 id 든 blocked 면 아님) ·
    * 빈 입력칸 · 직접 입력 보호가 풀렸을 때만 반영 대기 뒤 한 번 쓴다(입력 실행자). Enter 는 붙이지 않는다.
    */
@@ -406,6 +427,16 @@ export class TermSession {
   private writePty(data: string | Buffer): void {
     if (!this.exited) {
       this.pty.write(data);
+    }
+  }
+
+  /** 웹 사용자 제출을 지금 써도 되나(입력 큐 설계 «4» 4) — 아니면 던진다. delayedEnter = 본문 뒤 Enter 가 붙는 제출. */
+  private submitReady(delayedEnter: boolean): void {
+    if (this.attached.size > 0) {
+      throw new TermError("TERM_SUBMIT_ATTACHED", "This session is attached in a local terminal; type there directly. Nothing was sent.");
+    }
+    if (delayedEnter && this.status.agentState() === "blocked") {
+      throw new TermError("TERM_SUBMIT_BLOCKED", "The app on this session is waiting for an answer; answer it on the screen first. Nothing was sent.");
     }
   }
 

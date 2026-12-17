@@ -31,6 +31,20 @@ export function inputExpired(): TermError {
   return inputCancelled("its sender stopped waiting for an answer (the response time limit passed)");
 }
 
+/**
+ * 웹 사용자 제출(term 우편함 03)이 본문만 들어가고 Enter 는 쓰지 않았다(partial) — 입력칸에 글이 남아 있을 수 있다. 다시 보내지 않는다.
+ * 화면을 보고 사람이 직접 제출·삭제한다.
+ */
+export function submitPartial(why: string): TermError {
+  return new TermError("TERM_SUBMIT_PARTIAL", `The text was typed but Enter was not sent because ${why}; check the screen before sending again.`);
+}
+
+/** 웹 사용자 제출(term 우편함 03)의 쓰기가 실패했다(unknown) — 이미 들어갔을 수 있다. 다시 보내지 않는다. */
+export function submitUnknown(error: unknown): TermError {
+  const why = error instanceof Error ? error.message : String(error);
+  return new TermError("TERM_SUBMIT_UNKNOWN", `Writing the submit failed (${why}); it may already be on the screen. Check the screen before sending again.`);
+}
+
 /** 데몬이 없을 때(또는 그 세션이 목록에 없을 때)의 «그런 세션 없음». */
 export function noSession(name: string): TermError {
   return new TermError("TERM_NO_SESSION", `No session named "${name}" (no term sessions are running).`);

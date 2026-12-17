@@ -3,7 +3,7 @@ import type { TokenProvider } from "../auth/oauth";
 import { sleep } from "../async/sleep";
 import { createPcHttp, PcCallError, type PcHttp } from "../http/pcHttp";
 import { loadPcKeys } from "../pc/pcKeys";
-import { openTermClient, resultUnknown, termRequest, type TermClient } from "./client";
+import { daemonCaps, openTermClient, resultUnknown, termRequest, type TermClient } from "./client";
 import { DaemonLog } from "./daemonLog";
 import { transcriptUserId } from "./e2e";
 import { TermError } from "./errors";
@@ -104,7 +104,7 @@ export type RemoteLogRecord =
   /** 같은 번호·같은 암호문 재도착(확인만) · 모르는 채널의 명령(실행 안 함) · 받지 않는 이미지(버림 — 채널은 그대로). */
   | { event: "remote_command_skipped"; channelId: string; n: number; why: "duplicate" | "unknown-channel" | "malformed" | ImageSkip }
   | { event: "remote_command"; type: string; channelId: string; n: number; session?: string; opId?: string; requestId?: string; bytes?: number;
-      mime?: string }
+      mime?: string; parts?: number }
   | { event: "remote_command_result"; type: string; channelId: string; n: number; session?: string; requestId?: string; ok: boolean; code?: string;
       executedThrough?: number }
   /** 화면 루프의 데몬 연결이 끊겨(바깥이 갈림) 같은 세션에 다시 붙는다 — 세션 끝이 아니다(설계 4절 규칙 2). */
@@ -225,6 +225,8 @@ interface Link extends ViewerLink {
   pollHoldSeconds: number;
   /** 화면 밖 본문 상한(서버 limits.bodyMaxBytes — api C4) · 옛 서버면 undefined. */
   bodyMaxBytes?: number;
+  /** 서버가 open 답 features 로 웹 사용자 제출(submitV1 — term 우편함 03)을 안다고 알렸나. 옛 서버면 false. */
+  submitV1: boolean;
 }
 
 interface RemoteEnd extends RemoteResult {
@@ -283,8 +285,13 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     /** 본문 상한 — open 답(bodyMaxBytes) 또는 413 의 maxBytes. 모르면 undefined(전부 싣는다). */
     let bodyMax = link.bodyMaxBytes;
     let remote = startState(deps.remoteEnabled);
-    /** 서버에 마지막으로 올린 목록 — 바뀐 때만 올린다(끝 기록이 남아 있으면 같아도 올린다). */
-    let uploaded = deps.remoteEnabled && firstAnswer ? sessionsKey(first.sessions) : undefined;
+    /** 서버에 마지막으로 올린 목록(실제 보낸 모양 — {@link uploadKey}) — 바뀐 때만 올린다(끝 기록이 남아 있으면 같아도 올린다). */
+    let uploaded = deps.remoteEnabled && firstAnswer ? uploadKey(first.sessions, false) : undefined;
+    /**
+     * 지금 holder 가 웹 사용자 제출(op submit)을 아나(caps.talk) — undefined = 아직 모름(다음 목록 올리기 때 묻는다). 데몬이 없어졌거나
+     * 바깥이 갈렸거나 다시 열면 모름으로 되돌린다. 판 번호로 짐작하지 않는다(설계 «7 기능별로 협상한다»).
+     */
+    let holderSubmit: boolean | undefined;
     /** 서버가 마지막으로 알려 준 보기 목록(A1 — 가장 최근 watch 가 전체). 활성 채널만 화면을 받는다. */
     let watchList: Watch[] = [];
     deps.log.write({ event: "remote_opened", linkId: link.linkId, sessions: deps.remoteEnabled ? first.sessions.length : 0, ended: first.ended.length, remote,
@@ -308,9 +315,15 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
           daemonFailed(deps, "ls", undefined, error);
           return;
         }
-        if (!current) return;   // 답한 데몬 없음 — 직전에 올린 목록 그대로(다음 poll·알림 때 다시 본다)
-        const key = sessionsKey(current.sessions);
-        const base = { linkId: link.linkId, sessions: current.sessions };
+        if (!current) {
+          holderSubmit = undefined;
+          return;   // 답한 데몬 없음 — 직전에 올린 목록 그대로(다음 poll·알림 때 다시 본다)
+        }
+        if (link.submitV1 && holderSubmit === undefined) holderSubmit = await holderSubmits(deps);
+        // ★서버가 알렸고 지금 holder 도 아는 기능만 이 링크에 쓴다고 알린다(사용 의사) — 첫 open 은 늘 옛 모양이다.
+        const submit = link.submitV1 && holderSubmit === true;
+        const key = uploadKey(current.sessions, submit);
+        const base = { linkId: link.linkId, sessions: current.sessions, ...(submit ? { submitV1: true } : {}) };
         // 상한 안에 들어가는 앞쪽 끝 기록만 — 나머지는 책에 남아 다음 poll 에 이어서(리뷰 0.16.6 P1-1).
         const ended = current.ended.slice(0, endedThatFit(base, current.ended, bodyMax));
         if (key === uploaded && ended.length === 0) {
@@ -361,6 +374,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
       opened.onClose(() => {
         if (!accepted || ending || listWatch !== opened) return;
         listWatch = undefined;
+        holderSubmit = undefined;   // 바깥이 갈렸다 — holder 말을 다시 묻는다
         deps.log.write({ event: "remote_list_watch_reconnect" });
         void watchSessions().then(() => syncList());
       });
@@ -372,6 +386,8 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
       }
     };
     await watchSessions();
+    // 서버가 기능을 알렸으면 곧바로 한 번 견준다 — 사용 의사를 다음 poll 까지 미루지 않는다(설계 «7 연동 순서» 3).
+    if (link.submitV1) void syncList();
 
     /** 그 채널의 화면 루프를 모두 멈춘다. */
     const stopViewers = (channelId: string): void => {
@@ -591,7 +607,8 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             link = await openLink(deps, previous.generation + 1, enabled, current, stopper.signal, bodyMax, remote === "off-by-web");
             bodyMax = link.bodyMaxBytes ?? bodyMax;
             if (enabled) remote = "on";
-            uploaded = enabled && answered ? sessionsKey(current.sessions) : undefined;
+            uploaded = enabled && answered ? uploadKey(current.sessions, false) : undefined;
+            holderSubmit = undefined;
           } catch (reopenError) {
             if (ending) break;
             if (reopenError instanceof PcCallError && reopenError.retryable) continue;
@@ -609,6 +626,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
           deps.log.write({ event: "remote_reopened", reason: REMOTE_NOT_FOUND, previousLinkId: previous.linkId, linkId: link.linkId,
             channelsDropped: dropped.length });
           deps.print("AiNecto lost the remote terminal (it may have restarted); opened it again.");
+          if (link.submitV1) void syncList();
           continue;
         }
         if (!(error instanceof PcCallError) || !error.retryable) {
@@ -744,7 +762,7 @@ async function openLink(deps: BridgeDeps, generation: number, remoteEnabled: boo
   }
   deps.http.useSessionToken(opened.linkToken);
   await settle(deps, current, sent);
-  return { linkId: opened.linkId, generation, ...limits };
+  return { linkId: opened.linkId, generation, ...limits, submitV1: serverFeatures(opened.features).includes("submitV1") };
 }
 
 /** 답한 데몬이 없을 때 여는 목록 — 세션도 끝 기록도 모른다(known: false — 끝 기록은 다루지 않는다). */
@@ -968,6 +986,7 @@ class CommandRunner {
       case "command":
         if (outcome.command.kind === "device") await this.device(wire, outcome.command, outcome.browser);
         else if (outcome.command.kind === "image") await this.image(wire, outcome.command);
+        else if (outcome.command.kind === "submit") await this.submit(wire, outcome.command, outcome.browser);
         else await this.execute(wire, outcome.command, outcome.browser);
         return;
     }
@@ -991,7 +1010,7 @@ class CommandRunner {
         failure = { code: errorCode(error), message: error instanceof Error ? error.message : String(error) };
       }
     }
-    await this.reply(wire, "device", "", command.opId, failure, result);
+    await this.reply(wire, "device", "", command.opId, failure, result, true);
   }
 
   /**
@@ -1017,15 +1036,43 @@ class CommandRunner {
         failure = { code: errorCode(error), message: error instanceof Error ? error.message : String(error) };
       }
     }
-    await this.reply(wire, "image", command.session, command.opId, failure, result);
+    await this.reply(wire, "image", command.session, command.opId, failure, result, false);
   }
 
   /**
-   * 결과 있는 답(device·image) — 봉인 본문 {opId, kind, session?, ok, detail?, result} · AAD {answer, session, opId} · 바깥 code 는 허용 목록만(A7).
-   * device 는 답을 보낸 뒤 실행 확인 지점을 올린다 — 이미지는 입력 줄 밖 번호라 올리지 않는다.
+   * 웹 사용자 제출 한 건(term 우편함 03) — 데몬 submit 한 번. 답 result {outcome}(봉인 안 — 바깥 code 는 허용 목록만):
+   * written · not-sent(holder·PC 가 쓰기 전에 거절 — 확정 미실행) 은 실행 확인 지점을 올린다. partial·unknown(이미 들어갔을 수 있다)은 올리지 않고
+   * 답을 보낸 뒤 채널을 닫는다 — 뒤 번호가 건너뛰지 않게(입력 큐 설계 «4 실행 확인»). ★어느 쪽도 다시 보내지 않는다. 로그는 조각 수·바이트 수만.
    */
-  private async reply(wire: WireCommand, kind: "device" | "image", session: string, opId: string,
-    failure: { code: string; message: string } | undefined, result: Record<string, unknown>): Promise<void> {
+  private async submit(wire: WireCommand, command: Extract<ChannelCommand, { kind: "submit" }>, browser: ChannelBrowser): Promise<void> {
+    this.deps.log.write({ event: "remote_command", type: "submit", channelId: wire.channelId, n: wire.n, session: command.session, opId: command.opId,
+      ...(wire.requestId ? { requestId: wire.requestId } : {}), parts: command.parts.length,
+      bytes: command.parts.reduce((sum, part) => sum + Buffer.byteLength(part, "utf8"), 0) });
+    let failure: { code: string; message: string } | undefined;
+    if (this.remote() !== "on") {
+      failure = { code: "REMOTE_OFF", message: "Terminals from the web are turned off on this PC." };
+    } else if (this.hooks.refuses(command.session, false)) {
+      failure = { code: "TERM_NO_SESSION", message: `No session named "${command.session}".` };
+    } else {
+      try {
+        checked(await this.control.request({ op: "submit", name: command.session, parts: command.parts, instance: command.instance }));
+      } catch (error) {
+        failure = { code: errorCode(error), message: error instanceof Error ? error.message : String(error) };
+        this.deps.log.write({ event: "remote_daemon_error", op: "submit", session: command.session, code: failure.code });
+      }
+    }
+    const outcome = submitOutcome(failure?.code);
+    const settled = outcome === "written" || outcome === "not-sent";
+    await this.reply(wire, "submit", command.session, command.opId, failure, { outcome }, settled);
+    if (!settled) await this.hooks.closeChannel(wire.channelId, "COMMAND_FAILED", browser);
+  }
+
+  /**
+   * 결과 있는 답(device·image·submit) — 봉인 본문 {opId, kind, session?, ok, detail?, result} · AAD {answer, session, opId} · 바깥 code 는 허용 목록만(A7).
+   * raise 면 답을 보낸 뒤 실행 확인 지점을 올린다(device · 결과가 확정된 submit) — 이미지는 입력 줄 밖 번호라 올리지 않는다.
+   */
+  private async reply(wire: WireCommand, kind: "device" | "image" | "submit", session: string, opId: string,
+    failure: { code: string; message: string } | undefined, result: Record<string, unknown>, raise: boolean): Promise<void> {
     let box: { n: number; c: string };
     try {
       box = await this.book.seal(wire.channelId, { kind: "answer", session, opId }, {
@@ -1053,12 +1100,12 @@ class CommandRunner {
         // 응답 줄은 공용 입구가 남겼다 — 웹은 기한이면 «결과 미확정».
       }
     }
-    const raised = kind === "device" && this.book.executed(wire.channelId, wire.n);
+    const raised = raise && this.book.executed(wire.channelId, wire.n);
     this.logResult(wire, kind, session, failure === undefined, failure?.code, raised ? wire.n : undefined);
     if (raised) this.hooks.refreshChannel(wire.channelId);
   }
 
-  private async execute(wire: WireCommand, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" }>, browser: ChannelBrowser)
+  private async execute(wire: WireCommand, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" | "submit" }>, browser: ChannelBrowser)
     : Promise<void> {
     const session = command.kind === "create" ? command.name : command.session;
     const opId = "opId" in command ? command.opId : undefined;
@@ -1145,7 +1192,7 @@ class CommandRunner {
    * 명령 하나를 데몬에 — ★세션을 겨누는 명령은 인스턴스를 싣는다. 비교는 데몬이 적용하는 자리에서(§14-6 4 — 여기서 미리 보지 않는다).
    * 데몬 응답에 인스턴스가 없으면 옛 데몬이다(검사를 하지 않았다) — 실패로 친다.
    */
-  private async apply(channelId: string, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" }>): Promise<Applied> {
+  private async apply(channelId: string, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" | "submit" }>): Promise<Applied> {
     switch (command.kind) {
       case "input": {
         const key = `${channelId}\u0000${command.session}`;
@@ -1284,6 +1331,41 @@ function serverLimits(value: unknown): { pollHoldSeconds: number; frameMaxBytes:
   return typeof pollHoldSeconds === "number" && pollHoldSeconds >= 0 && typeof frameMaxBytes === "number" && frameMaxBytes > 0
     ? { pollHoldSeconds, frameMaxBytes, ...(typeof bodyMaxBytes === "number" && bodyMaxBytes > 0 ? { bodyMaxBytes } : {}) }
     : undefined;
+}
+
+/** open 답의 features — 서버가 아는 기능 이름(글만). 칸이 없거나 모양이 틀리면 빈 목록(옛 서버). 순수 함수. */
+function serverFeatures(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+/** 올린 목록의 열쇠 — ★실제 보낸 모양(세션 + 사용 의사 칸)으로 견준다(설계 «7 연동 순서» 3). 순수 함수. */
+function uploadKey(sessions: Listing["sessions"], submit: boolean): string {
+  return `${sessionsKey(sessions)}${submit ? "\u0000submitV1" : ""}`;
+}
+
+/** 지금 holder 가 웹 사용자 제출(op submit)을 아나 — 바깥의 caps.talk(holder 말). 데몬이 없거나 옛 구조·못 물으면 false(남기고). */
+async function holderSubmits(deps: BridgeDeps): Promise<boolean> {
+  try {
+    const answer = await daemonCaps(deps.paths);
+    return answer.daemon && answer.caps?.talk.submit !== undefined;
+  } catch (error) {
+    daemonFailed(deps, "caps", undefined, error);
+    return false;
+  }
+}
+
+/** 웹 사용자 제출의 결과(term 우편함 03) — written · not-sent(쓰기 전 거절 확정) · partial(본문만) · unknown(썼는지 모름). */
+export type SubmitOutcome = "written" | "not-sent" | "partial" | "unknown";
+
+/** holder·PC 가 쓰기 «전»에 거절한 코드 — 이것만 미실행 확정이다(그 밖의 실패는 썼는지 모른다). */
+const SUBMIT_NOT_SENT: ReadonlySet<string> = new Set(["TERM_SUBMIT_ATTACHED", "TERM_SUBMIT_BLOCKED", "TERM_SUBMIT_UNSUPPORTED", "SESSION_REPLACED",
+  "TERM_NO_SESSION", "TERM_INPUT_CANCELLED", "TERM_INPUT_QUEUE_FULL", "TERM_SESSION_ENDED", "REMOTE_OFF", "TERM_BAD_REQUEST"]);
+
+/** 실패 코드(없으면 성공) → 제출 결과. 순수 함수. */
+export function submitOutcome(code: string | undefined): SubmitOutcome {
+  if (code === undefined) return "written";
+  if (code === "TERM_SUBMIT_PARTIAL") return "partial";
+  return SUBMIT_NOT_SENT.has(code) ? "not-sent" : "unknown";
 }
 
 /** poll 의 remote — 모르는 값이면 undefined(지금 상태 그대로). 순수 함수. */

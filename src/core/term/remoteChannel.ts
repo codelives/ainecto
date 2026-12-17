@@ -65,7 +65,7 @@ export function answerCodeOf(code: string): AnswerCode {
   return (ANSWER_CODES as readonly string[]).includes(code) ? code as AnswerCode : "TERM_FAILED";
 }
 
-export const COMMAND_KINDS = ["confirm", "input", "key", "resize", "create", "kill", "label", "device", "image"] as const;
+export const COMMAND_KINDS = ["confirm", "input", "key", "resize", "create", "kill", "label", "device", "image", "submit"] as const;
 export type CommandKind = (typeof COMMAND_KINDS)[number];
 
 /** poll 의 cmd 항목(A3) — 봉인 밖 평문 칸. kind·session·opId·projectUuid 는 AAD 칸이고, requestId 는 서버 상관 id(봉인 밖). */
@@ -92,7 +92,12 @@ export type ChannelCommand =
   /** 기기 관리(approve-new-device §3-4) — 세션 없음 · 답 있음. 무엇을 하는지는 봉인 안에만(서버는 kind 만 본다). */
   | { kind: "device"; opId: string; action: DeviceAction }
   /** 이미지 붙여넣기(계약 §1) — kill 과 같은 선 위 칸 · 답 result.path. mime·크기·magic 검사는 저장하는 곳(remoteImage)이 한다. */
-  | { kind: "image"; opId: string; session: string; instance: string; mime: string; bytes: Buffer };
+  | { kind: "image"; opId: string; session: string; instance: string; mime: string; bytes: Buffer }
+  /**
+   * 웹 사용자 제출 한 건(term 우편함 03) — kill 과 같은 선 위 칸 · 답 result.outcome. parts = 빈 글 없는 조각(빈 배열 = Enter 한 번) —
+   * holder 가 붙여넣기 규칙·Enter 를 붙인다.
+   */
+  | { kind: "submit"; opId: string; session: string; instance: string; parts: string[] };
 
 /** device 명령의 봉인 안 action. T 는 32바이트. */
 export type DeviceAction =
@@ -457,6 +462,11 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
       if (!opId || wire.opId !== opId || wire.session !== undefined || wire.projectUuid !== undefined) return undefined;
       const action = deviceAction(body);
       return action ? { kind: "device", opId, action } : undefined;
+    }
+    case "submit": {
+      const { parts } = body;
+      return targets(true) && Array.isArray(parts) && parts.every((part): part is string => typeof part === "string" && part !== "")
+        ? { kind: "submit", opId: opId!, session: session!, instance: instance!, parts } : undefined;
     }
     case "image":
       // 인증·선 위 칸 대조가 맞으면 이미지 내용 오류(mime 없음·d 형식)는 채널을 닫지 않는다 — 빈 값으로 넘겨

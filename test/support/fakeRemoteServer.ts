@@ -45,6 +45,10 @@ export class FakeRemoteServer {
    * 직전 api(devices 는 알고 images 는 모름) = ["images"] · 그 전 api = ["devices", "images"].
    */
   refuseFields: string[] = [];
+  /** open 답의 features(서버가 아는 기능 — term 우편함 03 submitV1). undefined 면 칸 없음(옛 서버). */
+  features: string[] | undefined;
+  /** PC 가 마지막으로 올린 sessions 본문의 submitV1 칸(사용 의사). */
+  submitV1: unknown;
   /** npm 꼬리표(계약 1절) — 있으면 OPEN poll 응답에 cli 칸으로. */
   cli: Record<string, string> | undefined;
   hangPolls = 0;
@@ -145,8 +149,10 @@ export class FakeRemoteServer {
         // api 와 같다 — 끈 채 offByWeb 을 실으면 off-by-web 으로 시작(W07).
         this.remote = body.remoteEnabled === true ? "on" : body.offByWeb === true ? "off-by-web" : "off-by-pc";
         this.listed = body.sessions as Array<Record<string, unknown>>;
+        this.submitV1 = undefined;
         reply(201, { linkId: this.linkId, linkToken: this.linkToken,
-          limits: { pollHoldSeconds: 1, frameMaxBytes: 1024 * 1024, bodyMaxBytes: this.bodyMaxBytes } });
+          limits: { pollHoldSeconds: 1, frameMaxBytes: 1024 * 1024, bodyMaxBytes: this.bodyMaxBytes },
+          ...(this.features ? { features: this.features } : {}) });
         return;
       case "sessions":
         if (this.hangSessions > 0) {
@@ -159,6 +165,7 @@ export class FakeRemoteServer {
           return;
         }
         this.listed = body.sessions as Array<Record<string, unknown>>;
+        this.submitV1 = body.submitV1;
         reply(200, {});
         return;
       case "poll": {

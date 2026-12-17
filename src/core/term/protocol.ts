@@ -72,6 +72,12 @@ export type TermRequestBody =
    */
   | { op: "send"; name: string; text: string; paste: boolean; instance?: string; deadline?: number }
   | { op: "key"; name: string; key: string; instance?: string; deadline?: number }
+  /**
+   * 웹 사용자 제출 한 건(term 우편함 03) — parts = 개행을 정리하고 이미지 참조로 나눈 조각(끝 Enter·붙여넣기 감싸기 없음). holder 가 조각마다
+   * 붙여넣기 규칙을 적용해 한 번에 쓰고 반영 대기 뒤 Enter 를 따로 쓴다 — 그 사이 다른 입력은 끼지 않는다. 빈 배열 = Enter 한 번.
+   * ★구 holder 는 모른다 — 바깥이 holder 말(caps.talk)에 없으면 보내지 않고 거절한다. deadline 은 send·key 와 같다.
+   */
+  | { op: "submit"; name: string; parts: string[]; instance?: string; deadline?: number }
   /** styles = 글자 속성·커서까지(원격 화면) — 옛 데몬은 버리고 글자만 준다. */
   | { op: "read"; name: string; scrollback: boolean; lines?: number; styles?: boolean; instance?: string }
   | { op: "kill"; name: string; instance?: string }
@@ -175,7 +181,12 @@ export const RETRY_CODE = "TERM_DAEMON_RETRY";
  * CLI 는 답을 기다리기 시작할 때, 바깥은 기한 없이 온 구 CLI 의 요청을 처음 받을 때 부른다.
  */
 export function stampDeadline<T extends TermRequestBody>(request: T, deadline: number): T {
-  return (request.op === "send" || request.op === "key") && request.deadline === undefined ? { ...request, deadline } : request;
+  return isInputRequest(request) && request.deadline === undefined ? { ...request, deadline } : request;
+}
+
+/** 응답 기한을 싣는 입력 요청인가(send·key·submit). */
+export function isInputRequest(request: TermRequestBody): request is Extract<TermRequestBody, { op: "send" | "key" | "submit" }> {
+  return request.op === "send" || request.op === "key" || request.op === "submit";
 }
 
 export function encodeLine(message: TermClientMessage | TermResponse | TermEvent): string {
@@ -281,6 +292,8 @@ export function parseClientMessage(line: string): TermClientMessage {
         ...optionalDeadline(record) };
     case "key":
       return { id, op, name: stringField(record, "name"), key: stringField(record, "key"), ...optionalInstance(record), ...optionalDeadline(record) };
+    case "submit":
+      return { id, op, name: stringField(record, "name"), parts: stringListField(record, "parts"), ...optionalInstance(record), ...optionalDeadline(record) };
     case "read":
       return { id, op, name: stringField(record, "name"), scrollback: record.scrollback === true, lines: optionalSize(record, "lines"),
         ...(record.styles === true ? { styles: true } : {}), ...optionalInstance(record) };

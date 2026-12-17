@@ -6,7 +6,7 @@ import { termRequest } from "../src/core/term/client";
 import { accountKey } from "../src/core/pc/pcSettings";
 import { termPaths } from "../src/core/term/paths";
 import { createPcNotifier } from "../src/core/pc/pcNotify";
-import { createRemoteHttp, openRemoteLog, pollItems, remoteStateOf, runRemoteBridge, type BridgeDeps, type RemoteResult } from "../src/core/term/remote";
+import { createRemoteHttp, openRemoteLog, pollItems, remoteStateOf, runRemoteBridge, submitOutcome, type BridgeDeps, type RemoteResult } from "../src/core/term/remote";
 import { frameBudget, screenFrame } from "../src/core/term/remoteFrame";
 import type { CellStyle } from "../src/core/term/screen";
 import { CALL_TIMEOUT_MS, IMAGE_KEEP_MS, RETRY_MAX_MS, RETRY_MIN_MS, retryWait } from "../src/core/term/remoteLimits";
@@ -152,6 +152,18 @@ describe("원격 다리 — 순수 함수", () => {
     expect(Buffer.byteLength(JSON.stringify({ ...body, ended: ended.slice(0, count) }))).toBeLessThanOrEqual(2000);
     expect(Buffer.byteLength(JSON.stringify({ ...body, ended: ended.slice(0, count + 1) }))).toBeGreaterThan(2000);
     expect(endedThatFit(body, ended, 10)).toBe(0);
+  });
+
+  it("사용자 제출 결과(term 우편함 03) — 성공 written · holder 가 쓰기 전에 거절한 것은 not-sent · 본문 뒤 멈춤 partial · 썼는지 모름 unknown", () => {
+    expect(submitOutcome(undefined)).toBe("written");
+    for (const code of ["TERM_SUBMIT_ATTACHED", "TERM_SUBMIT_BLOCKED", "TERM_SUBMIT_UNSUPPORTED", "SESSION_REPLACED", "TERM_NO_SESSION",
+      "TERM_INPUT_CANCELLED", "TERM_INPUT_QUEUE_FULL", "TERM_SESSION_ENDED", "REMOTE_OFF", "TERM_BAD_REQUEST"]) {
+      expect(submitOutcome(code), code).toBe("not-sent");
+    }
+    expect(submitOutcome("TERM_SUBMIT_PARTIAL")).toBe("partial");
+    for (const code of ["TERM_SUBMIT_UNKNOWN", "TERM_DAEMON_GONE", "TERM_DAEMON_NO_RESPONSE", "EIO", "TERM_DAEMON_RETRY"]) {
+      expect(submitOutcome(code), code).toBe("unknown");
+    }
   });
 
   it("다시 하기 간격 — C12 에서 두 배씩 C13 까지 · 흔들림 0~C12", () => {
@@ -418,6 +430,45 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     expect((await channel.answer(killed))?.outer).toMatchObject({ ok: true });
     await until(() => !fake.listedNames().includes("b"), "b gone from the list");
     expect((await sessions()).map((s) => s.name)).toEqual(["a"]);
+    run.stop.abort();
+    await run.done;
+  }, LONG);
+
+  it("사용자 제출(term 우편함 03) — 서버가 open 답에 submitV1 을 알리고 holder 가 submit 을 알면 곧바로 sessions 에 submitV1 · 웹 제출 → 조각·Enter 한 건 · 봉인 답 written · 실행 확인 지점이 오른다 · 쓰기 전 거절은 not-sent 답(채널 그대로)", async () => {
+    await ok("term", "new", "a", "--", "cat");
+    fake.features = ["submitV1"];
+    const browser = await web();
+    const run = start();
+    await until(() => fake.submitV1 === true, "submitV1 in sessions");
+    expect(fake.calls.find((call) => call.op === "open")?.body).not.toHaveProperty("submitV1");
+    const channel = await browser.connect();
+    channel.watch("a");
+    const first = await frameWhere(channel, "a", () => true, "frame a");
+    const marker = `SUBMIT-${randomUUID().slice(0, 8)}`;
+    const sent = await channel.submit("a", first.instance, ["say-", marker]);
+    await until(async () => (await channel.answer(sent)) !== undefined, "submit answer");
+    expect((await channel.answer(sent))?.outer).toMatchObject({ ok: true });
+    expect((await channel.answer(sent))?.sealed).toEqual({ opId: sent.opId, kind: "submit", session: "a", ok: true, result: { outcome: "written" } });
+    const shown = await frameWhere(channel, "a", (frame) => frame.executedThrough === 1, "executed through the submit");
+    expect(lines(shown.text).filter((line) => line === `say-${marker}`)).toHaveLength(2);   // 터미널 메아리 + cat — Enter 한 번
+
+    const stale = await channel.submit("a", randomUUID(), ["x"]);
+    await until(async () => (await channel.answer(stale)) !== undefined, "stale answer");
+    expect((await channel.answer(stale))?.sealed).toMatchObject({ kind: "submit", ok: false, result: { outcome: "not-sent" } });
+    await frameWhere(channel, "a", (frame) => frame.executedThrough === 2, "executed through the refused submit");
+    expect(channel.closedReason()).toBeUndefined();
+    run.stop.abort();
+    await run.done;
+    expectLogPairs();
+  }, LONG);
+
+  it("사용자 제출(term 우편함 03) — submitV1 을 알리지 않는 서버(구 API)에는 sessions 에 그 칸을 싣지 않는다", async () => {
+    await ok("term", "new", "a", "--", "cat");
+    const run = start();
+    await until(() => fake.ops().includes("open"), "open");
+    await ok("term", "new", "b", "--", "cat");
+    await until(() => fake.listedNames().includes("b"), "b listed");
+    expect(fake.calls.filter((call) => call.op === "sessions").every((call) => call.body.submitV1 === undefined)).toBe(true);
     run.stop.abort();
     await run.done;
   }, LONG);

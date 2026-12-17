@@ -32,6 +32,8 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "mail-send": ["to", "seq", "type", "body", "replyTo", "caller"],
   "mail-check": ["caller"],
   "mail-ack": ["receipt", "caller"],
+  /** 웹 사용자 제출 한 건(term 우편함 03) — 이 op 가 없는 holder 에는 원격 다리가 submitV1 을 알리지 않는다. */
+  submit: ["name", "parts", "instance", "deadline"],
   /** attach 흐름 줄(id 없음). */
   in: ["d"],
   resize: ["cols", "rows"],

@@ -175,6 +175,21 @@ describe("E2E 채널 장부 — hello·confirm·순서·봉인", () => {
     expect(sealedCommand({ channelId: "c", n: 0, c: "x", kind: "confirm" }, new Uint8Array([0xff]))).toBeUndefined();
   });
 
+  it("사용자 제출(term 우편함 03) — 선 위 session·opId 가 본문과 같아야(kill 규칙) · 조각은 빈 글 없는 글 배열(빈 배열 = Enter 한 번) · 모양이 틀리면 거절", () => {
+    const plain = (value: unknown): Uint8Array => new TextEncoder().encode(JSON.stringify(value));
+    const wire = { channelId: "c", n: 1, c: "x", kind: "submit" as const, session: "w", opId: OP };
+    expect(sealedCommand(wire, plain({ opId: OP, session: "w", instance: INSTANCE, parts: ["설명", "/tmp/a.png", "질문"] })))
+      .toEqual({ kind: "submit", opId: OP, session: "w", instance: INSTANCE, parts: ["설명", "/tmp/a.png", "질문"] });
+    expect(sealedCommand(wire, plain({ opId: OP, session: "w", instance: INSTANCE, parts: [] })))
+      .toEqual({ kind: "submit", opId: OP, session: "w", instance: INSTANCE, parts: [] });
+    expect(sealedCommand(wire, plain({ opId: OP, session: "w", instance: INSTANCE, parts: ["a", ""] }))).toBeUndefined();
+    expect(sealedCommand(wire, plain({ opId: OP, session: "w", instance: INSTANCE, parts: "a" }))).toBeUndefined();
+    expect(sealedCommand(wire, plain({ opId: OP, session: "w", instance: INSTANCE }))).toBeUndefined();
+    expect(sealedCommand({ ...wire, session: "other" }, plain({ opId: OP, session: "w", instance: INSTANCE, parts: [] }))).toBeUndefined();
+    expect(wireCommand({ channelId: "c", n: 1, c: "AA", kind: "submit", session: "w", opId: OP, requestId: "r" }))
+      .toEqual({ channelId: "c", n: 1, c: "AA", kind: "submit", session: "w", opId: OP, requestId: "r" });
+  });
+
   it("이미지 붙여넣기(계약 §1) — 선 위 session·opId 가 본문과 같아야(kill 규칙) · instance·mime·d 를 읽는다 · 칸이 어긋나면 거절(내용 오류는 빈 값) · 봉인 왕복", async () => {
     const plain = (value: unknown): Uint8Array => new TextEncoder().encode(JSON.stringify(value));
     const image = (meta: Partial<WireCommand>) => ({ channelId: "c", n: 1, c: "x", kind: "image" as const, session: "w", opId: OP, ...meta });

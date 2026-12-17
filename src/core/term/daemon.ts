@@ -28,6 +28,7 @@ import { outerSocketPath, type TermPaths } from "./paths";
 import { isAlive, readDaemonInfo, readHolderInfo } from "./residentInfo";
 import {
   encodeLine,
+  isInputRequest,
   isMailRequest,
   LineDecoder,
   parseClientMessage,
@@ -537,6 +538,11 @@ class CliLink {
           this.forwardMail(request, startedAt);
           return true;
         }
+        if (request.op === "submit" && this.outer.holder.talk.submit === undefined) {
+          // 구 holder 는 모르는 op 에 연결을 끊는다 — 보내지 않고 거절한다(미실행 확정 · term 우편함 03).
+          fail("TERM_SUBMIT_UNSUPPORTED", "The running term holder is older than web submits; nothing was sent. Send it as typed text instead.");
+          return true;
+        }
         this.pending.set(request.id, { op: request.op, startedAt });
         this.outer.began();
         // 입력 요청은 응답 기한을 싣고 간다 — 구 CLI(칸 없음)면 처음 받은 지금부터.
@@ -584,7 +590,7 @@ class CliLink {
    *   와서 RETRY 를 또 받는다(holder 가 막 끝나 이 바깥이 아직 임대 끊김을 못 본 사이 — 마지막 kill 과 new 의 경합 · CLI RETRY 상한 3).
    */
   private forward(next: string | (() => Promise<string | undefined>), request?: TermRequest): void {
-    const deadline = request !== undefined && (request.op === "send" || request.op === "key") ? request.deadline : undefined;
+    const deadline = request !== undefined && isInputRequest(request) ? request.deadline : undefined;
     this.chain = this.chain
       .then(async () => {
         const line = typeof next === "string" ? next : await next();

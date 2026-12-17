@@ -1,4 +1,4 @@
-import { LineDecoder, listedSessions, parseClientMessage, TermProtocolError } from "../src/core/term/protocol";
+import { LineDecoder, listedSessions, parseClientMessage, stampDeadline, TermProtocolError } from "../src/core/term/protocol";
 import { listing } from "../src/core/term/remoteSessions";
 
 describe("term line protocol", () => {
@@ -67,5 +67,14 @@ describe("term line protocol", () => {
     }
     const wire = listing(listedSessions({ sessions: [{ ...row, agentState: "blocked" }] }), undefined, undefined).sessions;
     expect(wire).toEqual([{ name: "s", cols: 80, rows: 24, instance: "i-1", kind: "user" }]);
+  });
+
+  it("submit(term 우편함 03) — 조각은 글 배열(빈 배열 = Enter 한 번) · 글이 아닌 조각은 거절 · 응답 기한을 단다", () => {
+    expect(parseClientMessage('{"op":"submit","id":"1","name":"s","parts":["설명","/tmp/a.png"],"instance":"i-1","deadline":5}'))
+      .toEqual({ id: "1", op: "submit", name: "s", parts: ["설명", "/tmp/a.png"], instance: "i-1", deadline: 5 });
+    expect(parseClientMessage('{"op":"submit","id":"1","name":"s","parts":[]}')).toEqual({ id: "1", op: "submit", name: "s", parts: [] });
+    expect(() => parseClientMessage('{"op":"submit","id":"1","name":"s","parts":[1]}')).toThrow(TermProtocolError);
+    expect(() => parseClientMessage('{"op":"submit","id":"1","name":"s"}')).toThrow(TermProtocolError);
+    expect(stampDeadline({ op: "submit", name: "s", parts: [] }, 9)).toEqual({ op: "submit", name: "s", parts: [], deadline: 9 });
   });
 });

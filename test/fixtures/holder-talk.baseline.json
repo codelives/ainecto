@@ -113,6 +113,12 @@
     "mail-ack": [
       "receipt",
       "caller"
+    ],
+    "submit": [
+      "name",
+      "parts",
+      "instance",
+      "deadline"
     ]
   }
 }

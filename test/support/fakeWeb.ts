@@ -142,6 +142,14 @@ export class WebChannel {
     return { opId, requestId, meta: { session, opId } };
   }
 
+  /** 사용자 제출(term 우편함 03) — kill 과 같은 선 위 칸 · 봉인 본문 {opId, session, instance, parts}. */
+  async submit(session: string, instance: string, parts: unknown): Promise<Crud> {
+    const opId = randomUUID();
+    const requestId = randomUUID();
+    await this.send("submit", { opId, session, instance, parts }, { session, opId }, requestId);
+    return { opId, requestId, meta: { session, opId } };
+  }
+
   /** 이미지 붙여넣기(계약 §1) — kill 과 같은 선 위 칸 · 봉인 본문 {opId, session, instance, mime, d}. */
   async image(session: string, instance: string, mime: string, bytes: Uint8Array): Promise<ImageCrud> {
     return await this.imageFields(session, instance, { mime, d: Buffer.from(bytes).toString("base64") });

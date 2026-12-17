@@ -205,4 +205,43 @@ describe("TermSession (real PTY)", () => {
     session.kill();
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
+
+  it("사용자 제출(term 우편함 03) — 조각을 붙여넣기 규칙으로 잇고 Enter 는 따로, 그 사이 온 날것 키는 Enter 뒤 · 붙은 화면이 있으면 쓰기 전에 거절", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-"));
+    const out = join(dir, "got");
+    const session = await TermSession.start(
+      { name: "submit", cwd: dir, command: ["/bin/sh", "-c", `stty raw -echo; head -c 6 > '${out}'; sleep 30`], env: ENV, createdAt: new Date().toISOString() },
+      () => undefined,
+    );
+    await sleep(500);
+    const sink = new RecordingSink();
+    session.attach(sink, 80, 24);
+    await expect(session.submit(["ab"], ORIGIN)).rejects.toMatchObject({ code: "TERM_SUBMIT_ATTACHED" });
+    session.detach(sink);
+    const done = session.submit(["ab", "cd"], ORIGIN);
+    await sleep(100);
+    await session.send("x", false, ORIGIN);
+    await done;
+    await until(async () => (await readFile(out, "utf8").catch(() => "")).length === 6, "six bytes");
+    expect(await readFile(out, "utf8")).toBe("abcd\rx");
+    session.kill();
+    await rm(dir, { recursive: true, force: true });
+  }, 30_000);
+
+  it("사용자 제출(term 우편함 03) — 어느 id 든 blocked 면 지연 Enter 가 붙는 제출은 본문 전에 거절(0바이트) · 빈 제출(Enter 한 번)은 그대로", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-blocked-"));
+    const out = join(dir, "got");
+    const script = ["stty raw -echo", "printf '\\033]7501;state=blocked:kind=question\\007'", `head -c 1 > '${out}'`, "sleep 30"].join("; ");
+    const session = await TermSession.start(
+      { name: "blocked", cwd: dir, command: ["/bin/sh", "-c", script], env: ENV, createdAt: new Date().toISOString() },
+      () => undefined,
+    );
+    await until(() => session.info().agentState === "blocked", "blocked report");
+    await expect(session.submit(["yes"], ORIGIN)).rejects.toMatchObject({ code: "TERM_SUBMIT_BLOCKED" });
+    await session.submit([], ORIGIN);
+    await until(async () => (await readFile(out, "utf8").catch(() => "")).length === 1, "one byte");
+    expect(await readFile(out, "utf8")).toBe("\r");
+    session.kill();
+    await rm(dir, { recursive: true, force: true });
+  }, 30_000);
 });
