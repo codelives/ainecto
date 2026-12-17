@@ -7,6 +7,8 @@ import {
   type StdioOptions,
 } from "node:child_process";
 import { statSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
+import type { Socket } from "node:net";
 import { userInfo } from "node:os";
 import { posix, win32 } from "node:path";
 import type { Readable } from "node:stream";
@@ -349,30 +351,72 @@ export async function processGroupOf(pid: number, platform: NodeJS.Platform = pr
 }
 
 /**
- * 프로세스 표 `pid ppid lstart`(macOS·Linux ps) — 우편 호출자 판정(term/caller.ts)이 계보와 생성 시각을 읽는다. pid 를 주면 그 하나(없으면 빈 표).
- * ★생성 시각은 UTC·C 로캘 글자로 — 바깥·holder 의 환경(TZ·로캘)이 달라도 같은 프로세스는 같은 값. 다른 플랫폼·ps 실패는 undefined.
+ * 프로세스 표 `pid ppid 생성시점` 줄들 — 우편 호출자 판정(term/caller.ts)이 계보와 생성 시점을 읽는다. pid 를 주면 그 하나(없으면 빈 표).
+ *   macOS : `ps -o pid=,ppid=,lstart=` — 생성 시각은 UTC·C 로캘 글자(바깥·holder 의 TZ·로캘이 달라도 같은 프로세스는 같은 값).
+ *   Linux : `/proc/<pid>/stat` 의 부모(4번째)와 시작 틱(22번째) — 프로세스를 띄우지 않는다.
+ * ★불완전한 조회는 모른다(undefined) — 못 띄움·시간 초과·신호·출력 초과·전체 표의 실패 끝. 다른 플랫폼도 undefined.
  */
 export async function processTable(pid: number | undefined, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
-  if (platform !== "darwin" && platform !== "linux") return undefined;
+  if (platform === "linux") return await procStatTable(pid);
+  if (platform !== "darwin") return undefined;
   const select = pid === undefined ? ["-A"] : ["-p", String(pid)];
   return await new Promise((resolve) => {
     execFile("ps", [...select, "-o", "pid=,ppid=,lstart="], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, timeout: timeoutMs }, (error, stdout) => {
-      // ps -p 는 그 pid 가 없으면 1 로 끝난다(빈 표) — 끝 코드가 있는 실패는 표로 본다. 못 띄움·시간 초과는 모른다.
-      resolve(error && typeof error.code !== "number" ? undefined : String(stdout));
+      // ps -p 는 그 pid 가 없으면 1 로 끝난다(빈 표) — 그 하나만 표로 본다. 전체 표(-A)의 실패 끝·못 띄움·시간 초과는 모른다.
+      resolve(!error || (pid !== undefined && error.code === 1) ? String(stdout) : undefined);
     });
   });
 }
 
-/**
- * 이 사용자의 유닉스 소켓 표 — macOS `lsof -n -U -F pfdn`(연결 상대 확인 · term/ipc.ts peerPid). 다른 플랫폼은 아직 수단이 없어 undefined.
- * lsof 는 일부를 못 읽으면 1 로 끝나도 표를 낸다 — 표가 있으면 쓴다.
- */
-export async function unixSocketTable(timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
-  if (platform !== "darwin") return undefined;
-  return await new Promise((resolve) => {
-    execFile("lsof", ["-n", "-U", "-F", "pfdn"], { timeout: timeoutMs }, (_error, stdout) => resolve(String(stdout).length > 0 ? String(stdout) : undefined));
-  });
+/** Linux `/proc/<pid>/stat` → `pid ppid 시작틱` 줄들. 읽는 사이 끝난 프로세스는 뺀다(계보가 거기서 끊길 뿐 다른 세션으로 넘어가지 않는다). */
+async function procStatTable(pid: number | undefined): Promise<string | undefined> {
+  let pids: string[];
+  try {
+    pids = pid === undefined ? (await readdir("/proc")).filter((name) => /^\d+$/.test(name)) : [String(pid)];
+  } catch {
+    return undefined;
+  }
+  const lines = await Promise.all(pids.map(async (entry) => {
+    try {
+      const stat = await readFile(`/proc/${entry}/stat`, "utf8");
+      // 2번째 칸(comm)은 괄호 안에 공백·괄호를 담을 수 있다 — 마지막 «)» 뒤부터 센다(3번째 칸 = state).
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      return `${entry} ${fields[1]} ${fields[19]}`;
+    } catch {
+      return undefined;
+    }
+  }));
+  return lines.filter((line) => line !== undefined).join("\n");
 }
+
+/**
+ * 받은 유닉스 소켓 연결의 상대 — ★운영체제가 그 연결에 붙여 둔 값만 읽는다(우편 호출자 판정 · term/ipc.ts peerPid). 표를 뒤져 추정하지 않는다.
+ *   macOS : getsockopt(SOL_LOCAL 0, LOCAL_PEERPID 2 — xnu bsd/sys/un.h) → "pid"
+ *   Linux : getsockopt(SOL_SOCKET, SO_PEERCRED — perl Socket 모듈의 이 아키텍처 값) → "pid uid gid"
+ * Node 공개 API 에 getsockopt 가 없어 시스템 perl 에 그 연결을 fd 3 으로 넘긴다(Node 공개 stdio). Node 는 넘긴 연결의 읽기를 멈추므로 끝나면 다시 읽는다.
+ * 못 띄움(perl 없음)·시간 초과·신호·0 아닌 끝 → undefined. 다른 플랫폼도 undefined.
+ */
+export async function socketPeerCredentials(socket: Socket, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
+  const script = PEER_CREDENTIAL_SCRIPTS[platform];
+  if (script === undefined) return undefined;
+  const result = await new Promise<string | undefined>((resolve) => {
+    let stdout = "";
+    const child = spawn("perl", ["-e", script], { stdio: ["ignore", "pipe", "ignore", socket], timeout: timeoutMs, windowsHide: true });
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.once("error", () => resolve(undefined));
+    child.once("close", (code, signal) => resolve(code === 0 && signal === null ? stdout : undefined));
+  });
+  if (!socket.destroyed) socket.resume();
+  return result;
+}
+
+const PEER_CREDENTIAL_SCRIPTS: Partial<Record<NodeJS.Platform, string>> = {
+  darwin: 'open(my $s, "+<&=", 3) or exit 2; my $v = getsockopt($s, 0, 2); defined $v or exit 3; print unpack("l", $v);',
+  linux: 'use Socket qw(SOL_SOCKET SO_PEERCRED); open(my $s, "+<&=", 3) or exit 2; my $v = getsockopt($s, SOL_SOCKET, SO_PEERCRED); '
+    + 'defined $v or exit 3; print join(" ", unpack("lLL", $v));',
+};
 
 /** 프로세스 그룹을 못 읽어 끄기를 확인 못 했을 때 덧붙일 안내 — Windows 는 아직 그룹 조회가 없다(다음 판 · 결재 10c0a5e0). */
 export function processGroupUnavailableHint(platform: NodeJS.Platform = process.platform): string {

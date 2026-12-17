@@ -12,17 +12,17 @@ import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
  *   이름을 따라 다른 세션의 본문을 내주는 대체 경로는 없다. 같은 OS 사용자의 셸·파일을 격리하는 보안 장치는 아니다.
  */
 
-/** 계보 한 칸 — 자기부터 위로. started = 그 프로세스의 생성 시각(ps lstart · UTC · C 로캘 — launch.processTable). */
+/** 계보 한 칸 — 자기부터 위로. started = 그 프로세스의 생성 시점(macOS ps lstart UTC · Linux /proc 시작 틱 — launch.processTable). */
 export interface LineageEntry {
   pid: number;
   started: string;
 }
 
-/** ps 표(`pid ppid lstart`) → pid 별 부모·생성 시각. 모양이 틀린 줄은 뺀다. 순수 함수. */
+/** 프로세스 표(`pid ppid 생성시점`) → pid 별 부모·생성 시점. 모양이 틀린 줄은 뺀다. 순수 함수. */
 export function parseProcessTable(text: string): Map<number, { ppid: number; started: string }> {
   const table = new Map<number, { ppid: number; started: string }>();
   for (const line of text.split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\S.*\S)\s*$/.exec(line);
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S(?:.*\S)?)\s*$/.exec(line);
     if (match) table.set(Number(match[1]), { ppid: Number(match[2]), started: match[3]! });
   }
   return table;

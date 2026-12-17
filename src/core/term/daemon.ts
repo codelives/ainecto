@@ -567,6 +567,8 @@ class CliLink {
     );
     this.forward(async () => {
       const checked = await lineage;
+      // 조회하는 사이 CLI 가 떠났으면(close 가 pending 을 비움) holder 에 보내지 않는다 — 판정한 연결이 아직 그 연결일 때만.
+      if (!this.pending.has(request.id)) return undefined;
       if ("caller" in checked) return JSON.stringify({ ...request, caller: checked.caller });
       if (this.pending.delete(request.id)) {
         this.outer.ended();
