@@ -151,4 +151,3 @@ describe("term program status — 상한을 넘어 잘린 보고", () => {
     expect(new ProgramStatus().lost(), "처음부터 보고 없는 셸").toBe(false);
   });
 });
-

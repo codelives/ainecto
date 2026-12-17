@@ -157,7 +157,8 @@ describe("원격 다리 — 순수 함수", () => {
   it("사용자 제출 결과(term 우편함 03) — 성공 written · holder 가 쓰기 전에 거절한 것은 not-sent · 본문 뒤 멈춤 partial · 썼는지 모름 unknown", () => {
     expect(submitOutcome(undefined)).toBe("written");
     for (const code of ["TERM_SUBMIT_ATTACHED", "TERM_SUBMIT_BLOCKED", "TERM_SUBMIT_UNSUPPORTED", "SESSION_REPLACED", "TERM_NO_SESSION",
-      "TERM_INPUT_CANCELLED", "TERM_INPUT_QUEUE_FULL", "TERM_SESSION_ENDED", "REMOTE_OFF", "TERM_BAD_REQUEST"]) {
+      "TERM_INPUT_CANCELLED", "TERM_INPUT_QUEUE_FULL", "TERM_SESSION_ENDED", "REMOTE_OFF", "TERM_BAD_REQUEST", "TERM_SUBMIT_DRAFT",
+      "TERM_SUBMIT_UNVERIFIED", "TERM_SCREEN_CHECK", "TERM_SUBMIT_EXPIRED"]) {
       expect(submitOutcome(code), code).toBe("not-sent");
     }
     expect(submitOutcome("TERM_SUBMIT_PARTIAL")).toBe("partial");
@@ -481,6 +482,63 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     const shown = await frameWhere(channel, "a", (frame) => frame.executedThrough === 2, "executed through both refusals");
     expect(lines(shown.text).some((line) => line.includes("STALE") || line.includes("LATE")), "아무것도 쓰지 않았다").toBe(false);
     expect(channel.closedReason()).toBeUndefined();
+    run.stop.abort();
+    await run.done;
+  }, LONG);
+
+  it("화면 확인 풀기(재확인 P0-1·P0-2) — 본문 뒤 차단으로 partial(잠금) · 새 채널 화면에 needed · 틀린 번호의 unlock 은 아무 일 없음(채널 그대로) · 맞는 번호의 unlock 은 PTY 0바이트로 풀고 번호를 올린다 · 번호 없는 구형 웹 입력은 풀린 뒤에도 쓰지 않는다", async () => {
+    const out = join(rig.home, "got-lock");
+    const rule = "─".repeat(20);
+    const script = ["stty raw -echo", `printf '\\033[2J\\033[H%s\\r\\n❯ \\r\\n%s\\033[2;3H\\033]7501;state=idle\\007' '${rule}' '${rule}'`,
+      `head -c 4 > '${out}'`, "printf '\\033]7501;state=blocked:kind=question\\007'", `cat >> '${out}'`].join("; ");
+    await ok("term", "new", "a", "--", "/bin/sh", "-c", script);
+    fake.features = ["submitV1"];
+    const browser = await web();
+    const run = start();
+    await until(() => fake.submitV1 === true, "submitV1 in sessions");
+    const first = await browser.connect();
+    first.watch("a");
+    const seen = await frameWhere(first, "a", (frame) => frame.check !== undefined && lines(frame.text).some((line) => line.includes("❯")), "prompt frame");
+    const submitted = await first.submit("a", seen.instance, ["abcd"], { check: seen.check!.no });
+    await until(async () => (await first.answer(submitted)) !== undefined, "submit answer");
+    expect((await first.answer(submitted))?.sealed).toMatchObject({ kind: "submit", result: { outcome: "partial" } });
+    const tab = await browser.connect();
+    tab.watch("a");
+    const locked = await frameWhere(tab, "a", (frame) => frame.check?.needed === true, "locked frame");
+    await tab.send("unlock", { session: "a", instance: locked.instance, check: locked.check!.no - 1 }, { session: "a" });
+    await tab.send("unlock", { session: "a", instance: locked.instance, check: locked.check!.no }, { session: "a" });
+    const released = await frameWhere(tab, "a", (frame) => frame.check?.needed === false, "released frame");
+    expect(released.check).toEqual({ no: locked.check!.no + 1, needed: false });
+    expect(tab.closedReason(), "틀린 번호의 풀기도 채널을 닫지 않는다").toBeUndefined();
+    await sleep(300);
+    expect(readFileSync(out, "utf8"), "풀기는 PTY 에 쓰지 않는다").toBe("abcd");
+    await tab.send("input", { session: "a", instance: locked.instance, d: Buffer.from("z").toString("base64"), check: released.check!.no }, { session: "a" });
+    await until(() => readFileSync(out, "utf8") === "abcdz", "input after release");
+    await tab.input("a", locked.instance, "y");
+    await until(() => tab.closedReason() !== undefined, "old web input refused");
+    await sleep(300);
+    expect(readFileSync(out, "utf8"), "번호 없는 구형 입력은 쓰지 않는다").toBe("abcdz");
+    run.stop.abort();
+    await run.done;
+  }, LONG);
+
+  it("답 기한(재확인 P0-6) — poll 답이 늦게 닿아도 PC 는 poll 을 보낸 때부터 잰다 · 이미 지난 기한의 제출은 데몬에 넘기지 않는다(not-sent · 0바이트)", async () => {
+    await ok("term", "new", "a", "--", "cat");
+    fake.features = ["submitV1"];
+    const browser = await web();
+    const run = start();
+    await until(() => fake.submitV1 === true, "submitV1 in sessions");
+    const channel = await browser.connect();
+    channel.watch("a");
+    const first = await frameWhere(channel, "a", () => true, "frame a");
+    fake.pollReplyDelayMs = 740;
+    const late = await channel.submit("a", first.instance, ["LATE"], { check: first.check!.no, answerMs: 453 });
+    await until(async () => (await channel.answer(late)) !== undefined, "late answer");
+    fake.pollReplyDelayMs = 0;
+    expect((await channel.answer(late))?.sealed).toMatchObject({ kind: "submit", ok: false, result: { outcome: "not-sent" } });
+    await sleep(500);
+    const shown = await channel.latest("a");
+    expect(lines(shown!.text).some((line) => line.includes("LATE")), "쓰지 않았다").toBe(false);
     run.stop.abort();
     await run.done;
   }, LONG);

@@ -24,6 +24,9 @@ const ENV = Object.fromEntries(Object.entries(process.env).filter((entry): entry
 const ORIGIN = { source: {}, valid: () => true };
 const always = (): boolean => true;
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const RULE = "─".repeat(20);
+/** 상태를 보고하는 앱의 빈 입력칸(지원 프롬프트 ❯ · 커서는 입력 시작점) + 루트 idle 보고. */
+const BLANK_PROMPT_IDLE = `printf '\\033[2J\\033[H%s\\r\\n❯ \\r\\n%s\\033[2;3H\\033]7501;state=idle\\007' '${RULE}' '${RULE}'`;
 
 class RecordingSink implements SessionSink {
   readonly events: TermEvent[] = [];
@@ -245,10 +248,10 @@ describe("TermSession (real PTY)", () => {
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
 
-  it("화면 확인(term 우편함 03 P0-1) — 본문 뒤 차단으로 partial 이면 다른 탭이 기다리던 Enter 는 미실행 거절(남은 글 제출 0) · 확인 전 새 입력 거절 · 로컬 터미널 입력이 풀고 쓴다", async () => {
+  it("화면 확인(term 우편함 03 P0-1) — 본문 뒤 차단으로 partial 이면 다른 탭이 기다리던 Enter 는 미실행 거절(남은 글 제출 0) · 확인 전 새 입력 거절 · 웹 확인(번호가 맞을 때만)이 PTY 0바이트로 풀고 새 번호의 입력은 쓴다", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-check-"));
     const out = join(dir, "got");
-    const script = ["stty raw -echo", "printf '\\033]7501;state=idle\\007'", `head -c 4 > '${out}'`,
+    const script = ["stty raw -echo", BLANK_PROMPT_IDLE, `head -c 4 > '${out}'`,
       "printf '\\033]7501;state=blocked:kind=question\\007'", `cat >> '${out}'`].join("; ");
     const session = await TermSession.start(
       { name: "check", cwd: dir, command: ["/bin/sh", "-c", script], env: ENV, createdAt: new Date().toISOString() },
@@ -266,12 +269,15 @@ describe("TermSession (real PTY)", () => {
     await expect(session.send("x", false, tabB)).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
     await sleep(300);
     expect(await readFile(out, "utf8"), "본문만 — 다른 탭의 Enter 가 제출하지 않았다").toBe("abcd");
-    const sink = new RecordingSink();
-    session.attach(sink, 80, 24);
-    await session.input(sink, Buffer.from("z"), always);
-    session.detach(sink);
-    expect(session.screenCheck().needed).toBe(false);
-    await until(async () => (await readFile(out, "utf8")) === "abcdz", "local input after the check");
+    // 재확인 P0-1 — 웹의 «확인 후 직접 입력»: 번호가 맞아야 풀린다 · PTY 0바이트 · 번호가 오른다.
+    const locked = session.screenCheck();
+    expect(() => session.confirmCheck(locked.no - 1)).toThrow(expect.objectContaining({ code: "TERM_SCREEN_CHECK" }));
+    session.confirmCheck(locked.no);
+    expect(session.screenCheck()).toEqual({ no: locked.no + 1, needed: false });
+    await sleep(300);
+    expect(await readFile(out, "utf8"), "풀기는 쓰지 않는다").toBe("abcd");
+    await session.send("z", false, { ...tabB, checkNo: locked.no + 1 });
+    await until(async () => (await readFile(out, "utf8")) === "abcdz", "input after the check");
     session.kill();
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
@@ -287,7 +293,7 @@ describe("TermSession (real PTY)", () => {
     };
     const started = await Promise.all(Object.entries(changes).map(async ([name, change]) => {
       const out = join(dir, name);
-      const script = ["stty raw -echo", idle, `head -c 4 > '${out}'`, change, `cat >> '${out}'`].join("; ");
+      const script = ["stty raw -echo", BLANK_PROMPT_IDLE, `head -c 4 > '${out}'`, change, `cat >> '${out}'`].join("; ");
       const session = await TermSession.start(
         { name, cwd: dir, command: ["/bin/sh", "-c", script], env: ENV, createdAt: new Date().toISOString() }, () => undefined);
       return { name, out, session };
@@ -315,5 +321,45 @@ describe("TermSession (real PTY)", () => {
     await before("lost", `${idle}; printf '\\033c'`, "TERM_SUBMIT_UNVERIFIED");
     await rm(dir, { recursive: true, force: true });
   }, 60_000);
+  it("재확인 P0-4 — 상태를 보고하는 앱: 입력칸에 직접 친 초안이 있거나 입력칸을 판정할 수 없으면 본문 전에 거절(0바이트) · 빈칸에서 본문 뒤 대체 화면·질문 화면으로 바뀌면 Enter 를 쓰지 않고 partial", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-prompt-"));
+    const start = async (name: string, script: string) => TermSession.start(
+      { name, cwd: dir, command: ["/bin/sh", "-c", `stty raw -echo; ${script}`], env: ENV, createdAt: new Date().toISOString() }, () => undefined);
+    const draft = `printf '\\033[2J\\033[H%s\\r\\n❯ DRAFT\\r\\n%s\\033[2;8H\\033]7501;state=idle\\007' '${RULE}' '${RULE}'`;
+    const noBox = "printf '\\033[2J\\033[Hworking on it\\033]7501;state=idle\\007'";
+    for (const [name, script, code] of [["draft", draft, "TERM_SUBMIT_DRAFT"], ["nobox", noBox, "TERM_SUBMIT_UNVERIFIED"]] as const) {
+      const out = join(dir, name);
+      const session = await start(name, `${script}; cat > '${out}'`);
+      await until(() => session.info().agentState === "idle", `${name} idle`);
+      await expect(session.submit(["BODY"], ORIGIN), name).rejects.toMatchObject({ code });
+      await sleep(400);
+      expect(await readFile(out, "utf8").catch(() => ""), name).toBe("");
+      session.kill();
+    }
+    const after: Record<string, string> = {
+      alt: "printf '\\033[?1049h'",
+      question: "printf '\\033[2J\\033[HAllow this action? (y/n)'",
+      same: "true",
+    };
+    const started = await Promise.all(Object.entries(after).map(async ([name, change]) => {
+      const out = join(dir, name);
+      const session = await start(name, `${BLANK_PROMPT_IDLE}; head -c 4 > '${out}'; ${change}; cat >> '${out}'`);
+      return { name, out, session };
+    }));
+    for (const { session } of started) await until(() => session.info().agentState === "idle", "idle report");
+    const results = await Promise.allSettled(started.map(({ session }) => session.submit(["BODY"], ORIGIN)));
+    await sleep(300);
+    for (const [index, { name, out, session }] of started.entries()) {
+      if (name === "same") {
+        expect(results[index], name).toMatchObject({ status: "fulfilled" });
+        expect(await readFile(out, "utf8"), name).toBe("BODY\r");
+      } else {
+        expect(results[index], name).toMatchObject({ status: "rejected", reason: { code: "TERM_SUBMIT_PARTIAL" } });
+        expect(await readFile(out, "utf8"), name).toBe("BODY");
+        expect(session.screenCheck().needed, name).toBe(true);
+      }
+      session.kill();
+    }
+    await rm(dir, { recursive: true, force: true });
+  }, 60_000);
 });
-

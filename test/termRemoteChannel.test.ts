@@ -192,6 +192,11 @@ describe("E2E 채널 장부 — hello·confirm·순서·봉인", () => {
     const key = { channelId: "c", n: 1, c: "x", kind: "key" as const, session: "w" };
     expect(sealedCommand(key, plain({ session: "w", instance: INSTANCE, key: "enter", check: 2 }))).toEqual({ kind: "key", session: "w", instance: INSTANCE, key: "enter", check: 2 });
     expect(sealedCommand(key, plain({ session: "w", instance: INSTANCE, key: "enter", check: "2" }))).toBeUndefined();
+    const unlock = { channelId: "c", n: 1, c: "x", kind: "unlock" as const, session: "w" };
+    expect(sealedCommand(unlock, plain({ session: "w", instance: INSTANCE, check: 1 })), "확인 풀기(재확인 P0-1) — 번호 필수")
+      .toEqual({ kind: "unlock", session: "w", instance: INSTANCE, check: 1 });
+    expect(sealedCommand(unlock, plain({ session: "w", instance: INSTANCE }))).toBeUndefined();
+    expect(sealedCommand({ ...unlock, opId: OP }, plain({ session: "w", instance: INSTANCE, check: 1 }))).toBeUndefined();
     expect(wireCommand({ channelId: "c", n: 1, c: "AA", kind: "submit", session: "w", opId: OP, requestId: "r", answerMs: 1500 }), "답 기한(P0-3)")
       .toMatchObject({ answerMs: 1500 });
     expect(wireCommand({ channelId: "c", n: 1, c: "AA", kind: "submit", session: "w", opId: OP, requestId: "r" }))

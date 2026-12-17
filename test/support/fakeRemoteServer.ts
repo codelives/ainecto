@@ -52,6 +52,8 @@ export class FakeRemoteServer {
   /** npm 꼬리표(계약 1절) — 있으면 OPEN poll 응답에 cli 칸으로. */
   cli: Record<string, string> | undefined;
   hangPolls = 0;
+  /** poll 답을 만든 뒤 이만큼 늦게 보낸다(전송 지연 흉내 — 답 기한은 만든 때의 값 그대로). */
+  pollReplyDelayMs = 0;
   private held: Array<{ wake: () => void; res: ServerResponse }> = [];
   private hanging: ServerResponse[] = [];
 
@@ -177,7 +179,11 @@ export class FakeRemoteServer {
         const answer = () => {
           if (this.pollError) reply(this.pollError.status, { code: this.pollError.code, message: "refused" });
           else if (this.closedReason) reply(200, { state: "CLOSED", reason: this.closedReason });
-          else reply(200, { state: "OPEN", remote: this.remote, commands: this.items.splice(0), ...(this.cli ? { cli: this.cli } : {}) });
+          else {
+            const payload = { state: "OPEN", remote: this.remote, commands: this.items.splice(0), ...(this.cli ? { cli: this.cli } : {}) };
+            if (this.pollReplyDelayMs > 0) setTimeout(() => reply(200, payload), this.pollReplyDelayMs);
+            else reply(200, payload);
+          }
         };
         if (this.pollError || this.closedReason || this.items.length > 0) {
           answer();

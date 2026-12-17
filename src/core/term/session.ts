@@ -237,12 +237,14 @@ export class TermSession {
    * 웹 사용자 제출 한 건(term 우편함 03) — 조각마다 지금 모드의 붙여넣기 규칙을 적용해 한 번에 쓰고, 본문을 쓴 때부터 반영 대기 뒤 Enter 를 따로 쓴다.
    * 그 사이 다른 입력은 끼지 않는다(입력 실행자). 조각이 없으면 Enter 한 번. ★로컬에 붙은 화면이 있으면 쓰기 전에 거절 · 어느 id 든 blocked 면
    * 지연 Enter 가 붙는 제출은 본문 전에 거절하고, 본문 뒤 Enter 직전에 다시 봐서 붙음·차단이면 Enter 를 쓰지 않는다(partial).
+   * ★상태를 보고하는 앱이면 입력칸도 본다(입력 큐 설계 «4» 4·5) — 본문 전에는 빈칸이어야(직접 친 초안·판정 불가면 미실행), 본문 뒤에는 입력칸이
+   * 그대로 판정돼야(대체 화면·대화상자 등 판정 불가면 partial). 붙여넣기 표시가 원문과 같은지는 보지 않는다. 보고 없는 셸은 보지 않는다.
    */
   submit(parts: readonly string[], origin: InputOrigin): Promise<void> {
     const enter = (): void => this.writePty(this.compute().key(this.view(), "enter")!);
     const bytes = parts.reduce((sum, part) => sum + Buffer.byteLength(part, "utf8"), 0);
     if (parts.length === 0) {
-      return this.queue.submit({ ...origin, bytes, settle: true, check: () => this.submitReady(false), write: enter });
+      return this.queue.submit({ ...origin, bytes, settle: true, submit: true, check: () => this.submitReady(false), write: enter });
     }
     /** 본문을 쓴 때의 상태 판본·화면 크기 — Enter 직전에 같아야 한다(그 사이 일시 차단·오류·앱 전환·셸 복귀·리셋·크기 변경이면 partial). */
     let written: string | undefined;
@@ -251,6 +253,7 @@ export class TermSession {
       ...origin,
       bytes,
       settle: true,
+      submit: true,
       check: () => this.submitReady(true),
       write: () => {
         written = shape();
@@ -262,6 +265,9 @@ export class TermSession {
           if (shape() !== written) {
             throw new TermError("TERM_SUBMIT_CHANGED", "the app state or screen changed after the text was typed");
           }
+          if (this.status.reporting() && this.compute().prompt(this.view()) === "unknown") {
+            throw new TermError("TERM_SUBMIT_CHANGED", "the app's input box is no longer on the screen after the text was typed");
+          }
         },
         write: enter,
       },
@@ -271,6 +277,11 @@ export class TermSession {
   /** 화면 확인 상태(term 우편함 03) — 웹 frame 에 실어 보낸다(웹은 키를 누른 순간 본 번호를 입력에 싣는다). */
   screenCheck(): { no: number; needed: boolean } {
     return this.queue.screenCheck();
+  }
+
+  /** 웹의 «확인 후 직접 입력» — 본 번호가 맞으면 화면 확인만 푼다(PTY 0바이트). 아니면 TERM_SCREEN_CHECK. */
+  confirmCheck(seen: number): void {
+    this.queue.confirmCheck(seen);
   }
 
   /**
@@ -466,6 +477,14 @@ export class TermSession {
     }
     if (this.status.lost()) {
       throw new TermError("TERM_SUBMIT_UNVERIFIED", "The app state on this session could not be confirmed (it was reset); type on the screen directly. Nothing was sent.");
+    }
+    if (!this.status.reporting()) return;
+    const prompt = this.compute().prompt(this.view());
+    if (prompt === "draft") {
+      throw new TermError("TERM_SUBMIT_DRAFT", "The app's input box already has text typed into it; finish or clear it on the screen first. Nothing was sent.");
+    }
+    if (prompt === "unknown") {
+      throw new TermError("TERM_SUBMIT_UNVERIFIED", "The app's input box could not be found on the screen; type on the screen directly. Nothing was sent.");
     }
   }
 

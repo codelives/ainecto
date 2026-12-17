@@ -584,11 +584,20 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         }
       },
       applyWatching,
+      holderChecks: async () => {
+        if (holderSubmit === undefined) holderSubmit = await holderSubmits(deps);
+        return holderSubmit;
+      },
     });
     let reopens = 0;
     let attempt = 0;
     while (!ending) {
       let answer: Record<string, unknown>;
+      /**
+       * 이 poll 을 보낸 때 — 사용자 제출의 답 기한(answerMs = 서버가 이 poll 을 받은 때부터 웹 답 기한까지)을 여기서부터 잰다. 서버가 받은 때는
+       * 이보다 늦으므로 전송 지연·앞 명령 처리·시계 차이가 있어도 기한을 늘리지 않는다(재확인 P0-6).
+       */
+      const polledAt = Date.now();
       try {
         answer = await deps.http.call("poll", { linkId: link.linkId }, { holdMs: link.pollHoldSeconds * 1000, signal: stopper.signal });
       } catch (error) {
@@ -649,8 +658,6 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
       for (const channelId of book.expired()) {
         await closeChannel(channelId, "HANDSHAKE_EXPIRED");
       }
-      /** 이 poll 답을 받은 때 — 사용자 제출의 답 기한(answerMs)을 여기서부터 잰다(앞 명령을 기다린 시간도 센다). */
-      const receivedAt = Date.now();
       for (const item of pollItems(answer)) {
         if (ending) break;
         switch (item.type) {
@@ -658,7 +665,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             await onHello(item.channelId, item.hello);
             break;
           case "cmd":
-            await commands.run(item.command, receivedAt);
+            await commands.run(item.command, polledAt);
             break;
           case "bad-cmd":
             // 모양이 틀린 명령 — 실행하지 않는다. 아는 채널이면 검증 실패로 닫는다(그 뒤 번호는 어차피 결번이다).
@@ -927,6 +934,8 @@ interface RunnerHooks {
   /** 세션 크기가 바뀌었다(데몬 set-size 의 적용값) — 그 세션을 보는 모든 화면 루프에. */
   resized(session: string, size: { cols: number; rows: number }): void;
   applyWatching(): Promise<void>;
+  /** 지금 holder 가 화면 확인(submit·unlock)을 아나 — 그러면 번호 없는 구형 웹 입력을 번호 0 으로 싣는다(재확인 P0-2). */
+  holderChecks(): Promise<boolean>;
 }
 
 /** 명령 하나의 데몬 결과 — 답에 실을 인스턴스(만들기는 새 세션의 것). */
@@ -959,7 +968,7 @@ class CommandRunner {
   }
 
   /** cmd 하나 — 목록 올리기는 poll 한 바퀴 끝에 다리가 한다(바뀐 때만 올라간다). */
-  async run(wire: WireCommand, receivedAt: number = Date.now()): Promise<void> {
+  async run(wire: WireCommand, polledAt: number = Date.now()): Promise<void> {
     const outcome = await this.book.receive(wire);
     switch (outcome.type) {
       case "unknown":
@@ -988,7 +997,7 @@ class CommandRunner {
       case "command":
         if (outcome.command.kind === "device") await this.device(wire, outcome.command, outcome.browser);
         else if (outcome.command.kind === "image") await this.image(wire, outcome.command);
-        else if (outcome.command.kind === "submit") await this.submit(wire, outcome.command, outcome.browser, receivedAt);
+        else if (outcome.command.kind === "submit") await this.submit(wire, outcome.command, outcome.browser, polledAt);
         else await this.execute(wire, outcome.command, outcome.browser);
         return;
     }
@@ -1047,13 +1056,14 @@ class CommandRunner {
    * 답을 보낸 뒤 채널을 닫는다 — 뒤 번호가 건너뛰지 않게(입력 큐 설계 «4 실행 확인»). ★어느 쪽도 다시 보내지 않는다. 로그는 조각 수·바이트 수만.
    */
   private async submit(wire: WireCommand, command: Extract<ChannelCommand, { kind: "submit" }>, browser: ChannelBrowser,
-    receivedAt: number): Promise<void> {
+    polledAt: number): Promise<void> {
     this.deps.log.write({ event: "remote_command", type: "submit", channelId: wire.channelId, n: wire.n, session: command.session, opId: command.opId,
       ...(wire.requestId ? { requestId: wire.requestId } : {}), parts: command.parts.length,
       bytes: command.parts.reduce((sum, part) => sum + Buffer.byteLength(part, "utf8"), 0) });
     let failure: { code: string; message: string } | undefined;
-    // 서버가 웹에 답할 기한 — 지나면 웹은 이미 «결과 미확정»을 봤다. 데몬에 새 기한으로 넘기지 않는다(holder 도 이 기한을 넘기면 쓰지 않는다).
-    const deadline = wire.answerMs === undefined ? undefined : receivedAt + wire.answerMs;
+    // 서버가 웹에 답할 기한 — 지나면 웹은 이미 «결과 미확정»을 봤다. 이 poll 을 보낸 때부터 잰다(늘리지 않는 쪽). 같은 기한을 holder 에 넘긴다
+    // (holder 도 이 기한을 넘기면 쓰지 않는다).
+    const deadline = wire.answerMs === undefined ? undefined : polledAt + wire.answerMs;
     if (this.remote() !== "on") {
       failure = { code: "REMOTE_OFF", message: "Terminals from the web are turned off on this PC." };
     } else if (this.hooks.refuses(command.session, false)) {
@@ -1063,7 +1073,7 @@ class CommandRunner {
     } else {
       try {
         checked(await this.control.request({ op: "submit", name: command.session, parts: command.parts, instance: command.instance,
-          ...checkOf(command), ...(deadline !== undefined ? { deadline } : {}) }));
+          ...checkOf(command, await this.hooks.holderChecks()), ...(deadline !== undefined ? { deadline } : {}) }));
       } catch (error) {
         failure = { code: errorCode(error), message: error instanceof Error ? error.message : String(error) };
         this.deps.log.write({ event: "remote_daemon_error", op: "submit", session: command.session, code: failure.code });
@@ -1137,7 +1147,9 @@ class CommandRunner {
       }
     }
     const crud = command.kind === "create" || command.kind === "kill" || command.kind === "label";
-    if (failure && (!crud || resultUnknown(failure.code))) {
+    // 확인 풀기의 번호 어긋남(다른 탭이 먼저 풀었거나 잠금이 아님)은 쓰지 않은 채 끝난 것이 확정 — 채널을 닫지 않는다.
+    const harmless = command.kind === "unlock" && failure?.code === "TERM_SCREEN_CHECK";
+    if (failure && !harmless && (!crud || resultUnknown(failure.code))) {
       // 답 없는 명령이 거절됐다 — 실행 확인 지점을 올리지 않고 채널을 닫는다(결번과 같은 처리 — A6).
       // ★만들기·끄기·label 도 결과를 모르면(데몬이 답 전에 끊김·시간 초과) 거절로 답하지 않는다 — 웹이 다시 보내 두 번 실행되지 않게
       //   (설계 4절 규칙 3 · 실제 거절 답만 확정 거절). 웹은 답 기한으로 «결과 미확정»을 본다.
@@ -1212,12 +1224,14 @@ class CommandRunner {
         const text = decoder.write(command.bytes);
         if (text === "") return {};
         return { ...checked(await this.control.request({ op: "send", name: command.session, text, paste: false,
-          instance: command.instance, ...checkOf(command) })) };
+          instance: command.instance, ...checkOf(command, await this.hooks.holderChecks()) })) };
       }
       case "key":
         // 이름 목록·바이트(커서키 모드)는 데몬 keys.ts 가 안다 — 모르는 이름이면 TERM_UNKNOWN_KEY.
         return { ...checked(await this.control.request({ op: "key", name: command.session, key: command.key,
-          instance: command.instance, ...checkOf(command) })) };
+          instance: command.instance, ...checkOf(command, await this.hooks.holderChecks()) })) };
+      case "unlock":
+        return { ...checked(await this.control.request({ op: "unlock", name: command.session, check: command.check, instance: command.instance })) };
       case "resize": {
         const result = await termRequest(this.deps.paths, { op: "set-size", name: command.session, cols: command.cols, rows: command.rows,
           instance: command.instance }, { start: false });
@@ -1351,20 +1365,27 @@ function uploadKey(sessions: Listing["sessions"], submit: boolean): string {
   return `${sessionsKey(sessions)}${submit ? "\u0000submitV1" : ""}`;
 }
 
-/** 지금 holder 가 웹 사용자 제출(op submit)을 아나 — 바깥의 caps.talk(holder 말). 데몬이 없거나 옛 구조·못 물으면 false(남기고). */
+/**
+ * 지금 holder 가 웹 사용자 제출과 화면 확인 풀기(op submit·unlock)를 아나 — 바깥의 caps.talk(holder 말). 둘 다 알아야 웹이 잠긴 세션을 풀 수 있다
+ * (재확인 P0-1). 데몬이 없거나 옛 구조·못 물으면 false(남기고).
+ */
 async function holderSubmits(deps: BridgeDeps): Promise<boolean> {
   try {
     const answer = await daemonCaps(deps.paths);
-    return answer.daemon && answer.caps?.talk.submit !== undefined;
+    return answer.daemon && answer.caps?.talk.submit !== undefined && answer.caps.talk.unlock !== undefined;
   } catch (error) {
     daemonFailed(deps, "caps", undefined, error);
     return false;
   }
 }
 
-/** 웹이 실은 화면 확인 번호를 데몬 요청 칸으로(없으면 칸 없음 — 구형 웹). */
-function checkOf(command: { check?: number }): { check?: number } {
-  return command.check === undefined ? {} : { check: command.check };
+/**
+ * 웹이 실은 화면 확인 번호를 데몬 요청 칸으로. 번호 없는 구형 웹 입력은 holder 가 화면 확인을 알면 번호 0(처음 번호)으로 싣는다 — 번호가 한 번이라도
+ * 바뀐 인스턴스에서는 쓰지 않게(재확인 P0-2). 옛 holder 면 칸 없음(모르는 칸을 보내지 않는다).
+ */
+function checkOf(command: { check?: number }, holderChecks: boolean): { check?: number } {
+  if (command.check !== undefined) return { check: command.check };
+  return holderChecks ? { check: 0 } : {};
 }
 
 /** 웹 사용자 제출의 결과(term 우편함 03) — written · not-sent(쓰기 전 거절 확정) · partial(본문만) · unknown(썼는지 모름). */
@@ -1372,7 +1393,7 @@ export type SubmitOutcome = "written" | "not-sent" | "partial" | "unknown";
 
 /** holder·PC 가 쓰기 «전»에 거절한 코드 — 이것만 미실행 확정이다(그 밖의 실패는 썼는지 모른다). */
 const SUBMIT_NOT_SENT: ReadonlySet<string> = new Set(["TERM_SUBMIT_ATTACHED", "TERM_SUBMIT_BLOCKED", "TERM_SUBMIT_UNSUPPORTED", "SESSION_REPLACED",
-  "TERM_SUBMIT_APP_ERROR", "TERM_SUBMIT_UNVERIFIED", "TERM_SCREEN_CHECK", "TERM_SUBMIT_EXPIRED",
+  "TERM_SUBMIT_APP_ERROR", "TERM_SUBMIT_UNVERIFIED", "TERM_SUBMIT_DRAFT", "TERM_SCREEN_CHECK", "TERM_SUBMIT_EXPIRED",
   "TERM_NO_SESSION", "TERM_INPUT_CANCELLED", "TERM_INPUT_QUEUE_FULL", "TERM_SESSION_ENDED", "REMOTE_OFF", "TERM_BAD_REQUEST"]);
 
 /** 실패 코드(없으면 성공) → 제출 결과. 순수 함수. */

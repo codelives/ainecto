@@ -34,6 +34,8 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "mail-ack": ["receipt", "caller"],
   /** 웹 사용자 제출 한 건(term 우편함 03) — 이 op 가 없는 holder 에는 원격 다리가 submitV1 을 알리지 않는다. */
   submit: ["name", "parts", "instance", "deadline", "check"],
+  /** 웹 «확인 후 직접 입력»(재확인 P0-1) — 원격 다리는 submit 과 이 op 를 모두 아는 holder 에만 submitV1 을 알린다. */
+  unlock: ["name", "check", "instance"],
   /** attach 흐름 줄(id 없음). */
   in: ["d"],
   resize: ["cols", "rows"],

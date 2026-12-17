@@ -65,7 +65,7 @@ export function answerCodeOf(code: string): AnswerCode {
   return (ANSWER_CODES as readonly string[]).includes(code) ? code as AnswerCode : "TERM_FAILED";
 }
 
-export const COMMAND_KINDS = ["confirm", "input", "key", "resize", "create", "kill", "label", "device", "image", "submit"] as const;
+export const COMMAND_KINDS = ["confirm", "input", "key", "resize", "create", "kill", "label", "device", "image", "submit", "unlock"] as const;
 export type CommandKind = (typeof COMMAND_KINDS)[number];
 
 /** poll 의 cmd 항목(A3) — 봉인 밖 평문 칸. kind·session·opId·projectUuid 는 AAD 칸이고, requestId 는 서버 상관 id(봉인 밖). */
@@ -78,7 +78,10 @@ export interface WireCommand {
   opId?: string;
   projectUuid?: string;
   requestId?: string;
-  /** 서버가 붙잡은 웹 POST 의 답 기한까지 남은 ms(사용자 제출 — term 우편함 03). 받은 때부터 재고, 지나면 데몬에 넘기지 않는다. */
+  /**
+   * 사용자 제출(term 우편함 03)의 답 기한 — 서버가 «이 poll 을 받은 때»부터 붙잡은 웹 POST 의 기한까지 ms. PC 는 poll 을 보낸 때부터 재고
+   * (늘리지 않는 쪽 — 재확인 P0-6), 지나면 데몬에 넘기지 않는다.
+   */
   answerMs?: number;
 }
 
@@ -100,7 +103,12 @@ export type ChannelCommand =
    * 웹 사용자 제출 한 건(term 우편함 03) — kill 과 같은 선 위 칸 · 답 result.outcome. parts = 빈 글 없는 조각(빈 배열 = Enter 한 번) —
    * holder 가 붙여넣기 규칙·Enter 를 붙인다.
    */
-  | { kind: "submit"; opId: string; session: string; instance: string; parts: string[]; check?: number };
+  | { kind: "submit"; opId: string; session: string; instance: string; parts: string[]; check?: number }
+  /**
+   * 웹 «확인 후 직접 입력»(term 우편함 03 재확인 P0-1) — 답 없는 명령(input 과 같은 선 위 칸). check = 사용자가 누른 화면에서 본 확인 번호(필수).
+   * holder 가 잠금·번호를 한 번에 보고 풀기만 한다(PTY 0바이트).
+   */
+  | { kind: "unlock"; session: string; instance: string; check: number };
 
 /** device 명령의 봉인 안 action. T 는 32바이트. */
 export type DeviceAction =
@@ -446,6 +454,8 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
       const key = text(body.key);
       return targets(false) && key && check !== null ? { kind: "key", session: session!, instance: instance!, key, ...checked } : undefined;
     }
+    case "unlock":
+      return targets(false) && check !== undefined && check !== null ? { kind: "unlock", session: session!, instance: instance!, check } : undefined;
     case "resize": {
       const { cols, rows } = body;
       return targets(false) && isSize(cols) && isSize(rows) ? { kind: "resize", session: session!, instance: instance!, cols, rows } : undefined;

@@ -367,12 +367,67 @@ describe("term input queue — 사용자 제출 한 건(우편함 03)", () => {
     expect(r.queue.screenCheck()).toEqual({ no: seen + 1, needed: false });
     await expect(r.queue.submit({ bytes: 1, settle: true, source: {}, valid: () => true, checkNo: seen - 1, write: () => r.writes.push("late") }),
       "확인 전에 누른 늦은 키").rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    await expect(r.queue.submit({ bytes: 1, settle: true, source: {}, valid: () => true, checkNo: 0, write: () => r.writes.push("old-web") }),
+      "번호 없는 구형 원격 입력(다리가 0 으로 싣는다) — 번호가 바뀐 인스턴스에서는 거절(재확인 P0-2)").rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
     const now = r.queue.submit({ bytes: 1, settle: true, source: {}, valid: () => true, checkNo: seen + 1, write: () => r.writes.push("now") });
     const plain = r.user("plain", true, {});
     await r.settle();
     await now;
     await plain;
     expect(r.writes).toEqual(["본문", "z", "now", "plain"]);
+  });
+
+  it("재확인 P0-1 — 웹의 «확인 후 직접 입력»: 잠금 중이고 번호가 맞을 때만 번호를 올리고 풀린다(쓰기 0 · 기다리던 키 재생 없음) · 틀린 번호·잠금 아님은 거절", async () => {
+    const r = rig();
+    const asked = submitOf(r, "본문", { enterCheck: () => { throw new Error("blocked"); } });
+    await r.settle();
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
+    await r.settle();
+    await expect(asked).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
+    const { no } = r.queue.screenCheck();
+    expect(() => r.queue.confirmCheck(no - 1)).toThrow(expect.objectContaining({ code: "TERM_SCREEN_CHECK" }));
+    expect(r.queue.screenCheck()).toEqual({ no, needed: true });
+    r.queue.confirmCheck(no);
+    expect(r.queue.screenCheck()).toEqual({ no: no + 1, needed: false });
+    expect(() => r.queue.confirmCheck(no + 1), "잠금이 아니면 거절").toThrow(expect.objectContaining({ code: "TERM_SCREEN_CHECK" }));
+    await r.settle();
+    expect(r.writes, "풀기는 아무것도 쓰지 않는다").toEqual(["본문"]);
+    const next = r.queue.submit({ bytes: 1, settle: true, source: {}, valid: () => true, checkNo: no + 1, write: () => r.writes.push("k") });
+    await r.settle();
+    await next;
+    expect(r.writes).toEqual(["본문", "k"]);
+  });
+
+  it("재확인 P0-3 — 빈 제출(Enter 한 번)도 쓰기가 던지면 TERM_SUBMIT_UNKNOWN 이고 화면 확인으로 잠근다(기다리던 Enter 미실행)", async () => {
+    const r = rig();
+    const done = r.queue.submit({ bytes: 0, settle: true, source: {}, valid: () => true, submit: true,
+      write: () => { r.writes.push("⏎"); throw new Error("EIO"); } });
+    const waiting = r.user("⏎(B)", true, {});
+    await r.settle();
+    await expect(done).rejects.toMatchObject({ code: "TERM_SUBMIT_UNKNOWN" });
+    await expect(waiting).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    expect(r.writes).toEqual(["⏎"]);
+    expect(r.queue.screenCheck()).toEqual({ no: 1, needed: true });
+  });
+
+  it("재확인 P0-4 — 본문이 있는 제출은 직전 사용자 쓰기의 반영 대기가 끝난 뒤에 검사·본문을 쓴다(방금 친 직접 키가 화면에 오기 전에 빈칸으로 보지 않는다)", async () => {
+    const r = rig();
+    void r.user("k", false);
+    const checkedAt: number[] = [];
+    const done = submitOf(r, "본문", { check: () => { checkedAt.push(performance.now()); } });
+    const typedAt = performance.now();
+    await r.settle();
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS - 1);
+    await r.settle();
+    expect(r.writes, "반영 대기 중에는 검사·본문 없음").toEqual(["k"]);
+    expect(checkedAt).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await r.settle();
+    expect(r.writes).toEqual(["k", "본문"]);
+    expect(checkedAt[0]! - typedAt).toBeGreaterThanOrEqual(INPUT_REFLECT_WAIT_MS);
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
+    await r.settle();
+    await done;
   });
 
   it("미확정 — 본문 쓰기가 던지면 TERM_SUBMIT_UNKNOWN(이미 들어갔을 수 있다 · Enter 0 · 다시 쓰지 않음)", async () => {

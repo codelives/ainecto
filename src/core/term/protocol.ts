@@ -79,6 +79,11 @@ export type TermRequestBody =
    * ★구 holder 는 모른다 — 바깥이 holder 말(caps.talk)에 없으면 보내지 않고 거절한다. deadline 은 send·key 와 같다.
    */
   | { op: "submit"; name: string; parts: string[]; instance?: string; deadline?: number; check?: number }
+  /**
+   * 웹 «확인 후 직접 입력»(term 우편함 03 재확인 P0-1) — 화면 확인 잠금 중이고 check 가 지금 번호와 같을 때만 풀고 번호를 올린다(PTY 0바이트 ·
+   * 기다리던 입력 재생 없음). 아니면 TERM_SCREEN_CHECK. ★구 holder 는 모른다 — 바깥이 holder 말에 없으면 보내지 않고 거절한다.
+   */
+  | { op: "unlock"; name: string; check: number; instance?: string }
   /** styles = 글자 속성·커서까지(원격 화면) — 옛 데몬은 버리고 글자만 준다. */
   | { op: "read"; name: string; scrollback: boolean; lines?: number; styles?: boolean; instance?: string }
   | { op: "kill"; name: string; instance?: string }
@@ -297,6 +302,11 @@ export function parseClientMessage(line: string): TermClientMessage {
     case "submit":
       return { id, op, name: stringField(record, "name"), parts: stringListField(record, "parts"), ...optionalInstance(record), ...optionalDeadline(record),
         ...optionalCheck(record) };
+    case "unlock": {
+      const { check } = optionalCheck(record);
+      if (check === undefined) throw new TermProtocolError(`"check" is required (the screen check number).`);
+      return { id, op, name: stringField(record, "name"), check, ...optionalInstance(record) };
+    }
     case "read":
       return { id, op, name: stringField(record, "name"), scrollback: record.scrollback === true, lines: optionalSize(record, "lines"),
         ...(record.styles === true ? { styles: true } : {}), ...optionalInstance(record) };

@@ -23,9 +23,13 @@ import type { AgentState } from "./programStatus";
  * - 웹 사용자 제출(term 우편함 03 · 입력 큐 설계 «4»): 본문 → (본문을 쓴 때부터) 반영 대기 → 다시 다 그린 뒤 Enter 까지가 «한 건»이다.
  *   그 사이 온 입력은 모두 Enter 뒤에 쓴다. 본문을 쓴 뒤에는 보낸 연결이 끊겨도 끝내고(받은 한 건은 원래 인스턴스에서), 세션 끝·Enter 직전
  *   검사 거절이면 partial · 쓰기가 던지면 unknown 으로 거절한다 — 어느 쪽도 다시 쓰거나 지우지 않는다.
- * - 화면 확인(입력 큐 설계 «3.4»): 제출이 partial·unknown 으로 끝나면 곧바로 «화면 확인 필요»로 바꾸고 확인 번호를 올린다 — 기다리던 입력은
- *   모두 미실행 거절, 확인 전 새 입력도 거절(남은 글을 다른 탭의 Enter 가 제출하지 않게). 로컬 터미널 입력(사람이 화면 앞)이 풀고 번호를 또 올린다.
+ * - 화면 확인(입력 큐 설계 «3.4»): 제출이 partial·unknown 으로 끝나면(빈 제출의 Enter 도) 곧바로 «화면 확인 필요»로 바꾸고 확인 번호를 올린다 —
+ *   기다리던 입력은 모두 미실행 거절, 확인 전 새 입력도 거절(남은 글을 다른 탭의 Enter 가 제출하지 않게). 푸는 것은 둘뿐 — 로컬 터미널 입력(사람이
+ *   화면 앞)과 웹의 «확인 후 직접 입력»({@link InputQueue.confirmCheck} — 본 번호가 지금 번호와 같을 때만 · 쓰기 0). 풀면 번호가 또 오른다.
  *   입력이 확인 번호(누른 순간 본 값)를 달고 오면 지금 번호와 같아야 쓴다 — 늦게 온 옛 키를 재생하지 않는다.
+ *   (원격 다리는 번호 없는 구형 웹 입력을 0 으로 싣는다 — 번호가 한 번이라도 바뀐 인스턴스에서는 쓰지 않는다.)
+ * - 본문이 있는 제출은 직전 사용자 쓰기의 반영 대기가 끝난 뒤에 검사·본문을 쓴다 — 방금 친 직접 키가 화면에 오기 전의 입력칸을 빈칸으로 보지 않게
+ *   (입력 큐 설계 «4» 4).
  * 실제 PTY 쓰기와 조건(붙은 화면·앱 상태·입력칸)은 세션이 넘긴다 — 이 파일은 순서·취소·보호만 안다.
  */
 
@@ -47,6 +51,8 @@ export interface UserInput {
   checkNo?: number;
   /** 로컬 터미널(attach)의 날것 입력 — 사람이 화면 앞에 있다. 화면 확인을 풀고 쓴다. */
   local?: true;
+  /** 웹 사용자 제출(빈 제출 포함) — 쓰기가 던지면 unknown 으로 끝내고 화면 확인으로 잠근다(Enter 한 번도 이미 들어갔을 수 있다). */
+  submit?: true;
   /** PTY 에 쓴다(동기). 던지면 그 건만 실패한다. */
   write(): void;
   /**
@@ -101,6 +107,8 @@ export class InputQueue {
   /** 화면 확인 번호 — 확인 상태에 들어가고 나올 때마다 오른다. */
   private checkNo = 0;
   private checkNeeded = false;
+  /** 마지막 사용자 쓰기의 단조 시각 — 본문이 있는 제출은 이때부터 반영 대기가 지난 뒤에 검사한다. */
+  private lastWriteAt = Number.NEGATIVE_INFINITY;
 
   constructor(private readonly host: InputQueueHost) {}
 
@@ -144,6 +152,19 @@ export class InputQueue {
   /** 화면 확인 상태 — 화면(웹 frame)에 실어 보낸다. */
   screenCheck(): { no: number; needed: boolean } {
     return { no: this.checkNo, needed: this.checkNeeded };
+  }
+
+  /**
+   * 웹의 «확인 후 직접 입력»(사용자가 화면을 보고 누름) — 잠금 중이고 본 번호가 지금 번호와 같을 때만 풀고 번호를 올린다. PTY 에 쓰지 않고
+   * 기다리던 입력을 되살리지 않는다(잠글 때 이미 모두 미실행으로 끝냈다). 아니면 TERM_SCREEN_CHECK.
+   */
+  confirmCheck(seen: number): void {
+    if (!this.checkNeeded || seen !== this.checkNo) {
+      throw screenCheck(this.checkNeeded ? "the screen check changed since it was shown" : "the screen does not need a check");
+    }
+    this.checkNeeded = false;
+    this.checkNo += 1;
+    this.host.checkChanged?.();
   }
 
   /** 입력원(연결)이 끊겼다 — 그 입력원의 미실행분(화면을 기다리던 건 포함)을 쓰지 않고 거절하고, 이후 제출도 거절한다. */
@@ -203,9 +224,17 @@ export class InputQueue {
         continue;
       }
       this.running = next;
-      void this.host.settled().then(() => {
+      void this.host.settled().then(async () => {
         // 기다리는 동안 취소됐다(세션 끝·입력원 끊김) — 이미 거절했고 다음 건이 돌고 있을 수 있다.
         if (this.running !== next) return;
+        // 본문이 있는 제출 — 직전 사용자 쓰기가 아직 반영 대기 안이면 남은 만큼 기다렸다가 다시 다 그린 뒤 본다.
+        const left = next.input.enter ? this.lastWriteAt + INPUT_REFLECT_WAIT_MS - performance.now() : 0;
+        if (left > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, left));
+          if (this.running !== next) return;
+          await this.host.settled();
+          if (this.running !== next) return;
+        }
         this.running = undefined;
         this.writeUser(next);
         this.drain();
@@ -268,12 +297,15 @@ export class InputQueue {
     }
     this.guard = "working";
     const enter = pending.input.enter;
+    const submitted = pending.input.submit === true || enter !== undefined;
     try {
       pending.input.write();
     } catch (error) {
-      this.fail(pending, enter ? submitUnknown(error) : error);
-      if (enter) this.needCheck();
+      this.fail(pending, submitted ? submitUnknown(error) : error);
+      if (submitted) this.needCheck();
       return;
+    } finally {
+      this.lastWriteAt = performance.now();
     }
     if (!enter) {
       pending.resolve();
@@ -299,6 +331,8 @@ export class InputQueue {
         } catch (error) {
           pending.reject(submitUnknown(error));
           this.needCheck();
+        } finally {
+          this.lastWriteAt = performance.now();
         }
         this.drain();
       });

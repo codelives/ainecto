@@ -524,6 +524,11 @@ class Holder {
         await session.submit(request.parts, this.origin(connection, request.deadline, request.check));
         return { data: { name: request.name, instance: session.instance, parts: request.parts.length } };
       }
+      case "unlock": {
+        const session = this.session(request.name, request.instance);
+        session.confirmCheck(request.check);
+        return { data: { name: request.name, instance: session.instance, check: session.screenCheck() } };
+      }
       case "read": {
         // ★화면과 인스턴스 id 는 같은 세션 객체에서(§14-6 4) — 웹은 이 값으로 다음 명령을 겨눈다.
         const session = this.session(request.name, request.instance);
@@ -922,6 +927,7 @@ export function requestMeta(request: TermRequest): { name?: string; textLength?:
     case "new":
     case "read":
     case "kill":
+    case "unlock":
     case "attach":
     case "watch":
     case "set-size":
