@@ -3,7 +3,7 @@ import type { ListedSession } from "../src/core/term/protocol";
 
 /** `<uuid|이름>` 풀기(세션 유지 구조 원칙 2 · G7) — uuid 면 그것, 이름이면 정확히 하나일 때만. */
 const row = (name: string, instance?: string, label?: string): ListedSession =>
-  ({ name, pid: 1, clients: 0, cols: 80, rows: 24, cwd: "/", command: null, ...(instance !== undefined ? { instance } : {}), ...(label !== undefined ? { label } : {}) });
+  ({ name, pid: 1, clients: 0, cols: 80, rows: 24, cwd: "/", command: null, agentState: "unknown", ...(instance !== undefined ? { instance } : {}), ...(label !== undefined ? { label } : {}) });
 const A = "00000000-0000-4000-8000-00000000000a";
 const B = "00000000-0000-4000-8000-00000000000b";
 

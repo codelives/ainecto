@@ -1,0 +1,126 @@
+import { ProgramStatus } from "../src/core/term/programStatus";
+import { QueryFilter, type BoundaryEvent } from "../src/core/term/queryFilter";
+
+/** 세션 경계와 같은 배선 — 출력을 덩어리로 넣고, holder 가 PTY 에 돌려줄 답을 모은다(session.ts handleOutput 과 같은 순서). */
+function boundary(): { push(chunk: string): void; replies: string[]; status: ProgramStatus } {
+  const status = new ProgramStatus();
+  const replies: string[] = [];
+  const filter = new QueryFilter((event: BoundaryEvent) => {
+    const reply = status.observe(event);
+    if (reply !== undefined) {
+      replies.push(reply);
+    }
+  });
+  return { push: (chunk) => void filter.push(chunk, false), replies, status };
+}
+
+const report = (body: string, end = "\x07"): string => `\x1b]7501;${body}${end}`;
+
+describe("term program status (OSC 7501)", () => {
+  it("상태 — 보고가 없으면 «상태 모름», 루트 보고는 그 상태", () => {
+    const wire = boundary();
+    expect(wire.status.agentState()).toBe("unknown");
+    for (const state of ["idle", "working", "done", "error"] as const) {
+      wire.push(report(`state=${state}:app=claude`));
+      expect(wire.status.agentState()).toBe(state);
+    }
+  });
+
+  it("상태 — 하위 blocked 는 루트 idle 이 덮지 않고, clear 로 그 하위가 지워진 뒤에야 루트로 돌아간다", () => {
+    const wire = boundary();
+    wire.push(report("state=blocked:kind=question:id=startup/update"));
+    wire.push(report("state=idle"));
+    expect(wire.status.agentState()).toBe("blocked");
+    wire.push(report("state=idle:id=startup/update"));
+    expect(wire.status.agentState()).toBe("idle");
+    wire.push(report("state=blocked:kind=permission:id=startup/update/inner"));
+    expect(wire.status.agentState()).toBe("blocked");
+    // clear 는 그 id 와 아래를 모두 지운다.
+    wire.push(report("state=clear:id=startup"));
+    expect(wire.status.agentState()).toBe("idle");
+    // id 없는 clear 는 전부 — 루트도 없으니 상태 모름.
+    wire.push(report("state=clear"));
+    expect(wire.status.agentState()).toBe("unknown");
+  });
+
+  it("상태 — BEL·ST·C1 ST 종결과 어디서 잘린 덩어리든 같은 결과", () => {
+    const whole = `${report("state=working", "\x1b\\")}글${report("state=blocked:id=a", "\x9c")}`;
+    for (let cut = 0; cut <= whole.length; cut += 1) {
+      const wire = boundary();
+      wire.push(whole.slice(0, cut));
+      wire.push(whole.slice(cut));
+      expect(wire.status.agentState(), `cut ${cut}`).toBe("blocked");
+    }
+  });
+
+  it("질의 — 분할돼 와도 답은 한 번, 질의의 종결 글자를 따른다", () => {
+    for (const [query, answer] of [["\x1b]7501;?\x07", "\x1b]7501;?\x07"], ["\x1b]7501;?\x1b\\", "\x1b]7501;?\x1b\\"], ["\x9d7501;?\x9c", "\x1b]7501;?\x1b\\"]]) {
+      const stream = `a${query}\x1b[c`;
+      for (let cut = 0; cut <= stream.length; cut += 1) {
+        const wire = boundary();
+        wire.push(stream.slice(0, cut));
+        wire.push(stream.slice(cut));
+        expect(wire.replies, `${JSON.stringify(query)} cut ${cut}`).toEqual([answer]);
+      }
+    }
+  });
+
+  it("질의 — CAN 으로 취소된 질의·다른 OSC·보고에는 답하지 않는다", () => {
+    const wire = boundary();
+    wire.push("\x1b]7501;?\x18\x1b]11;?\x07\x1b]0;제목\x07");
+    wire.push(report("state=idle"));
+    expect(wire.replies).toEqual([]);
+  });
+
+  it("상태 모름 — 해석하지 못한 보고(모르는 state·잘못된 id·base64·제어 문자·상한 초과)는 이전 증거를 버린다", () => {
+    const control = Buffer.from("a\x1bb", "utf8").toString("base64");
+    const bad = [
+      "state=sleeping",
+      "app=claude",
+      "state=idle:id=a//b",
+      `state=idle:id=${"x".repeat(33)}`,
+      `state=idle:id=${Array.from({ length: 9 }, () => "a").join("/")}`,
+      "state=idle:msg=not.base64",
+      `state=idle:msg=${control}`,
+      `state=idle:msg=${Buffer.from("x".repeat(2049)).toString("base64")}`,
+    ];
+    for (const body of bad) {
+      const wire = boundary();
+      wire.push(report("state=blocked:id=a"));
+      wire.push(report(body));
+      expect(wire.status.agentState(), body).toBe("unknown");
+    }
+  });
+
+  it("상태 — 잘못된 짝 하나는 건너뛰고(명세) 같은 열쇠는 마지막 값", () => {
+    const wire = boundary();
+    wire.push(report("state=working:BAD=1:junk:state=done"));
+    expect(wire.status.agentState()).toBe("done");
+  });
+
+  it("상태 모름 — 화면 초기화(RIS)·셸 프롬프트(OSC 133 A)·상한을 넘어 잘린 보고", () => {
+    for (const reset of ["\x1bc", "\x1b]133;A\x07", "\x1b]133;A;cl=m\x1b\\", report(`state=idle:msg=${"A".repeat(4096)}`)]) {
+      const wire = boundary();
+      wire.push(report("state=working"));
+      wire.push(reset);
+      expect(wire.status.agentState(), JSON.stringify(reset.slice(0, 12))).toBe("unknown");
+    }
+  });
+
+  it("상태 — RIS 아닌 ESC 시퀀스·OSC 133 의 다른 표지는 증거를 두고 간다", () => {
+    const wire = boundary();
+    wire.push(report("state=working"));
+    wire.push("\x1b7\x1b8\x1b]133;C\x07\x1b(B");
+    expect(wire.status.agentState()).toBe("working");
+  });
+});
+
+describe("term program status — 상한을 넘어 잘린 보고", () => {
+  it("세션 경계 필터가 잘라 흘린 7501 보고는 상태 모름", async () => {
+    const { TERM_STRING_HOLD_MAX_CHARS } = await import("../src/core/term/limits");
+    const wire = boundary();
+    wire.push(report("state=working"));
+    wire.push(report(`state=idle:msg=${"A".repeat(TERM_STRING_HOLD_MAX_CHARS)}`));
+    expect(wire.status.agentState()).toBe("unknown");
+  });
+});

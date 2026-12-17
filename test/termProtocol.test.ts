@@ -1,4 +1,5 @@
-import { LineDecoder, parseClientMessage, TermProtocolError } from "../src/core/term/protocol";
+import { LineDecoder, listedSessions, parseClientMessage, TermProtocolError } from "../src/core/term/protocol";
+import { listing } from "../src/core/term/remoteSessions";
 
 describe("term line protocol", () => {
   it("splits lines across chunks without breaking a multi-byte character", () => {
@@ -52,5 +53,19 @@ describe("term line protocol", () => {
         expect(() => parseClientMessage(JSON.stringify({ ...body, instance: bad }))).toThrow(TermProtocolError);
       }
     }
+  });
+
+  it("ls 의 agentState(term 우편함 01) — 아는 값은 그대로, 구 holder(칸 없음)·모르는 값은 «상태 모름» · 원격 목록에는 싣지 않는다", () => {
+    const row = { name: "s", pid: 1, cwd: "/tmp", cols: 80, rows: 24, clients: 0, command: null, instance: "i-1", kind: "user" };
+    const states = ["working", "blocked", "done", "idle", "error", "unknown"] as const;
+    for (const agentState of states) {
+      expect(listedSessions({ sessions: [{ ...row, agentState }] })[0]?.agentState).toBe(agentState);
+    }
+    expect(listedSessions({ sessions: [row] })[0]?.agentState).toBe("unknown");
+    for (const bad of ["sleeping", "", 3, null, "clear"]) {
+      expect(listedSessions({ sessions: [{ ...row, agentState: bad }] })[0]?.agentState, JSON.stringify(bad)).toBe("unknown");
+    }
+    const wire = listing(listedSessions({ sessions: [{ ...row, agentState: "blocked" }] }), undefined, undefined).sessions;
+    expect(wire).toEqual([{ name: "s", cols: 80, rows: 24, instance: "i-1", kind: "user" }]);
   });
 });

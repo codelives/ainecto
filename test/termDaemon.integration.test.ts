@@ -36,7 +36,8 @@ describe("ainecto term — real daemon and PTY", () => {
     expect(await ok("term", "wait", "s1", "--match", "^빨강 s1$", "--timeout", "10")).toBe("빨강 s1\n");
     expect(await screen("s1")).toContain("빨강 s1");
     const [listed] = await sessions();
-    expect(listed).toMatchObject({ name: "s1", command: ["/bin/sh"], cwd: rig.home, clients: 0 });
+    // 셸은 OSC 7501 을 보내지 않는다 — 상태 모름(term 우편함 01).
+    expect(listed).toMatchObject({ name: "s1", command: ["/bin/sh"], cwd: rig.home, clients: 0, agentState: "unknown" });
     expect(daemonPids()).toHaveLength(1);
 
     await ok("term", "kill", "s1");
@@ -158,6 +159,34 @@ describe("ainecto term — real daemon and PTY", () => {
       expect(error.code).toBe("TERM_DAEMON_NO_RESPONSE");
       expect(error.message).toContain(`${DAEMON_START_ATTEMPTS} times`);
       expect(requests).toBe(DAEMON_START_ATTEMPTS);
+    } finally {
+      await new Promise<void>((resolve) => fake.close(() => resolve()));
+    }
+  }, LONG);
+
+  it("term ls --json — 상태를 보내지 않는 구 holder 의 줄은 agentState «상태 모름»(term 우편함 01)", async () => {
+    const dir = join(rig.home, ".ainecto/term");
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const old = { name: "old", pid: 1, cwd: "/", command: null, cols: 80, rows: 24, clients: 0, instance: "00000000-0000-4000-8000-000000000001" };
+    const fake = createServer((socket) => {
+      let buffered = "";
+      socket.on("data", (chunk: Buffer) => {
+        buffered += chunk.toString("utf8");
+        for (let at = buffered.indexOf("\n"); at >= 0; at = buffered.indexOf("\n")) {
+          const { id, op } = JSON.parse(buffered.slice(0, at)) as { id: string; op: string };
+          buffered = buffered.slice(at + 1);
+          socket.write(`${JSON.stringify(op === "ls"
+            ? { id, ok: true, data: { sessions: [old], ended: [] } }
+            : { id, ok: false, error: { code: "TERM_BAD_REQUEST", message: `fake: ${op}` } })}\n`);
+        }
+      });
+    });
+    await new Promise<void>((resolve) => fake.listen(join(dir, "ctl.sock"), resolve));
+    try {
+      const run = await cli("term", "ls", "--json");
+      expect(run.code, run.stderr).toBe(0);
+      expect((JSON.parse(run.stdout) as { data: { sessions: unknown[]; ended: unknown[] } }).data)
+        .toEqual({ sessions: [{ ...old, agentState: "unknown" }], ended: [] });
     } finally {
       await new Promise<void>((resolve) => fake.close(() => resolve()));
     }

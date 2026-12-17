@@ -203,3 +203,38 @@ describe("term query filter — a string longer than the hold limit (review #84 
     expect(new QueryFilter().push(`a${query}b`, true)).toBe("ab");
   });
 });
+
+describe("term query filter — OSC 7501 program status (term 우편함 01)", () => {
+  it("drops the 7501 query from every screen — the owner too, since the holder answers it once at the session boundary", () => {
+    for (const strip of [false, true]) {
+      for (const query of ["\x1b]7501;?\x07", "\x1b]7501;?\x1b\\", "\x9d7501;?\x9c"]) {
+        const stream = `a${query}b\x1b[c`;
+        for (let cut = 0; cut <= stream.length; cut += 1) {
+          const filter = new QueryFilter();
+          const out = filter.push(stream.slice(0, cut), strip) + filter.push(stream.slice(cut), strip);
+          expect(out, JSON.stringify({ strip, query, cut })).toBe(strip ? "ab" : "ab\x1b[c");
+        }
+      }
+    }
+  });
+
+  it("a reader that joins in the middle of a 7501 query drops it too", () => {
+    const stream = new QueryFilter();
+    expect(stream.push("\x1b]7501;", false)).toBe("");
+    expect(stream.forkForNewReader().push("?\x1b\\after", false)).toBe("after");
+  });
+
+  it("keeps 7501 reports on every screen — they are not queries", () => {
+    const reports = "\x1b]7501;state=working:app=claude\x07\x1b]7501;state=blocked:id=a\x1b\\";
+    for (const strip of [false, true]) {
+      expect(new QueryFilter().push(reports, strip)).toBe(reports);
+    }
+  });
+
+  it("tells the boundary observer about a 7501 report cut off by the hold limit", () => {
+    const events: string[] = [];
+    const filter = new QueryFilter((event) => events.push(event.kind));
+    filter.push(`\x1b]7501;state=idle:msg=${"A".repeat(TERM_STRING_HOLD_MAX_CHARS)}\x07`, false);
+    expect(events).toEqual(["osc-truncated"]);
+  });
+});

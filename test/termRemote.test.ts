@@ -103,10 +103,10 @@ describe("원격 다리 — 순수 함수", () => {
     const instance = randomUUID();
     const pcRun = ["npx", "-y", "--package", "@ainecto/mcp@0.16.4", "ainecto", "pc", "run"];
     const got = listing([
-      { name: "ainecto-pc", pid: 1, clients: 0, cols: 80, rows: 24, cwd: "/", command: pcRun, instance: randomUUID(), kind: "pc-bridge" },
+      { name: "ainecto-pc", pid: 1, clients: 0, cols: 80, rows: 24, cwd: "/", command: pcRun, instance: randomUUID(), kind: "pc-bridge", agentState: "working" },
       { name: "api", pid: 2, clients: 0, cols: 100, rows: 30, cwd: "/", command: null, label: "백엔드", project: PROJECT,
-        lastOutputAt: "2026-11-17T00:00:00Z", instance },
-      { name: "web", pid: 3, clients: 1, cols: 80, rows: 24, cwd: "/", command: ["npm", "start"] },
+        lastOutputAt: "2026-11-17T00:00:00Z", instance, agentState: "blocked" },
+      { name: "web", pid: 3, clients: 1, cols: 80, rows: 24, cwd: "/", command: ["npm", "start"], agentState: "unknown" },
     ], undefined, "srv#u1");
     expect(got.sessions).toEqual([
       { name: "api", label: "백엔드", project: PROJECT, cols: 100, rows: 30, lastOutputAt: "2026-11-17T00:00:00Z", instance, kind: "user" },

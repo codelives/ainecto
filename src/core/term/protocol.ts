@@ -1,5 +1,6 @@
 import { TermError } from "./errors";
 import { isUuid } from "./paths";
+import { isAgentState, type AgentState } from "./programStatus";
 import type { CellStyle, ScreenCursor } from "./screen";
 
 /**
@@ -317,6 +318,8 @@ export interface ListedSession {
   instance?: string;
   /** 만들 때 받은 종류 — 없이 만들었거나 옛 데몬이면 칸 없음(pcSession.bridgeKind). */
   kind?: SessionKind;
+  /** 앱 상태(OSC 7501 — programStatus.ts). 구 holder(칸 없음)·모르는 값은 "unknown". ★원격 목록(remoteSessions.wireSessions)에는 싣지 않는다. */
+  agentState: AgentState;
 }
 
 /** `ls` 응답 → 끝 기록. ★칸이 없으면 undefined(옛 데몬 — 끝 기록을 모름 · ended-ack 도 모른다). 모양이 틀린 줄은 뺀다. */
@@ -337,15 +340,16 @@ export function isEndedRecord(value: unknown): value is EndedRecord {
     && (record.to === undefined || typeof record.to === "string");
 }
 
-/** `ls` 응답 → 세션 목록 — 모양이 맞지 않는 줄은 뺀다. */
+/** `ls` 응답 → 세션 목록 — 모양이 맞지 않는 줄은 뺀다. agentState 는 여기 한 곳에서 정한다(없거나 모르는 값 → "unknown"). */
 export function listedSessions(data: unknown): ListedSession[] {
   if (data && typeof data === "object" && "sessions" in data && Array.isArray(data.sessions)) {
-    return data.sessions.filter(isListedSession);
+    return data.sessions.filter(isListedSession)
+      .map((session) => ({ ...session, agentState: isAgentState(session.agentState) ? session.agentState : "unknown" }));
   }
   return [];
 }
 
-function isListedSession(value: unknown): value is ListedSession {
+function isListedSession(value: unknown): value is Omit<ListedSession, "agentState"> & { agentState?: unknown } {
   if (!value || typeof value !== "object") {
     return false;
   }

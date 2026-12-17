@@ -8,8 +8,9 @@ import type { IPty } from "node-pty";
 import { defaultShellCommand, planLaunch } from "../os/launch";
 import { compute as builtInCompute, type ComputeModule, type ComputeView, type ScreenModes } from "./compute";
 import { TermError } from "./errors";
+import { ProgramStatus, type AgentState } from "./programStatus";
 import type { SessionKind, TermEvent } from "./protocol";
-import { QueryFilter } from "./queryFilter";
+import { QueryFilter, type BoundaryEvent } from "./queryFilter";
 import { FULL_TERMINAL_RESET, trackScreenFlags, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
 
 /**
@@ -73,6 +74,8 @@ export interface SessionInfo {
   project?: string;
   lastOutputAt?: string;
   kind?: SessionKind;
+  /** 앱 상태(OSC 7501 보고만 — programStatus.ts). 보고가 없으면 "unknown". */
+  agentState: AgentState;
 }
 
 interface AttachState {
@@ -104,7 +107,9 @@ export class TermSession {
    * 출력 흐름의 시퀀스 경계 — 붙은 클라이언트가 없어도 모든 출력을 따라간다. 새 attach 의 필터는 여기서 갈라
    * 시작한다(직렬화 화면은 파서의 반쪽 시퀀스를 담지 않는다 — 리뷰 #82 Q1).
    */
-  private readonly boundary = new QueryFilter();
+  private readonly boundary = new QueryFilter((event) => this.observeBoundary(event));
+  /** 앱 상태 — 세션 경계가 끝낸 시퀀스만 본다. */
+  private readonly status = new ProgramStatus();
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
   private readonly headlessAnswers: boolean[] = [];
   private exited = false;
@@ -174,6 +179,7 @@ export class TermSession {
       ...(this.spec.project !== undefined ? { project: this.spec.project } : {}),
       ...(this.lastOutputAt !== undefined ? { lastOutputAt: this.lastOutputAt } : {}),
       ...(this.spec.kind !== undefined ? { kind: this.spec.kind } : {}),
+      agentState: this.status.agentState(),
     };
   }
 
@@ -322,6 +328,17 @@ export class TermSession {
       } else {
         sink.send({ event: "out", d: Buffer.from(text, "utf8").toString("base64") });
       }
+    }
+  }
+
+  /**
+   * 세션 경계가 끝낸 시퀀스 — 앱 상태 질의면 그 자리에서 한 번 답한다. 출력 덩어리를 헤드리스·붙은 화면에 흘리기 «전»에 동기로 불리므로
+   * 같은 덩어리 뒤의 DA 질의에 대한 답(헤드리스·주인 화면)보다 먼저 PTY 에 들어간다.
+   */
+  private observeBoundary(event: BoundaryEvent): void {
+    const reply = this.status.observe(event);
+    if (reply !== undefined && !this.exited) {
+      this.pty.write(reply);
     }
   }
 

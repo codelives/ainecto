@@ -167,7 +167,8 @@ async function listSessions(paths: TermPaths, argv: string[], input: TermCommand
       cwd: session.cwd,
       command: session.command ? session.command.join(" ") : "(login shell)",
     })), { columns: ["name", "uuid", "kind", "label", "pid", "clients", "size", "cwd", "command"] }) ?? "";
-  return print(input, data, human);
+  // --json 은 읽어 낸 줄을 싣는다 — 구 holder 가 보내지 않은 agentState 도 "unknown" 으로 채워진다(protocol.listedSessions 한 곳).
+  return print(input, data && typeof data === "object" ? { ...data, sessions } : { sessions }, human);
 }
 
 async function waitCommand(paths: TermPaths, argv: string[], input: TermCommandInput): Promise<number> {

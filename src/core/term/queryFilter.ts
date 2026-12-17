@@ -1,4 +1,5 @@
 import { TERM_STRING_HOLD_MAX_CHARS } from "./limits";
+import { PROGRAM_STATUS_QUERY } from "./programStatus";
 import { VtAction, VtState, vtStep, type VtActionValue, type VtStateValue } from "./vtParser";
 
 /**
@@ -19,6 +20,9 @@ import { VtAction, VtState, vtStep, type VtActionValue, type VtStateValue } from
  * 끝까지 쌓지 않고 흘린다. 그 사이 갈라져 붙은 새 독자는 앞부분이 없으므로 그 시퀀스의 남은 부분을 버린다(리뷰 #84 M1).
  * 시퀀스 중간에 파서가 «실행»하는 C0(BEL·CR·LF 등)은 바로 내보낸다 — 파서도 그 자리에서 실행하고 시퀀스를 이어 가므로
  * «C0 효과 → 나중 디스패치» 순서가 같다.
+ *
+ * 앱 상태 질의(OSC 7501 `?`)는 주인을 포함한 모든 화면에서 뺀다 — 세션 경계 필터 하나({@link BoundaryObserver} 를 받은 것)가
+ * 끝난 시퀀스를 세션에 알리고, 세션이 그 자리에서 한 번 답한다(programStatus.ts · 설계 우편함 «5 어떤 화면을 믿을 수 있는가»).
  */
 export class QueryFilter {
   private state: VtStateValue = VtState.GROUND;
@@ -37,6 +41,9 @@ export class QueryFilter {
    * 지금 쥔 ESC 가 상한을 넘은 시퀀스를 닫은 ESC 다(W56 · 리뷰 #90 M2) — 그 시퀀스의 앞을 못 받은 새 독자는 뒤따르는 ST(`ESC \`)도 버린다.
    */
   private closedOverflow = false;
+
+  /** 세션 경계 필터만 받는다 — 갈라 낸 새 독자(forkForNewReader)는 받지 않는다(한 시퀀스를 세션에 한 번만 알린다). */
+  constructor(private readonly observer?: BoundaryObserver) {}
 
   /**
    * 같은 경계에서 시작하는 새 필터 — 지금까지의 출력을 직렬화 화면으로만 받은 새 독자(attach)용.
@@ -99,6 +106,9 @@ export class QueryFilter {
     }
     if (this.held.length > TERM_STRING_HOLD_MAX_CHARS) {
       // 질의일 수 없는 길이 — 쥔 앞부분을 내보내고 이 시퀀스가 끝날 때까지 흘린다.
+      if (this.state === VtState.OSC_STRING) {
+        this.observer?.({ kind: "osc-truncated", head: this.meaning });
+      }
       const head = this.held;
       this.held = "";
       this.meaning = "";
@@ -126,11 +136,23 @@ export class QueryFilter {
     const held = this.held;
     this.held = "";
     this.meaning = "";
+    const cancelled = terminator === CAN || terminator === SUB;
+    if (this.observer && !cancelled) {
+      if (action === VtAction.OSC_END) {
+        this.observer({ kind: "osc", payload: meaning, terminator });
+      } else if (action === VtAction.ESC_DISPATCH && meaning === "c") {
+        this.observer({ kind: "reset" });
+      }
+    }
     if (this.dropTerminator && action === VtAction.ESC_DISPATCH && meaning === "\\") {
       // 통째로 뺀(또는 꼬리를 버린) 문자열을 닫던 ST — 앞이 없으니 누구에게도 보내지 않는다.
       return this.release("");
     }
-    if (!strip || terminator === CAN || terminator === SUB) {
+    if (action === VtAction.OSC_END && !cancelled && meaning === PROGRAM_STATUS_QUERY) {
+      // holder 가 세션 경계에서 답한다 — 주인에게도 보내지 않는다(둘이 답하면 남는 답이 키 입력이 된다).
+      return this.releaseString("", terminator);
+    }
+    if (!strip || cancelled) {
       // 비주인이 아니거나, 취소(CAN·SUB)로 끝나 디스패치되지 않은 시퀀스.
       return this.release(whole);
     }
@@ -179,6 +201,17 @@ export class QueryFilter {
     return text;
   }
 }
+
+/**
+ * 세션 경계가 끝낸 시퀀스 중 세션이 알아야 할 것 — osc: 디스패치된 OSC 본문과 종결 글자(BEL·C1 ST · ESC 로 끝났으면 "") ·
+ * osc-truncated: 상한을 넘어 잘린 OSC 의 앞부분 · reset: RIS(ESC c). 취소(CAN·SUB)된 시퀀스는 알리지 않는다.
+ */
+export type BoundaryEvent =
+  | { kind: "osc"; payload: string; terminator: string }
+  | { kind: "osc-truncated"; head: string }
+  | { kind: "reset" };
+
+export type BoundaryObserver = (event: BoundaryEvent) => void;
 
 /** 상한을 넘은 시퀀스의 처리 — QueryFilter.overflow. */
 type Overflow = "none" | "pass" | "skip";

@@ -75,4 +75,37 @@ describe("TermSession (real PTY)", () => {
     expect(green?.getFgColor()).toBe(2);
     session.kill();
   }, 30_000);
+
+  it("OSC 7501(term 우편함 01) — holder 가 질의에 한 번, DA 보다 먼저 답하고 붙은 어느 화면에도 질의를 보내지 않는다 · 보고는 agentState 로", async () => {
+    // 앱 흉내: 날것 모드에서 질의(ST 종결) + DA 를 한 번에 쓰고, 돌아온 바이트 17개(7501 답 10 + DA 답 7)를 16진으로 찍는다.
+    const script = [
+      "sleep 1", "stty raw -echo",
+      "printf '\\033]7501;?\\033\\\\\\033[c'",
+      "dd bs=1 count=17 2>/dev/null | od -An -tx1 | tr -s ' \\n' ' '",
+      "printf '\\033]7501;state=working\\007\\033]7501;state=blocked:kind=question:id=startup/update\\033\\\\\\033]7501;state=idle\\007'",
+      "printf ' REPORTED'", "stty sane", "sleep 30",
+    ].join("; ");
+    const session = await TermSession.start(
+      { name: "status", cwd: await realpath(tmpdir()), command: ["/bin/sh", "-c", script], env: ENV, createdAt: new Date().toISOString() },
+      () => undefined,
+    );
+    expect(session.info().agentState).toBe("unknown");
+    // 두 화면이 붙었다가 나중에 붙은 주인(크기 주인)만 뗀다 — 남은 화면은 주인이 아니고, DA 는 헤드리스가 답한다.
+    const other = new RecordingSink();
+    const owner = new RecordingSink();
+    session.attach(other, 80, 24);
+    session.attach(owner, 80, 24);
+    session.detach(owner);
+    await until(async () => (await session.read({ scrollback: false })).join("").includes("REPORTED"), "reports");
+    const screen = (await session.read({ scrollback: false })).join("");
+    // 7501 답(1b 5d 37 35 30 31 3b 3f 1b 5c)이 DA 답(1b 5b 3f …)보다 먼저, 한 번.
+    expect(screen).toMatch(/1b 5d 37 35 30 31 3b 3f 1b 5c 1b 5b 3f/);
+    expect(screen.match(/37 35 30 31/g)).toHaveLength(1);
+    const seen = other.events.flatMap((event) => (event.event === "out" ? [Buffer.from(event.d, "base64").toString("utf8")] : [])).join("");
+    expect(seen).not.toContain("7501;?");
+    expect(seen).toContain("7501;state=blocked");
+    // 하위 blocked 는 루트 idle 로 덮이지 않는다.
+    expect(session.info().agentState).toBe("blocked");
+    session.kill();
+  }, 30_000);
 });
