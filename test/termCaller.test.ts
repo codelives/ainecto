@@ -1,5 +1,10 @@
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { connect, createServer, type Server, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { processTable } from "../src/core/os/launch";
 import { lineageOf, matchCaller, parseProcessTable } from "../src/core/term/caller";
-import { parseLsofPeer } from "../src/core/term/ipc";
+import { parsePeerCredentials, peerPid } from "../src/core/term/ipc";
 
 /**
  * 우편 호출자 판정(term 우편함 04 · 설계 «2 주소와 접근 범위») — 설계 «11» ‘주소’ 줄의 순수한 부분.
@@ -53,22 +58,86 @@ describe("가장 가까운 세션", () => {
   });
 });
 
-describe("연결 상대 pid — macOS lsof -F", () => {
-  // 실측(macOS 26 · 서버 pid 98873 의 fd 13 ↔ 클라이언트 pid 98875 의 fd 12)
-  const LSOF = [
-    "p98873", "f12", "d0xb38d49104669411e", "n/tmp/s.sock", "f13", "d0x259bbdece0979391", "n/tmp/s.sock",
-    "p98875", "f12", "d0xef38294a56829987", "n->0x259bbdece0979391",
-    "p98892", "f3", "d0x1111", "n->0xb38d4910466941ff",
-    "",
-  ].join("\n");
-
-  it("내 fd 의 소켓 주소를 가리키는 쪽 하나", () => {
-    expect(parseLsofPeer(LSOF, 98873, 13)).toBe(98875);
+describe("연결 상대 — 운영체제가 그 연결에 붙인 값만(P0-4: 표·추정 없음)", () => {
+  it("macOS LOCAL_PEERPID — pid 하나뿐인 출력만 · 비었거나 잘렸거나 덧붙은 출력은 모른다", () => {
+    expect(parsePeerCredentials("4242", "darwin", 501)).toBe(4242);
+    for (const bad of ["", "0", "42 1", "4242 501 20", "abc", " 4242", "4242\n9"]) expect(parsePeerCredentials(bad, "darwin", 501)).toBeUndefined();
   });
 
-  it("상대가 없거나 둘 이상(같은 소켓을 나눠 쥠)이면 모른다", () => {
-    expect(parseLsofPeer(LSOF, 98873, 12)).toBeUndefined();
-    expect(parseLsofPeer(LSOF, 98873, 99)).toBeUndefined();
-    expect(parseLsofPeer(`${LSOF}p777\nf4\nd0x2\nn->0x259bbdece0979391\n`, 98873, 13)).toBeUndefined();
+  it("Linux SO_PEERCRED — pid·uid·gid 셋이 다 있고 uid 가 나와 같을 때만", () => {
+    expect(parsePeerCredentials("9 1000 1000", "linux", 1000)).toBe(9);
+    expect(parsePeerCredentials("9 0 0", "linux", 1000)).toBeUndefined();
+    for (const bad of ["", "9", "9 1000", "0 1000 1000", "9 1000 1000 7", "x 1000 1000"]) expect(parsePeerCredentials(bad, "linux", 1000)).toBeUndefined();
+    expect(parsePeerCredentials("9 1000 1000", "linux", undefined)).toBeUndefined();
+  });
+
+  it("다른 플랫폼은 이 출력으로 판정하지 않는다", () => {
+    expect(parsePeerCredentials("4242", "win32", undefined)).toBeUndefined();
+    expect(parsePeerCredentials("4242", "freebsd", 501)).toBeUndefined();
+  });
+});
+
+describe.runIf(process.platform === "darwin" || process.platform === "linux")("연결 상대 — 실제 유닉스 소켓", () => {
+  let dir = "";
+  beforeEach(async () => {
+    dir = await mkdtemp(join(await realpath(tmpdir()), "term-peer-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  /** 이 프로세스가 연 연결 하나 — 받은 쪽 소켓과 받은 줄. */
+  async function connected(): Promise<{ accepted: Socket; client: Socket; received: string[]; server: Server }> {
+    const received: string[] = [];
+    let accepted: Socket | undefined;
+    const server = createServer((socket) => {
+      accepted = socket;
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => received.push(chunk));
+    });
+    await new Promise<void>((resolve) => server.listen(join(dir, "s.sock"), resolve));
+    const client = connect(join(dir, "s.sock"));
+    await new Promise<void>((resolve) => client.once("connect", () => resolve()));
+    for (let attempt = 0; attempt < 100 && !accepted; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    return { accepted: accepted!, client, received, server };
+  }
+
+  it("받은 연결의 상대 = 연결을 연 프로세스(여기서는 자기) · 조회 뒤에도 그 연결은 계속 읽힌다", async () => {
+    const link = await connected();
+    expect(await peerPid(link.accepted)).toBe(process.pid);
+    link.client.write("after");
+    for (let attempt = 0; attempt < 100 && link.received.join("") !== "after"; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(link.received.join("")).toBe("after");
+    link.client.destroy();
+    link.server.close();
+  });
+
+  it("조회 수단(perl)이 없으면 모른다 — 다른 길로 추정하지 않는다", async () => {
+    const link = await connected();
+    const path = process.env.PATH;
+    process.env.PATH = dir;
+    try {
+      expect(await peerPid(link.accepted)).toBeUndefined();
+    } finally {
+      process.env.PATH = path;
+    }
+    link.client.destroy();
+    link.server.close();
+  });
+});
+
+describe.runIf(process.platform === "darwin" || process.platform === "linux")("프로세스 표 — 이 프로세스", () => {
+  it("자기 줄의 부모가 process.ppid · 같은 프로세스는 두 번 재도 같은 생성 시점", async () => {
+    const first = parseProcessTable((await processTable(process.pid, 5_000))!).get(process.pid);
+    const all = parseProcessTable((await processTable(undefined, 5_000))!);
+    expect(first?.ppid).toBe(process.ppid);
+    expect(all.get(process.pid)).toEqual(first);
+    expect(lineageOf(all, process.pid).map((entry) => entry.pid).slice(0, 2)).toEqual([process.pid, process.ppid]);
+  });
+
+  it.runIf(process.platform === "linux")("Linux 는 /proc/<pid>/stat 의 시작 틱", async () => {
+    const own = parseProcessTable((await processTable(process.pid, 5_000))!).get(process.pid);
+    const stat = (await readFile(`/proc/${process.pid}/stat`, "utf8")).slice((await readFile(`/proc/${process.pid}/stat`, "utf8")).lastIndexOf(")") + 2).split(" ");
+    expect(own).toEqual({ ppid: Number(stat[1]), started: stat[19] });
   });
 });

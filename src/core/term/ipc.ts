@@ -3,7 +3,7 @@ import { chmod, readFile, readlink, rename, symlink, unlink } from "node:fs/prom
 import type { Socket } from "node:net";
 import { basename } from "node:path";
 import { isNodeError, PRIVATE_FILE_MODE, writePrivateFileAtomic } from "../fs/privateFiles";
-import { unixSocketTable } from "../os/launch";
+import { socketPeerCredentials } from "../os/launch";
 import { TermError } from "./errors";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 
@@ -160,33 +160,20 @@ export async function unlinkIfPresent(path: string): Promise<void> {
 
 /**
  * 받은 연결을 낸 프로세스의 pid(우편 호출자 판정 — caller.ts). 모르면 undefined — 판정을 거절한다(설계 «2 주소와 접근 범위»).
- *   macOS : lsof 표에서 내 fd 의 소켓 주소를 «->주소»로 가리키는 상대 하나({@link parseLsofPeer} · 2026-12-17 실측).
- *   그 밖 : 아직 확인한 수단이 없다(Linux·Windows — launch.unixSocketTable 이 undefined).
- * 받은 쪽 fd 는 Node 가 공개하지 않는 핸들 칸이라 모양을 확인하고 쓴다.
+ *   macOS : 그 연결의 LOCAL_PEERPID · Linux : 그 연결의 SO_PEERCRED(uid 가 나와 같을 때만) — launch.socketPeerCredentials.
+ *   그 밖 : 아직 수단이 없다(Windows 는 명명 파이프 상대 pid 가 Node 공개 API 에 없다).
  */
 export async function peerPid(socket: Socket): Promise<number | undefined> {
-  const handle: unknown = Reflect.get(socket, "_handle");
-  const fd: unknown = handle && typeof handle === "object" ? Reflect.get(handle, "fd") : undefined;
-  if (typeof fd !== "number" || fd < 0) return undefined;
-  const listing = await unixSocketTable(DAEMON_RESPONSE_TIMEOUT_MS);
-  return listing === undefined ? undefined : parseLsofPeer(listing, process.pid, fd);
+  const text = await socketPeerCredentials(socket, DAEMON_RESPONSE_TIMEOUT_MS);
+  return text === undefined ? undefined : parsePeerCredentials(text, process.platform, process.getuid?.());
 }
 
-/**
- * `lsof -F pfdn` 표 → 내(pid·fd) 소켓 주소를 가리키는 상대 pid. 없거나 둘 이상이면 undefined(같은 소켓을 나눠 쥔 프로세스는 판정하지 않는다). 순수 함수.
- */
-export function parseLsofPeer(text: string, ownPid: number, fd: number): number | undefined {
-  const records: { pid: number; fd: string; device?: string; name?: string }[] = [];
-  let pid = 0;
-  for (const line of text.split("\n")) {
-    const value = line.slice(1);
-    if (line.startsWith("p")) pid = Number(value);
-    else if (line.startsWith("f")) records.push({ pid, fd: value });
-    else if (line.startsWith("d") && records.length > 0) records[records.length - 1]!.device = value;
-    else if (line.startsWith("n") && records.length > 0) records[records.length - 1]!.name = value;
-  }
-  const own = records.find((record) => record.pid === ownPid && record.fd === String(fd))?.device;
-  if (!own) return undefined;
-  const peers = new Set(records.filter((record) => record.name === `->${own}` && record.pid !== ownPid).map((record) => record.pid));
-  return peers.size === 1 ? [...peers][0] : undefined;
+/** 조회 출력 → 상대 pid. 꼴이 하나라도 다르면(비었거나 잘렸거나 덧붙음) 모른다. 순수 함수. */
+export function parsePeerCredentials(text: string, platform: NodeJS.Platform, ownUid: number | undefined): number | undefined {
+  const fields = /^\d+(?: \d+)*$/.test(text) ? text.split(" ").map(Number) : [];
+  const pid = fields[0] ?? 0;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  if (platform === "darwin" && fields.length === 1) return pid;
+  if (platform === "linux" && fields.length === 3 && ownUid !== undefined && fields[1] === ownUid) return pid;
+  return undefined;
 }
