@@ -339,9 +339,10 @@ export class TermSession {
     this.queue.invalidate();
   }
 
-  /** SIGHUP — tmux kill-session 과 같다. ★수락한 순간 입력을 닫는다(끝 콜백을 기다리지 않는다). 끝나면 onExit 이 부른다. */
+  /** SIGHUP — tmux kill-session 과 같다. ★수락한 순간 입력과 우편함을 닫는다(끝 콜백을 기다리지 않는다). 끝나면 onExit 이 부른다. */
   kill(): void {
     this.queue.close();
+    this.mailbox.close();
     if (!this.exited) {
       this.pty.kill();
     }

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import headless from "@xterm/headless";
 import type { TermEvent } from "../src/core/term/protocol";
+import { Mailbox } from "../src/core/term/mailbox";
 import { TermSession, type SessionSink } from "../src/core/term/session";
 
 /** 세션 하나를 데몬 없이 직접 — 진짜 PTY + 헤드리스 화면 + 직렬화(설계 2-2·2-3). */
@@ -159,7 +160,7 @@ describe("TermSession (real PTY)", () => {
     session.kill();
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
-  it("kill(P0-3) — 수락한 순간 미실행 입력을 거절한다: 끝 콜백이 늦어도(HUP 무시) 화면을 기다리던 send·key 를 뒤늦게 쓰지 않는다", async () => {
+  it("kill(P0-3) — 수락한 순간 미실행 입력을 거절하고 우편함을 닫는다: 끝 콜백이 늦어도(HUP 무시) 화면을 기다리던 send·key 를 뒤늦게 쓰지 않는다", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-kill-"));
     const out = join(dir, "got");
     const session = await TermSession.start(
@@ -167,11 +168,16 @@ describe("TermSession (real PTY)", () => {
       () => undefined,
     );
     await sleep(500);
+    const sender = new Mailbox("00000000-0000-4000-8000-0000000000aa", true);
+    sender.send(session.mailbox, { to: session.instance, seq: 1, type: "report", body: "before kill" });
     const sent = session.send("one", false, ORIGIN).catch((error: unknown) => error);
     const key = session.key("enter", ORIGIN).catch((error: unknown) => error);
     session.kill();
     expect(await sent).toMatchObject({ code: "TERM_SESSION_ENDED" });
     expect(await key).toMatchObject({ code: "TERM_SESSION_ENDED" });
+    // 우편함도 kill 을 수락한 순간 닫힌다(끝 콜백 전) — 본문은 사라지고 새 우편은 받지 않는다.
+    expect(session.mailbox.check()).toEqual({ empty: true, remaining: 0 });
+    expect(() => sender.send(session.mailbox, { to: session.instance, seq: 2, type: "report", body: "after kill" })).toThrow(expect.objectContaining({ code: "TERM_MAIL_NO_RECIPIENT" }));
     await sleep(500);
     expect(await readFile(out, "utf8").catch(() => "")).toBe("");
     process.kill(-session.info().pid, "SIGKILL");
