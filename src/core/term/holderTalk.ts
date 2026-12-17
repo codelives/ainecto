@@ -27,6 +27,11 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "watch-sessions": [],
   "set-size": ["name", "cols", "rows", "instance"],
   label: ["name", "label", "instance"],
+  /** 세션 우편함(term 우편함 04) — caller 는 바깥이 확인해 싣는 호출자 계보. 이 op 가 없는 holder 의 세션은 우편함이 없다. */
+  "mail-status": ["caller"],
+  "mail-send": ["to", "seq", "type", "body", "replyTo", "caller"],
+  "mail-check": ["caller"],
+  "mail-ack": ["receipt", "caller"],
   /** attach 흐름 줄(id 없음). */
   in: ["d"],
   resize: ["cols", "rows"],

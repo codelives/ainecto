@@ -95,6 +95,24 @@
     ],
     "compute": [
       "file"
+    ],
+    "mail-status": [
+      "caller"
+    ],
+    "mail-send": [
+      "to",
+      "seq",
+      "type",
+      "body",
+      "replyTo",
+      "caller"
+    ],
+    "mail-check": [
+      "caller"
+    ],
+    "mail-ack": [
+      "receipt",
+      "caller"
     ]
   }
 }

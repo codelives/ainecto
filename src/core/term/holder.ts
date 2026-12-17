@@ -4,6 +4,7 @@ import { unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { ensurePrivateDir, isNodeError, writePrivateFileAtomic } from "../fs/privateFiles";
 import { endedFromOutside } from "../os/launch";
+import { matchCaller, processStarted, type LineageEntry } from "./caller";
 import { acquireDaemonLock } from "./daemonLock";
 import { DaemonLog } from "./daemonLog";
 import { errorCode, errorMessage, TermError } from "./errors";
@@ -199,6 +200,8 @@ class Holder {
   private manifestWrite: Promise<void> = Promise.resolve();
   private infoWrite: Promise<void> = Promise.resolve();
   private endedWrite: Promise<void> = Promise.resolve();
+  /** 세션 PTY 자식의 생성 시각 — 등록 때 한 번 잰다(우편 호출자 판정 · caller.ts). 모르면 undefined → 그 세션의 판정은 거절된다. */
+  private readonly processStarts = new WeakMap<TermSession, Promise<string | undefined>>();
   /** 책을 못 읽은 동안 ack 한 instance — 다시 읽은 파일에서 되살리지 않는다. */
   private readonly endedAcked = new Set<string>();
   private resolveFinished: (code: number) => void = () => undefined;
@@ -590,7 +593,43 @@ class Holder {
         const { cols, rows } = session.info();
         return { data: { name: request.name, instance: session.instance, cols, rows } };
       }
+      // 세션 우편함(term 우편함 04) — 자기 우편함은 호출자 판정으로만. 마지막 await(재확인) 뒤의 우편함 일은 한 동기 구간이다.
+      case "mail-status": {
+        const session = await this.mailCaller(request.caller);
+        return { data: { ...session.mailbox.status(), name: session.name } };
+      }
+      case "mail-send": {
+        const session = await this.mailCaller(request.caller);
+        const recipient = [...this.sessions.values()].find((candidate) => candidate.instance === request.to);
+        return { data: session.mailbox.send(recipient?.mailbox, { to: request.to, seq: request.seq, type: request.type, body: request.body,
+          ...(request.replyTo !== undefined ? { replyTo: request.replyTo } : {}) }) };
+      }
+      case "mail-check":
+        return { data: (await this.mailCaller(request.caller)).mailbox.check() };
+      case "mail-ack":
+        return { data: (await this.mailCaller(request.caller)).mailbox.ack(request.receipt) };
     }
+  }
+
+  /**
+   * 우편 호출자 → 그 세션(설계 «2 주소와 접근 범위»). 바깥이 운영체제에서 확인한 계보에서 가장 가까운 PTY 자식을 고르고,
+   * 등록 때 잰 생성 시각과 맞춘 뒤 처리 직전에 다시 잰다 — 같은 프로세스·같은 인스턴스일 때만. 이름(AINECTO_TERM_SESSION)은 보지 않는다.
+   */
+  private async mailCaller(caller: LineageEntry[] | undefined): Promise<TermSession> {
+    if (!caller) {
+      throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "The term daemon did not identify the calling process, so no mailbox is opened.");
+    }
+    const live = await Promise.all([...this.sessions.values()].map(async (session) => ({ session, pid: session.info().pid,
+      started: await this.processStarts.get(session) })));
+    const match = matchCaller(caller, live);
+    if (!match.ok && match.reason === "outside") {
+      throw new TermError("TERM_MAIL_NOT_IN_SESSION", "This command is not running inside a session of this term holder, so it has no mailbox. "
+        + "Run it from a shell or an agent inside `ainecto term`.");
+    }
+    if (match.ok && await processStarted(match.session.pid) === match.session.started && this.sessions.get(match.session.session.name) === match.session.session) {
+      return match.session.session;
+    }
+    throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "The session this command runs in changed or ended while it was being checked, so no mailbox is opened.");
   }
 
   /**
@@ -630,6 +669,7 @@ class Holder {
         computing,
       );
       this.sessions.set(entry.name, session);
+      this.processStarts.set(session, processStarted(session.info().pid));
       this.notifySessions();
       this.log.write({ event: "session_start", name: entry.name, pid: session.info().pid, cwd: entry.cwd, shell: entry.command === null });
       return session;
@@ -847,6 +887,8 @@ export function requestMeta(request: TermRequest): { name?: string; textLength?:
       return { name: request.name };
     case "label":
       return { name: request.name, textLength: request.label.length };
+    case "mail-send":
+      return { textLength: request.body.length };
     default:
       return {};
   }

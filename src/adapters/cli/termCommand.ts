@@ -17,6 +17,7 @@ import { envNameKey } from "../../core/os/launch";
 import { CLI_VERSION } from "../../core/version";
 import type { CliIO } from "./ainectoCli";
 import { CliCommandError } from "./errors";
+import { executeTermMailCommand, TERM_MAIL_FLAGS, TERM_MAIL_HELP_LINES } from "./termMailCommand";
 
 /** 도움말 — 전역 도움말이 이 줄들을 싣는다. */
 export const TERM_HELP_LINES: readonly string[] = [
@@ -29,6 +30,7 @@ export const TERM_HELP_LINES: readonly string[] = [
   `  ainecto term attach <uuid|name>                           watch and type in your terminal; detach with ${DETACH_HINT}`,
   "  ainecto term kill <uuid|name> · ainecto term kill-server   (a name must match exactly one session; otherwise use its uuid)",
   "  ainecto term restore [--json]                             start again the sessions that were running when the daemon or the machine stopped",
+  ...TERM_MAIL_HELP_LINES,
 ];
 
 interface TermCommandInput {
@@ -99,6 +101,8 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
     }
     case "attach":
       return await attach(paths, singleName(parseArgs(rest, {}).positionals, "term attach <uuid|name>"), input.io);
+    case "mail":
+      return await executeTermMailCommand(paths, parseArgs(rest, TERM_MAIL_FLAGS), input);
     case "daemon":
       return await residentCommand(paths, rest, runDaemon);
     case "holder":
@@ -109,7 +113,7 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       throw new CliCommandError("MOVED", "`ainecto term remote` is now part of the PC connection: run `ainecto` (it lists every term session "
         + "of this PC in AiNecto on the web). Allow terminals from the web with `ainecto remote on`.");
     default:
-      throw usage(`term new|ls|send|key|read|wait|attach|kill|kill-server|restore — see ainecto --help`);
+      throw usage(`term new|ls|send|key|read|wait|attach|kill|kill-server|restore|mail — see ainecto --help`);
   }
 }
 

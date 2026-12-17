@@ -1,5 +1,7 @@
 import { TermError } from "./errors";
 import { isUuid } from "./paths";
+import type { LineageEntry } from "./caller";
+import type { MailType } from "./mailbox";
 import { isAgentState, type AgentState } from "./programStatus";
 import type { CellStyle, ScreenCursor } from "./screen";
 
@@ -116,7 +118,25 @@ export type TermRequestBody =
   /** 이 연결은 그 바깥이 CLI 연결 하나를 이은 것이다(바깥 → holder). 그 바깥이 임대를 쥔 동안만 요청이 적용된다. */
   | { op: "via"; outer: string }
   /** 바깥 넘기기(새 바깥 → 옛 바깥의 자기 주소 · 설계 3-4) — 옛 바깥은 새 요청을 받지 않고, 처리 중인 것을 마친 뒤 답하고 임대를 놓고 끝난다. */
-  | { op: "handover"; to: string };
+  | { op: "handover"; to: string }
+  | TermMailRequestBody;
+
+/**
+ * 세션 우편함(term 우편함 04 · mailbox.ts) — 자기 우편함은 호출자 판정으로 정한다. ★caller 는 바깥이 운영체제에서 확인한 계보로 «덮어써서»
+ * holder 에 싣는다(caller.ts) — CLI 가 실은 값은 버린다. 칸이 없으면 holder 는 판정을 거절한다.
+ * 작업자 전용 `done`·needsUser 는 07단위 전에는 없다(종류는 report·question 둘).
+ */
+export type TermMailRequestBody =
+  | { op: "mail-status"; caller?: LineageEntry[] }
+  /** to = 받는 세션 인스턴스 UUID(이름·접두어 아님) · seq = 송신 세션별 1부터 차례 · body = 표준 입력의 글 · replyTo = 답할 질문의 mailId. */
+  | { op: "mail-send"; to: string; seq: number; type: MailType; body: string; replyTo?: string; caller?: LineageEntry[] }
+  | { op: "mail-check"; caller?: LineageEntry[] }
+  | { op: "mail-ack"; receipt: string; caller?: LineageEntry[] };
+
+/** 우편 요청인가 — 바깥이 호출자 계보를 붙이는 op. */
+export function isMailRequest(request: TermRequest): request is TermMailRequestBody & { id: string } {
+  return request.op === "mail-status" || request.op === "mail-send" || request.op === "mail-check" || request.op === "mail-ack";
+}
 
 export type TermRequest = TermRequestBody & { id: string };
 
@@ -274,6 +294,25 @@ export function parseClientMessage(line: string): TermClientMessage {
       return { id, op, nonce: stringField(record, "nonce") };
     case "attach":
       return { id, op, name: stringField(record, "name"), cols: sizeField(record, "cols"), rows: sizeField(record, "rows"), ...optionalInstance(record) };
+    case "mail-status":
+    case "mail-check":
+      return { id, op, ...callerField(record) };
+    case "mail-send":
+      return {
+        id,
+        op,
+        to: uuidField(record, "to"),
+        seq: sizeField(record, "seq"),
+        type: mailTypeField(record, "type"),
+        body: stringField(record, "body"),
+        ...(record.replyTo === undefined ? {} : { replyTo: uuidField(record, "replyTo") }),
+        ...callerField(record),
+      };
+    case "mail-ack": {
+      const receipt = stringField(record, "receipt");
+      if (receipt === "") throw new TermProtocolError(`"receipt" must not be empty.`);
+      return { id, op, receipt, ...callerField(record) };
+    }
     case "set-size":
       return { id, op, name: stringField(record, "name"), cols: sizeField(record, "cols"), rows: sizeField(record, "rows"), ...optionalInstance(record) };
     default:
@@ -493,6 +532,27 @@ function kindField(record: Record<string, unknown>, key: string): SessionKind {
     throw new TermProtocolError(`"${key}" must be "user" or "pc-bridge".`);
   }
   return value;
+}
+
+function mailTypeField(record: Record<string, unknown>, key: string): MailType {
+  const value = record[key];
+  if (value !== "report" && value !== "question") {
+    throw new TermProtocolError(`"${key}" must be "report" or "question".`);
+  }
+  return value;
+}
+
+/** 호출자 계보(바깥이 붙인다) — 없으면 칸 없음, 있으면 pid·생성 시각이 있는 한 칸 이상. */
+function callerField(record: Record<string, unknown>): { caller?: LineageEntry[] } {
+  const value = record.caller;
+  if (value === undefined) return {};
+  if (!Array.isArray(value) || value.length === 0) throw new TermProtocolError(`"caller" must be a non-empty array.`);
+  return { caller: value.map((item) => {
+    const entry = asRecord(item);
+    const started = stringField(entry, "started");
+    if (started === "") throw new TermProtocolError(`"caller[].started" must not be empty.`);
+    return { pid: sizeField(entry, "pid"), started };
+  }) };
 }
 
 /** 빈 글이 아닌 문자열 목록(빈 목록 허용). */

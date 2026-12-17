@@ -9,6 +9,7 @@ import { defaultShellCommand, planLaunch } from "../os/launch";
 import { compute as builtInCompute, type ComputeModule, type ComputeView, type ScreenModes } from "./compute";
 import { TermError } from "./errors";
 import { InputQueue, type UserInput } from "./inputQueue";
+import { Mailbox } from "./mailbox";
 import { ProgramStatus, type AgentState } from "./programStatus";
 import type { SessionKind, TermEvent } from "./protocol";
 import { QueryFilter, type BoundaryEvent } from "./queryFilter";
@@ -131,6 +132,11 @@ export class TermSession {
    * 원격 명령은 이 값이 맞을 때만 이 세션에 적용된다(daemon.ts 의 이름 찾기 한 곳). 화면(read)도 이 객체에서 같이 낸다.
    */
   readonly instance = randomUUID();
+  /**
+   * 이 세션의 우편함(mailbox.ts) — 인스턴스와 함께 빈 채로 생기고 세션이 끝나면 닫힌다(holder 메모리만 · 설계 «2 위치와 수명»).
+   * 제어용(PC 연결)·입력 없는 세션도 우편함은 있지만 수신은 열지 않는다.
+   */
+  readonly mailbox: Mailbox;
   /** 이 세션을 목록으로 받은 수신처(daemon listed-to) — 끝 기록에 옮긴다. 마지막으로 받은 곳 하나(두 계정에 번갈아 보였으면 나중 것). */
   listedTo: string | undefined;
 
@@ -141,7 +147,9 @@ export class TermSession {
     private readonly serializer: SerializeAddon,
     private readonly flags: ScreenFlags,
     private readonly computing: SessionCompute,
-  ) {}
+  ) {
+    this.mailbox = new Mailbox(this.instance, spec.kind !== "pc-bridge" && spec.input !== "none");
+  }
 
   /** `computing` — 계산 모듈을 고르는 쪽(holder). 없으면 묶여 온 모듈. */
   static async start(spec: SessionSpec, onExit: (session: TermSession, exitCode: number, signal: number) => void,
@@ -427,6 +435,7 @@ export class TermSession {
   private handleExit(exitCode: number, signal: number): void {
     this.exited = true;
     this.queue.close();
+    this.mailbox.close();
     const reset = Buffer.from(this.resetSequence(), "utf8").toString("base64");
     for (const sink of new Set([...this.attached.keys(), ...this.watchers.keys()])) {
       sink.send({ event: "exit", exitCode, signal, reset });
