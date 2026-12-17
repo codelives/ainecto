@@ -824,6 +824,16 @@ class Holder {
   }
 }
 
+/** 거절한 줄의 op 이름 — 진단용(읽을 수 없으면 «?»). */
+function lineOp(line: string): string {
+  try {
+    const op: unknown = (JSON.parse(line) as { op?: unknown }).op;
+    return typeof op === "string" ? op.slice(0, 40) : "?";
+  } catch {
+    return "?";
+  }
+}
+
 /** holder 에 붙은 연결 하나(바깥의 임대 연결 · 바깥이 이은 CLI 연결). */
 class HolderConnection implements SessionSink {
   attachedTo: TermSession | undefined;
@@ -842,8 +852,8 @@ class HolderConnection implements SessionSink {
         try {
           onMessage(parseClientMessage(line));
         } catch (error) {
-          // 모양이 틀린 줄 — 누가 보냈는지 모르는 연결이라 끊는다. 이유는 남긴다.
-          onBadMessage(errorCode(error), errorMessage(error));
+          // 모양이 틀린 줄 — 누가 보냈는지 모르는 연결이라 끊는다. 이유와 op 이름은 남긴다(본문은 남기지 않는다 · 바깥은 답 없는 끊김을 본다).
+          onBadMessage(errorCode(error), `${errorMessage(error)} (op ${lineOp(line)})`);
           socket.destroy();
           return;
         }
