@@ -358,26 +358,41 @@ export async function processGroupOf(pid: number, platform: NodeJS.Platform = pr
  *            부모를 0 으로 끊는다(Windows 는 고아의 부모를 바꾸지 않아 그 pid 가 남의 프로세스일 수 있다).
  * ★불완전한 조회는 모른다(undefined) — 못 띄움·시간 초과·신호·출력 초과·전체 표의 실패 끝. 다른 플랫폼도 undefined.
  */
-export async function processTable(pid: number | undefined, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
+export async function processTable(pid: number | undefined, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<Probe> {
   if (platform === "linux") return await procStatTable(pid);
-  if (platform === "win32") return (await captured("powershell.exe", powershellArgs(windowsProcessTableScript(pid)), undefined, timeoutMs))?.replace(/\r\n/g, "\n");
-  if (platform !== "darwin") return undefined;
+  if (platform === "win32") {
+    const probe = await captured("powershell.exe", powershellArgs(windowsProcessTableScript(pid)), undefined, timeoutMs);
+    return probe.ok ? { ok: true, text: probe.text.replace(/\r\n/g, "\n") } : probe;
+  }
+  if (platform !== "darwin") return { ok: false, reason: `no process table on ${platform}` };
   const select = pid === undefined ? ["-A"] : ["-p", String(pid)];
   return await new Promise((resolve) => {
     execFile("ps", [...select, "-o", "pid=,ppid=,lstart="], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, timeout: timeoutMs }, (error, stdout) => {
       // ps -p 는 그 pid 가 없으면 1 로 끝난다(빈 표) — 그 하나만 표로 본다. 전체 표(-A)의 실패 끝·못 띄움·시간 초과는 모른다.
-      resolve(!error || (pid !== undefined && error.code === 1) ? String(stdout) : undefined);
+      resolve(!error || (pid !== undefined && error.code === 1) ? { ok: true, text: String(stdout) }
+        : { ok: false, reason: `ps failed (${error.code ?? error.signal ?? "?"}${error.killed ? ", timed out" : ""})` });
     });
   });
 }
 
+/**
+ * 도우미 실행의 결과 — 표준 출력, 또는 «왜 모르는가» 한 줄(끝 코드·신호·표준 오류 첫 줄). ★사유는 로그·오류 안내로 남긴다(로그만 보고 원인을 말할 수 있게).
+ * 도우미의 표준 출력·오류에는 pid·시각·도구 오류만 있다(우편 본문·비밀값은 넘기지 않는다).
+ */
+export type Probe = { ok: true; text: string } | { ok: false; reason: string };
+
+/** 실패 사유 한 마디 — 오류 코드(ENOENT 등)가 있으면 그것, 없으면 글. */
+function errorText(error: unknown): string {
+  return error instanceof Error ? ((error as NodeJS.ErrnoException).code ?? error.message) : String(error);
+}
+
 /** Linux `/proc/<pid>/stat` → `pid ppid 시작틱` 줄들. 읽는 사이 끝난 프로세스는 뺀다(계보가 거기서 끊길 뿐 다른 세션으로 넘어가지 않는다). */
-async function procStatTable(pid: number | undefined): Promise<string | undefined> {
+async function procStatTable(pid: number | undefined): Promise<Probe> {
   let pids: string[];
   try {
     pids = pid === undefined ? (await readdir("/proc")).filter((name) => /^\d+$/.test(name)) : [String(pid)];
-  } catch {
-    return undefined;
+  } catch (error) {
+    return { ok: false, reason: `cannot list /proc (${errorText(error)})` };
   }
   const lines = await Promise.all(pids.map(async (entry) => {
     try {
@@ -389,7 +404,7 @@ async function procStatTable(pid: number | undefined): Promise<string | undefine
       return undefined;
     }
   }));
-  return lines.filter((line) => line !== undefined).join("\n");
+  return { ok: true, text: lines.filter((line) => line !== undefined).join("\n") };
 }
 
 /**
@@ -399,32 +414,50 @@ async function procStatTable(pid: number | undefined): Promise<string | undefine
  *   Windows: 명명 파이프 GetNamedPipeClientProcessId → "pid"                               (powershell Add-Type C#)
  * Node 공개 API 에 이 조회가 없어 그 연결을 Node 공개 stdio 로 fd 3 에 넘긴다(stdin·stdout 이 아니다 — 도우미가 연결의 바이트를 읽거나 쓰지 않게).
  * Windows 는 fd 3 의 핸들을 STARTUPINFO lpReserved2(CRT 표 — libuv 가 채운다)에서 꺼낸다. Node 는 넘긴 연결의 읽기를 멈추므로 끝나면 다시 읽는다.
- * 못 띄움·시간 초과·신호·0 아닌 끝(백신이 Add-Type 을 막은 경우 포함) → undefined. 다른 플랫폼도 undefined.
+ * 못 띄움·시간 초과·신호·0 아닌 끝(백신이 Add-Type 을 막은 경우 포함) → 사유와 함께 실패. 다른 플랫폼도 실패.
  */
-export async function socketPeerCredentials(socket: Socket, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
+export async function socketPeerCredentials(socket: Socket, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<Probe> {
   const helper = PEER_CREDENTIAL_HELPERS[platform];
-  if (helper === undefined) return undefined;
+  if (helper === undefined) return { ok: false, reason: `no peer lookup on ${platform}` };
   const result = await captured(helper.file, helper.args, socket, timeoutMs);
   if (!socket.destroyed) socket.resume();
-  return result?.trimEnd();
+  return result.ok ? { ok: true, text: result.text.trimEnd() } : result;
 }
 
-/** 도우미 하나를 띄워 표준 출력을 받는다 — 0 으로 끝났을 때만(못 띄움·시간 초과·신호·0 아닌 끝은 undefined). `fd3` 은 넘길 연결. */
-async function captured(file: string, args: string[], fd3: Socket | undefined, timeoutMs: number): Promise<string | undefined> {
+/** 도우미 하나를 띄워 표준 출력을 받는다 — 0 으로 끝났을 때만. 못 띄움(동기 예외 포함)·시간 초과·신호·0 아닌 끝은 사유와 함께 실패. `fd3` 은 넘길 연결. */
+async function captured(file: string, args: string[], fd3: Socket | undefined, timeoutMs: number): Promise<Probe> {
   return await new Promise((resolve) => {
     let stdout = "";
-    const child = spawn(file, args, { stdio: fd3 === undefined ? ["ignore", "pipe", "ignore"] : ["ignore", "pipe", "ignore", fd3], timeout: timeoutMs, windowsHide: true });
+    let stderr = "";
+    let child: ChildProcess;
+    try {
+      child = spawn(file, args, { stdio: fd3 === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", fd3], timeout: timeoutMs, windowsHide: true });
+    } catch (error) {
+      resolve({ ok: false, reason: `${file} could not start (${errorText(error)})` });
+      return;
+    }
     child.stdout?.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
     });
-    child.once("error", () => resolve(undefined));
-    child.once("close", (code, signal) => resolve(code === 0 && signal === null ? stdout : undefined));
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (!stderr.includes("\n")) stderr += chunk.toString("utf8"); // 첫 줄만 쓴다
+    });
+    child.once("error", (error) => resolve({ ok: false, reason: `${file} could not start (${errorText(error)})` }));
+    child.once("close", (code, signal) => {
+      const said = stderr.trim().split(/\r?\n/)[0] ?? "";
+      resolve(code === 0 && signal === null ? { ok: true, text: stdout }
+        : { ok: false, reason: `${file} ended with ${signal !== null ? `signal ${signal}${signal === "SIGTERM" ? " (timed out?)" : ""}` : `code ${code}`}${said ? `: ${said}` : ""}` });
+    });
   });
 }
 
-/** powershell 인자 — 스크립트는 `-EncodedCommand`(UTF-16LE base64)로(따옴표·셸 해석 없음). 실패는 끝 코드 1(ErrorActionPreference Stop). */
+/**
+ * powershell 인자 — 스크립트는 `-EncodedCommand`(UTF-16LE base64)로(따옴표·셸 해석 없음). 실패는 끝 코드 1 과 표준 오류 한 줄(예외 글 —
+ * CLIXML 이 아닌 날글이라 사유로 남는다).
+ */
 function powershellArgs(script: string): string[] {
-  return ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(`$ErrorActionPreference = 'Stop'\n${script}`, "utf16le").toString("base64")];
+  const wrapped = `$ErrorActionPreference = 'Stop'\ntry {\n${script}\n} catch {\n  [Console]::Error.WriteLine(($_.Exception.Message -replace '\\s+', ' '))\n  exit 1\n}`;
+  return ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(wrapped, "utf16le").toString("base64")];
 }
 
 /** Windows 프로세스 표 스크립트 — `pid 부모 생성틱` 줄들(순수). pid 를 주면 그 하나. 생성 시각이 없는 줄(System Idle 등)은 뺀다. */
@@ -441,10 +474,11 @@ export function windowsProcessTableScript(pid: number | undefined): string {
   ].join("\n");
 }
 
-/** Windows 연결 상대 스크립트 — fd 3 으로 받은 명명 파이프 핸들의 상대 pid 한 줄(순수 · 못 읽으면 0 → 판정 불가). */
+/** Windows 연결 상대 스크립트 — fd 3 으로 받은 명명 파이프 핸들의 상대 pid 한 줄(순수). 못 읽으면 사유를 예외로 → 끝 코드 1 · 표준 오류 한 줄. */
 const WINDOWS_PEER_SCRIPT = [
   "Add-Type -TypeDefinition @'",
   "using System;",
+  "using System.ComponentModel;",
   "using System.Runtime.InteropServices;",
   "public static class AinectoPipePeer {",
   "  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]",
@@ -454,12 +488,13 @@ const WINDOWS_PEER_SCRIPT = [
   "  [DllImport(\"kernel32.dll\", SetLastError = true)] static extern bool GetNamedPipeClientProcessId(IntPtr pipe, out uint pid);",
   "  public static uint Of(int fd) {",
   "    STARTUPINFO info; GetStartupInfoW(out info);",
-  "    if (info.lpReserved2 == IntPtr.Zero || info.cbReserved2 < 4) return 0;",
+  "    if (info.lpReserved2 == IntPtr.Zero || info.cbReserved2 < 4) throw new Exception(\"no inherited handle table (cbReserved2=\" + info.cbReserved2 + \")\");",
   "    int count = Marshal.ReadInt32(info.lpReserved2);",
-  "    if (fd >= count || info.cbReserved2 < 4 + count + count * IntPtr.Size) return 0;",
+  "    if (fd >= count || info.cbReserved2 < 4 + count + count * IntPtr.Size) throw new Exception(\"no inherited fd \" + fd + \" (count=\" + count + \", cbReserved2=\" + info.cbReserved2 + \")\");",
   "    IntPtr pipe = Marshal.ReadIntPtr(info.lpReserved2, 4 + count + fd * IntPtr.Size);",
   "    uint pid;",
-  "    return GetNamedPipeClientProcessId(pipe, out pid) ? pid : 0;",
+  "    if (!GetNamedPipeClientProcessId(pipe, out pid)) { int code = Marshal.GetLastWin32Error(); throw new Exception(\"GetNamedPipeClientProcessId failed: \" + code + \" \" + new Win32Exception(code).Message); }",
+  "    return pid;",
   "  }",
   "}",
   "'@",

@@ -159,13 +159,16 @@ export async function unlinkIfPresent(path: string): Promise<void> {
 }
 
 /**
- * 받은 연결을 낸 프로세스의 pid(우편 호출자 판정 — caller.ts). 모르면 undefined — 판정을 거절한다(설계 «2 주소와 접근 범위»).
+ * 받은 연결을 낸 프로세스의 pid(우편 호출자 판정 — caller.ts). 모르면 사유와 함께 실패 — 판정을 거절한다(설계 «2 주소와 접근 범위»).
  *   macOS : 그 연결의 LOCAL_PEERPID · Linux : 그 연결의 SO_PEERCRED(uid 가 나와 같을 때만) ·
  *   Windows : 그 명명 파이프의 GetNamedPipeClientProcessId — launch.socketPeerCredentials. 그 밖 플랫폼은 수단이 없다.
  */
-export async function peerPid(socket: Socket): Promise<number | undefined> {
-  const text = await socketPeerCredentials(socket, DAEMON_RESPONSE_TIMEOUT_MS);
-  return text === undefined ? undefined : parsePeerCredentials(text, process.platform, process.getuid?.());
+export async function peerPid(socket: Socket): Promise<{ ok: true; pid: number } | { ok: false; reason: string }> {
+  const probe = await socketPeerCredentials(socket, DAEMON_RESPONSE_TIMEOUT_MS);
+  if (!probe.ok) return probe;
+  const pid = parsePeerCredentials(probe.text, process.platform, process.getuid?.());
+  // 출력은 숫자 몇 개뿐이다(본문·비밀값 없음) — 꼴이 틀리면 앞부분을 사유로 남긴다.
+  return pid === undefined ? { ok: false, reason: `unexpected peer lookup output ${JSON.stringify(probe.text.slice(0, 40))}` } : { ok: true, pid };
 }
 
 /** 조회 출력 → 상대 pid. 꼴이 하나라도 다르면(비었거나 잘렸거나 덧붙음) 모른다. 순수 함수. */

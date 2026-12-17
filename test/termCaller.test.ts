@@ -2,7 +2,7 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { processTable, windowsProcessTableScript } from "../src/core/os/launch";
+import { processTable, windowsProcessTableScript, type Probe } from "../src/core/os/launch";
 import { lineageOf, matchCaller, parseProcessTable } from "../src/core/term/caller";
 import { parsePeerCredentials, peerPid } from "../src/core/term/ipc";
 
@@ -114,7 +114,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("�
 
   it("받은 연결의 상대 = 연결을 연 프로세스(여기서는 자기) · 조회 뒤에도 그 연결은 계속 읽힌다", async () => {
     const link = await connected();
-    expect(await peerPid(link.accepted)).toBe(process.pid);
+    expect(await peerPid(link.accepted)).toEqual({ ok: true, pid: process.pid });
     link.client.write("after");
     for (let attempt = 0; attempt < 100 && link.received.join("") !== "after"; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 10));
     expect(link.received.join("")).toBe("after");
@@ -122,12 +122,12 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("�
     link.server.close();
   });
 
-  it("조회 수단(perl)이 없으면 모른다 — 다른 길로 추정하지 않는다", async () => {
+  it("조회 수단(perl)이 없으면 모른다 — 다른 길로 추정하지 않고 사유를 남긴다", async () => {
     const link = await connected();
     const path = process.env.PATH;
     process.env.PATH = dir;
     try {
-      expect(await peerPid(link.accepted)).toBeUndefined();
+      expect(await peerPid(link.accepted)).toEqual({ ok: false, reason: expect.stringContaining("perl could not start (ENOENT)") });
     } finally {
       process.env.PATH = path;
     }
@@ -137,16 +137,21 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("�
 });
 
 describe.runIf(process.platform === "darwin" || process.platform === "linux")("프로세스 표 — 이 프로세스", () => {
+  const text = (probe: Probe): string => {
+    if (!probe.ok) throw new Error(probe.reason);
+    return probe.text;
+  };
+
   it("자기 줄의 부모가 process.ppid · 같은 프로세스는 두 번 재도 같은 생성 시점", async () => {
-    const first = parseProcessTable((await processTable(process.pid, 5_000))!).get(process.pid);
-    const all = parseProcessTable((await processTable(undefined, 5_000))!);
+    const first = parseProcessTable(text(await processTable(process.pid, 5_000))).get(process.pid);
+    const all = parseProcessTable(text(await processTable(undefined, 5_000)));
     expect(first?.ppid).toBe(process.ppid);
     expect(all.get(process.pid)).toEqual(first);
     expect(lineageOf(all, process.pid).map((entry) => entry.pid).slice(0, 2)).toEqual([process.pid, process.ppid]);
   });
 
   it.runIf(process.platform === "linux")("Linux 는 /proc/<pid>/stat 의 시작 틱", async () => {
-    const own = parseProcessTable((await processTable(process.pid, 5_000))!).get(process.pid);
+    const own = parseProcessTable(text(await processTable(process.pid, 5_000))).get(process.pid);
     const stat = (await readFile(`/proc/${process.pid}/stat`, "utf8")).slice((await readFile(`/proc/${process.pid}/stat`, "utf8")).lastIndexOf(")") + 2).split(" ");
     expect(own).toEqual({ ppid: Number(stat[1]), started: stat[19] });
   });
