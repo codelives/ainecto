@@ -28,7 +28,7 @@ import {
 import { assertSessionName } from "./sessionName";
 import { ComputeSlot } from "./computeSlot";
 import { runningImage, sweepHolderImages } from "./holderImage";
-import { TermSession, type SessionCompute, type SessionSink } from "./session";
+import { TermSession, type InputOrigin, type SessionCompute, type SessionSink } from "./session";
 
 /** 종류 칸 전 CLI 가 PC 연결을 만들려 할 때 — 그 CLI 가 이 문장을 그대로 보인다. */
 const LEGACY_PC_CREATE = "This AiNecto CLI is too old to connect this PC to the updated AiNecto terminal service — "
@@ -194,6 +194,8 @@ class Holder {
   private shuttingDown = false;
   private stopping = false;
   private lease: Lease | undefined;
+  /** 임대 세대 — 임대를 줄 때마다 하나 늘린다. 입력은 받은 때의 세대가 쓰는 때까지 그대로일 때만 쓴다. */
+  private leaseGeneration = 0;
   private manifestWrite: Promise<void> = Promise.resolve();
   private infoWrite: Promise<void> = Promise.resolve();
   private endedWrite: Promise<void> = Promise.resolve();
@@ -343,6 +345,12 @@ class Holder {
     return this.lease !== undefined && (this.lease.connection === connection || connection.outer === this.lease.outer);
   }
 
+  /** 이 연결이 낸 입력의 출처 — 지금 임대 세대를 붙잡는다(쓰기 직전에 같은 세대·같은 임대인지 다시 본다). */
+  private origin(connection: HolderConnection): InputOrigin {
+    const generation = this.leaseGeneration;
+    return { source: connection, valid: () => this.leaseGeneration === generation && this.leased(connection) };
+  }
+
   private receive(connection: HolderConnection, message: TermClientMessage): void {
     if (message.op === "in" || message.op === "resize") {
       // 흐름 줄은 답이 없다 — 임대 없는 연결의 것은 버린다(넘기기 뒤 옛 바깥이 남긴 입력).
@@ -355,14 +363,16 @@ class Holder {
   }
 
   /**
-   * 붙은 연결의 날것 입력 — 답이 없는 흐름이라, 세션이 거절하면(대기 상한·세션 끝) 바이트를 중간에서 버리고 잇지 않고 그 연결을 명시적으로 닫는다
-   * (입력 큐 설계 «3.4 수명·상한»). 사용자 터미널은 끊김으로 알게 된다.
+   * 붙은 연결의 날것 입력 — 답이 없는 흐름이라, 세션이 한 조각이라도 거절하면(대기 상한·마감·무효·세션 끝) 실행자가 그 연결의 나머지 조각을
+   * 동기로 거절하고(같은 읽기의 다음 줄 포함) 여기서 연결을 끊는다 — 바이트를 중간에서 버리고 잇지 않는다(입력 큐 설계 «3.4 수명·상한»).
+   * 사용자 터미널은 끊김으로 알게 된다.
    */
   private input(connection: HolderConnection, bytes: Buffer): void {
     const session = connection.attachedTo;
-    session?.input(connection, bytes).catch((error: unknown) => {
+    session?.input(connection, bytes, this.origin(connection).valid).catch((error: unknown) => {
+      if (connection.closing) return;
       this.log.write({ event: "detach", conn: connection.id, name: session.name, reason: `input refused: ${errorCode(error)}` });
-      connection.end();
+      connection.destroy();
     });
   }
 
@@ -429,6 +439,7 @@ class Holder {
       case "lease": {
         if (!this.lease) {
           this.lease = { outer: request.outer, version: request.version, pid: request.pid, connection };
+          this.leaseGeneration += 1;
           connection.outer = request.outer;
           this.log.write({ event: "lease_granted", conn: connection.id, outer: request.outer, version: request.version });
           this.writeInfo();
@@ -490,12 +501,12 @@ class Holder {
       }
       case "send": {
         const session = this.session(request.name, request.instance);
-        await session.send(request.text, request.paste);
+        await session.send(request.text, request.paste, this.origin(connection));
         return { data: { name: request.name, instance: session.instance, sent: request.text.length } };
       }
       case "key": {
         const session = this.session(request.name, request.instance);
-        await session.key(request.key);
+        await session.key(request.key, this.origin(connection));
         return { data: { name: request.name, instance: session.instance, key: request.key } };
       }
       case "read": {
@@ -784,6 +795,16 @@ class HolderConnection implements SessionSink {
 
   end(): void {
     this.socket.end();
+  }
+
+  /** 지금 끊는다 — 더 읽지 않는다(입력을 거절한 attach 연결). */
+  destroy(): void {
+    this.socket.destroy();
+  }
+
+  /** 끊는 중이거나 끊겼다. */
+  get closing(): boolean {
+    return this.socket.destroyed;
   }
 
   private write(line: string): void {

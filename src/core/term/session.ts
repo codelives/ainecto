@@ -8,7 +8,7 @@ import type { IPty } from "node-pty";
 import { defaultShellCommand, planLaunch } from "../os/launch";
 import { compute as builtInCompute, type ComputeModule, type ComputeView, type ScreenModes } from "./compute";
 import { TermError } from "./errors";
-import { InputQueue } from "./inputQueue";
+import { InputQueue, type UserInput } from "./inputQueue";
 import { ProgramStatus, type AgentState } from "./programStatus";
 import type { SessionKind, TermEvent } from "./protocol";
 import { QueryFilter, type BoundaryEvent } from "./queryFilter";
@@ -54,6 +54,9 @@ const BUILT_IN_COMPUTE: SessionCompute = {
     throw error;
   },
 };
+
+/** 사용자 입력의 출처 — holder 의 연결 하나와 «아직 그 연결의 임대 세대인가»(입력 실행자가 쓰기 직전에 본다). */
+export type InputOrigin = Pick<UserInput, "source" | "valid">;
 
 /** 세션의 출력·이벤트를 받는 쪽(연결 하나). */
 export interface SessionSink {
@@ -196,8 +199,9 @@ export class TermSession {
   }
 
   /** 글 한 건 — 받은 순서대로, 화면을 다 그린 뒤 쓴다(입력 실행자). */
-  send(text: string, paste: boolean): Promise<void> {
+  send(text: string, paste: boolean, origin: InputOrigin): Promise<void> {
     return this.queue.submit({
+      ...origin,
       bytes: Buffer.byteLength(text, "utf8"),
       settle: true,
       write: () => this.writePty(paste ? this.compute().paste(this.view(), text) : text),
@@ -205,8 +209,9 @@ export class TermSession {
   }
 
   /** 키 하나 — 받은 순서대로, 화면을 다 그린 뒤 지금 모드의 바이트로 쓴다. */
-  key(name: string): Promise<void> {
+  key(name: string, origin: InputOrigin): Promise<void> {
     return this.queue.submit({
+      ...origin,
       bytes: Buffer.byteLength(name, "utf8"),
       settle: true,
       write: () => {
@@ -274,8 +279,11 @@ export class TermSession {
     return this.resetSequence();
   }
 
-  /** 붙은 터미널의 날것 입력 — 받은 순서대로(앞선 건이 없으면 그 자리에서). 대기 상한을 넘으면 거절된다(holder 가 그 연결을 닫는다). */
-  input(sink: SessionSink, bytes: Buffer): Promise<void> {
+  /**
+   * 붙은 터미널의 날것 입력 — 받은 순서대로(앞선 건이 없으면 그 자리에서). 입력원은 그 연결. 한 조각이라도 못 쓰면(대기 상한·마감·무효)
+   * 그 연결의 나머지 조각도 거절된다(holder 가 그 연결을 끊는다).
+   */
+  input(sink: SessionSink, bytes: Buffer, valid: () => boolean): Promise<void> {
     const state = this.attached.get(sink);
     if (!state) {
       return Promise.resolve();
@@ -284,7 +292,7 @@ export class TermSession {
       this.takeSize(sink, state);
     }
     // ★바이트 그대로 — 덩어리마다 글자로 바꾸면 경계에 걸친 한글·이모지가 깨진다(리뷰 #81 T3).
-    return this.queue.submit({ bytes: bytes.length, settle: false, write: () => this.writePty(bytes) });
+    return this.queue.submit({ source: sink, valid, bytes: bytes.length, settle: false, write: () => this.writePty(bytes) });
   }
 
   resizeFrom(sink: SessionSink, cols: number, rows: number): void {
@@ -312,8 +320,9 @@ export class TermSession {
     this.watchers.set(sink, true);
   }
 
-  /** 연결이 끊겼다 — 붙음·watch 를 모두 지운다. */
+  /** 연결이 끊겼다 — 붙음·watch 를 모두 지우고, 그 연결이 낸 미실행 입력을 거절한다. */
   forget(sink: SessionSink): void {
+    this.queue.cancel(sink);
     this.attached.delete(sink);
     this.watchers.delete(sink);
     if (this.sizeOwner === sink) {
@@ -322,8 +331,9 @@ export class TermSession {
     this.queue.invalidate();
   }
 
-  /** SIGHUP — tmux kill-session 과 같다. 끝나면 onExit 이 부른다. */
+  /** SIGHUP — tmux kill-session 과 같다. ★수락한 순간 입력을 닫는다(끝 콜백을 기다리지 않는다). 끝나면 onExit 이 부른다. */
   kill(): void {
+    this.queue.close();
     if (!this.exited) {
       this.pty.kill();
     }

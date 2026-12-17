@@ -1,5 +1,5 @@
 import { InputQueue, type SystemInput } from "../src/core/term/inputQueue";
-import { INPUT_QUEUE_MAX_BYTES, INPUT_QUEUE_MAX_ITEMS, INPUT_REFLECT_WAIT_MS } from "../src/core/term/limits";
+import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_QUEUE_MAX_BYTES, INPUT_QUEUE_MAX_ITEMS, INPUT_REFLECT_WAIT_MS } from "../src/core/term/limits";
 
 /**
  * 세션 입력 실행자(term 우편함 02) — 설계 «11 시험 상황표»의 ‘직접 입력’·‘초안’·‘경합’ 줄을 사용자 경로와 가짜 시스템 항목으로.
@@ -22,8 +22,10 @@ function rig() {
       await Promise.resolve();
     }
   };
-  const user = (text: string, settleFirst = true) =>
-    queue.submit({ bytes: Buffer.byteLength(text), settle: settleFirst, write: () => writes.push(text) });
+  /** 입력원 하나(연결) — 시험마다 따로 만들지 않으면 모두 이것. */
+  const anyone = {};
+  const user = (text: string, settleFirst = true, source: object = anyone, valid: () => boolean = () => true) =>
+    queue.submit({ bytes: Buffer.byteLength(text), settle: settleFirst, source, valid, write: () => writes.push(text) });
   const system = (text: string, ready: () => boolean = () => true): SystemInput & { checks: number } => {
     const item = {
       checks: 0,
@@ -184,6 +186,73 @@ describe("term input queue (우편함 02)", () => {
     await settle();
     await expect(pending).rejects.toMatchObject({ code: "TERM_SESSION_ENDED" });
     await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS * 2);
+    expect(writes).toEqual([]);
+  });
+  it("attach 과부하(P0-2) — 붙은 연결의 날것 한 조각이 거절되면 그 입력원을 닫는다: 앞서 줄 선 미실행분·뒤 조각(Enter)을 쓰지 않는다", async () => {
+    const { writes, settle, user } = rig();
+    const attach = {};
+    const running = user("A");
+    const big = user("x".repeat(INPUT_QUEUE_MAX_BYTES - 1), false, attach);
+    await expect(user("XY", false, attach)).rejects.toMatchObject({ code: "TERM_INPUT_QUEUE_FULL" });
+    const enter = user("\r", false, attach);
+    await expect(enter).rejects.toBeDefined();
+    await expect(big).rejects.toBeDefined();
+    const other = user("B", false);
+    await settle();
+    await running;
+    await other;
+    expect(writes).toEqual(["A", "B"]);
+  });
+
+  it("연결 끊김(P0-3) — cancel(입력원)은 그 입력원의 미실행분만, 화면을 기다리던 건까지 바로 거절하고 다른 입력원은 그대로 쓴다", async () => {
+    const { queue, writes, settle, user } = rig();
+    const gone = {};
+    const waiting = user("one", true, gone);
+    const raw = user("k", false, gone);
+    const kept = user("two");
+    let refused = false;
+    waiting.catch(() => { refused = true; });
+    queue.cancel(gone);
+    await Promise.resolve();
+    expect(refused).toBe(true);
+    await expect(waiting).rejects.toMatchObject({ code: "TERM_INPUT_CANCELLED" });
+    await expect(raw).rejects.toMatchObject({ code: "TERM_INPUT_CANCELLED" });
+    await settle();
+    await kept;
+    expect(writes).toEqual(["two"]);
+  });
+
+  it("임대 교체(P0-3) — 쓰기 직전에 입력원이 더는 유효하지 않으면(임대 세대가 바뀜) 쓰지 않고 거절한다", async () => {
+    const { writes, settle, user } = rig();
+    let leased = true;
+    const old = user("one", true, {}, () => leased);
+    leased = false;
+    await settle();
+    await expect(old).rejects.toMatchObject({ code: "TERM_INPUT_CANCELLED" });
+    expect(writes).toEqual([]);
+  });
+
+  it("기한(P0-3) — 데몬 응답 기한을 넘긴 미시작 입력은 앞 건이 풀려도 뒤늦게 쓰지 않는다", async () => {
+    const { writes, settle, user } = rig();
+    const first = user("one");
+    const second = user("two");
+    await vi.advanceTimersByTimeAsync(DAEMON_RESPONSE_TIMEOUT_MS + 1);
+    await settle();
+    await expect(first).rejects.toMatchObject({ code: "TERM_INPUT_CANCELLED" });
+    await expect(second).rejects.toMatchObject({ code: "TERM_INPUT_CANCELLED" });
+    expect(writes).toEqual([]);
+  });
+
+  it("세션 끝(P0-3) — close 는 화면을 기다리던 건도 기다리지 않고 바로 거절한다", async () => {
+    const { queue, writes, settle, user } = rig();
+    const waiting = user("one");
+    let refused = false;
+    waiting.catch(() => { refused = true; });
+    queue.close();
+    await Promise.resolve();
+    expect(refused).toBe(true);
+    await settle();
+    await expect(waiting).rejects.toMatchObject({ code: "TERM_SESSION_ENDED" });
     expect(writes).toEqual([]);
   });
 });

@@ -448,6 +448,7 @@ class CliLink {
     this.closed = new Promise((resolve) => socket.once("close", () => resolve()));
     socket.on("close", () => {
       // CLI 가 떠났다 — 답을 기다리던 요청은 holder 가 마저 처리한다(이미 임대 확인을 지났다). 그 결과는 받을 쪽이 없다.
+      // 단 아직 쓰지 않은 입력(send·key·attach raw)은 holder 연결이 끊기는 순간 holder 가 거절한다(inputQueue.cancel).
       this.outer.ended(this.pending.size);
       this.pending.clear();
       void this.holder?.then((holderSocket) => holderSocket.destroy(), () => undefined);

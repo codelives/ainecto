@@ -6,6 +6,9 @@ import { shellLineCommand, type LaunchInput } from "../../src/core/os/launch";
 import { TermSession } from "../../src/core/term/session";
 import { alive, until, WINDOWS } from "./winRig";
 
+/** 입력원 — holder 는 연결마다 하나. 시험은 늘 유효한 입력원 하나. */
+const ORIGIN = { source: {}, valid: () => true };
+
 /**
  * W3(설계 windows-pc r3 8·9·3-4) — 기본 셸 = cmd · 사용자 줄 = cmd 가 해석 · ConPTY ^C → 자식 node SIGINT · 강제 끄기의 성공 기준 = 트리 소멸.
  * ★SIGHUP 처리기가 돌았는지는 기준이 아니다. 잔존이 보이면 이 시험이 실패한다 — 그 결과를 루트에 보고한다(설계 GO 가 잔존을 받아들인 것이 아니다).
@@ -43,9 +46,9 @@ async function screen(running: Running): Promise<string> {
 describe.runIf(WINDOWS)("W3 PTY — 셸·^C·강제 끄기", () => {
   it("기본 셸(command 없음) = %ComSpec% 대화형 — 입력한 명령을 cmd 가 돌린다", async () => {
     const running = await start(null);
-    await running.session.send("echo w3-%COMPUTERNAME%-ok\r", false);
+    await running.session.send("echo w3-%COMPUTERNAME%-ok\r", false, ORIGIN);
     await until(async () => /w3-.+-ok/.test(await screen(running)), "echo in default shell");
-    await running.session.send("exit\r", false);
+    await running.session.send("exit\r", false, ORIGIN);
     expect(await running.exit).toBe(0);
   }, 60_000);
 
@@ -64,7 +67,7 @@ describe.runIf(WINDOWS)("W3 PTY — 셸·^C·강제 끄기", () => {
 console.log("w3-ready"); setInterval(() => {}, 1000);`);
     const running = await start([process.execPath, script]);
     await until(async () => (await screen(running)).includes("w3-ready"), "ready");
-    await running.session.key("ctrl-c");
+    await running.session.key("ctrl-c", ORIGIN);
     expect(await running.exit).toBe(0);
     expect(await readFile(marker, "utf8")).toBe("1");
   }, 60_000);
@@ -85,7 +88,7 @@ console.log("w3-npx-ready"); setInterval(() => {}, 1000);`);
     const running = await start(["npx", "--no-install", "sigint-wait"], project, input);
     await until(async () => (await screen(running)).includes("w3-npx-ready"), "npx ready");
     const sent = Date.now();
-    await running.session.key("ctrl-c");
+    await running.session.key("ctrl-c", ORIGIN);
     const ended = await Promise.race([running.exit.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 10_000))]);
     const text = await screen(running);
     console.log(JSON.stringify({ measure, endedWithin10s: ended, ms: Date.now() - sent, batchPrompt: /\(Y\/N\)/i.test(text) }));
