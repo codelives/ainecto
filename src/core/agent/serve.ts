@@ -392,12 +392,18 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
     const onServeStop = () => call.abort();
     stopController.signal.addEventListener("abort", onServeStop, { once: true });
     turnAbort.addEventListener("abort", onServeStop, { once: true });
-    const timer = setTimeout(() => call.abort(), Math.max(0, deadlineAt - Date.now()));
+    // ★기한 타이머가 직접 끊었는가를 따로 기억한다 — setTimeout(단조 시계)이 Date.now(벽시계)보다 몇 ms 일찍 깨면 «Date.now() >= deadlineAt» 만으로는 기한 초과를 놓치고
+    // 몇 ms 남은 채 입력을 넣어 곧바로 timeout 이 되어 재개 칸이 지워진다(Linux CI 에서 드물게 — r3 P0-1 timeout).
+    let deadlineHit = false;
+    const timer = setTimeout(() => {
+      deadlineHit = true;
+      call.abort();
+    }, Math.max(0, deadlineAt - Date.now()));
     try {
       const res = await deps.http.call("turn-context", { linkId, turnUuid, cursor }, { turnUuid, signal: call.signal });
-      return Date.now() >= deadlineAt ? { kind: "timeout" } : { kind: "ok", reply: turnContextIn(res) };
+      return deadlineHit || Date.now() >= deadlineAt ? { kind: "timeout" } : { kind: "ok", reply: turnContextIn(res) };
     } catch (error) {
-      if (Date.now() >= deadlineAt) return { kind: "timeout" };
+      if (deadlineHit || Date.now() >= deadlineAt) return { kind: "timeout" };
       if (error instanceof AgentCallError && !error.retryable) return { kind: "refused", error };
       return { kind: "ok", reply: undefined };
     } finally {
