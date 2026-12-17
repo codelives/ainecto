@@ -30,6 +30,13 @@ export interface FrameBody {
   cursor?: ScreenCursor;
   instance: string;
   executedThrough: number;
+  /** 화면 확인 상태(term 우편함 03 — 새 holder) — 웹은 키를 누른 순간 본 no 를 입력에 싣는다. 옛 holder 면 없다. */
+  check?: ScreenCheck;
+}
+
+export interface ScreenCheck {
+  no: number;
+  needed: boolean;
 }
 
 export interface ViewerDeps {
@@ -228,13 +235,15 @@ export class RemoteViewer {
         dropped = frame.dropped;
         this.deps.log.write({ event: "remote_frame_trimmed", channelId: this.deps.channelId, session: name, dropped });
       }
-      const key = `${frame.hash}:${cols}x${rows}:${JSON.stringify(modes ?? null)}:${instance}:${executedThrough}`;
+      const check = readCheck(data);
+      const key = `${frame.hash}:${cols}x${rows}:${JSON.stringify(modes ?? null)}:${instance}:${executedThrough}:${JSON.stringify(check ?? null)}`;
       if (key === sentKey) continue;
       let box: { n: number; c: string };
       try {
         box = await this.deps.seal({
           d: frame.d, ...sealed, ...(frame.runs ? { runs: frame.runs } : {}), ...(frame.cursor ? { cursor: frame.cursor } : {}),
           ...(frame.view !== undefined && frame.top !== undefined ? { view: frame.view, top: frame.top } : {}), executedThrough,
+          ...(check ? { check } : {}),
         });
       } catch (error) {
         this.stop();
@@ -294,4 +303,13 @@ export class RemoteViewer {
     this.wakeUp = undefined;
     wake?.();
   }
+}
+
+/** read 답의 화면 확인 상태 — 옛 holder 면 undefined. 순수 함수. */
+function readCheck(data: unknown): ScreenCheck | undefined {
+  if (!data || typeof data !== "object" || !("check" in data)) return undefined;
+  const check = (data as { check: unknown }).check;
+  if (!check || typeof check !== "object") return undefined;
+  const { no, needed } = check as { no?: unknown; needed?: unknown };
+  return Number.isSafeInteger(no) && (no as number) >= 0 && typeof needed === "boolean" ? { no: no as number, needed } : undefined;
 }

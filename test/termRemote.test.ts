@@ -462,6 +462,29 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     expectLogPairs();
   }, LONG);
 
+  it("화면 확인 번호·답 기한(term 우편함 03 P0-1·P0-3) — 화면에 확인 번호 · 옛 번호를 단 제출은 holder 가 쓰기 전에 거절(not-sent) · 서버 답 기한이 이미 지난 제출은 데몬에 넘기지 않는다(not-sent) · 채널은 그대로", async () => {
+    await ok("term", "new", "a", "--", "cat");
+    fake.features = ["submitV1"];
+    const browser = await web();
+    const run = start();
+    await until(() => fake.submitV1 === true, "submitV1 in sessions");
+    const channel = await browser.connect();
+    channel.watch("a");
+    const first = await frameWhere(channel, "a", () => true, "frame a");
+    expect(first.check).toEqual({ no: 0, needed: false });
+    const stale = await channel.submit("a", first.instance, ["STALE"], { check: 7 });
+    await until(async () => (await channel.answer(stale)) !== undefined, "stale answer");
+    expect((await channel.answer(stale))?.sealed).toMatchObject({ kind: "submit", ok: false, result: { outcome: "not-sent" } });
+    const late = await channel.submit("a", first.instance, ["LATE"], { check: 0, answerMs: 0 });
+    await until(async () => (await channel.answer(late)) !== undefined, "late answer");
+    expect((await channel.answer(late))?.sealed).toMatchObject({ kind: "submit", ok: false, result: { outcome: "not-sent" } });
+    const shown = await frameWhere(channel, "a", (frame) => frame.executedThrough === 2, "executed through both refusals");
+    expect(lines(shown.text).some((line) => line.includes("STALE") || line.includes("LATE")), "아무것도 쓰지 않았다").toBe(false);
+    expect(channel.closedReason()).toBeUndefined();
+    run.stop.abort();
+    await run.done;
+  }, LONG);
+
   it("사용자 제출(term 우편함 03) — submitV1 을 알리지 않는 서버(구 API)에는 sessions 에 그 칸을 싣지 않는다", async () => {
     await ok("term", "new", "a", "--", "cat");
     const run = start();

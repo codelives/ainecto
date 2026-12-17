@@ -123,4 +123,32 @@ describe("term program status — 상한을 넘어 잘린 보고", () => {
     wire.push(report(`state=idle:msg=${"A".repeat(TERM_STRING_HOLD_MAX_CHARS)}`));
     expect(wire.status.agentState()).toBe("unknown");
   });
+
+  it("사용자 제출(term 우편함 03) — 판본은 상태가 실제로 바뀔 때마다 오른다(같은 보고 반복은 아님 · blocked→idle 은 두 번) · 셸 프롬프트는 «지원 앱 아님»으로 · 리셋·잘림·해석 불가는 «지원하던 앱의 상태 상실»", () => {
+    const wire = boundary();
+    expect(wire.status.revision()).toBe(0);
+    expect(wire.status.lost()).toBe(false);
+    wire.push(report("state=idle"));
+    const idle = wire.status.revision();
+    wire.push(report("state=idle"));
+    expect(wire.status.revision(), "같은 보고 반복").toBe(idle);
+    wire.push(report("state=blocked:id=a"));
+    wire.push(report("state=clear:id=a"));
+    expect(wire.status.revision()).toBe(idle + 2);
+    expect(wire.status.agentState()).toBe("idle");
+    wire.push("\x1bc");
+    expect(wire.status.lost(), "리셋 — 지원하던 앱의 상태를 잃음").toBe(true);
+    expect(wire.status.revision()).toBe(idle + 3);
+    wire.push(report("state=idle"));
+    expect(wire.status.lost()).toBe(false);
+    wire.push("\x1b]133;A\x07");
+    expect(wire.status.lost(), "셸로 돌아옴 — 상태 없는 셸(상실 아님)").toBe(false);
+    expect(wire.status.agentState()).toBe("unknown");
+    expect(wire.status.revision()).toBe(idle + 5);
+    wire.push(report("state=working"));
+    wire.push(report("state=bogus"));
+    expect(wire.status.lost(), "해석 불가 보고").toBe(true);
+    expect(new ProgramStatus().lost(), "처음부터 보고 없는 셸").toBe(false);
+  });
 });
+

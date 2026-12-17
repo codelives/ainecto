@@ -310,7 +310,7 @@ describe("term input queue — 사용자 제출 한 건(우편함 03)", () => {
     expect(r.writes).toEqual(["설명 /tmp/a.png 질문", "⏎", "x", "up"]);
   });
 
-  it("미확정 — 본문 뒤 세션이 끝나면 TERM_SUBMIT_PARTIAL(Enter 0) · 본문 뒤 차단이 보이면 TERM_SUBMIT_PARTIAL 이고 다음 입력은 그대로", async () => {
+  it("미확정 — 본문 뒤 세션이 끝나면 TERM_SUBMIT_PARTIAL(Enter 0) · 본문 뒤 차단이 보이면 TERM_SUBMIT_PARTIAL 이고 ★기다리던 다른 탭의 입력은 미실행 거절(화면 확인)", async () => {
     const ended = rig();
     const cut = submitOf(ended, "본문");
     await ended.settle();
@@ -322,13 +322,57 @@ describe("term input queue — 사용자 제출 한 건(우편함 03)", () => {
 
     const blocked = rig();
     const asked = submitOf(blocked, "본문", { enterCheck: () => { throw new Error("blocked"); } });
-    const next = blocked.user("k", false);
+    const next = blocked.user("⏎(B)", true, {});
+    const raw = blocked.user("k", false, {});
     await blocked.settle();
     await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
     await blocked.settle();
     await expect(asked).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
-    await next;
-    expect(blocked.writes).toEqual(["본문", "k"]);
+    await expect(next).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    await expect(raw).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    expect(blocked.writes, "남은 글을 다른 탭의 Enter 가 제출하지 않는다").toEqual(["본문"]);
+    expect(blocked.queue.screenCheck()).toEqual({ no: 1, needed: true });
+  });
+
+  it("미확정 — Enter 쓰기가 던지면 TERM_SUBMIT_UNKNOWN 이고 기다리던 Enter 도 쓰지 않는다(CR 두 번 0)", async () => {
+    const r = rig();
+    const done = r.queue.submit({
+      bytes: 1, settle: true, source: {}, valid: () => true,
+      write: () => r.writes.push("본문"),
+      enter: { check: () => undefined, write: () => { r.writes.push("⏎"); throw new Error("EIO"); } },
+    });
+    const waiting = r.user("⏎(B)", true, {});
+    await r.settle();
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
+    await r.settle();
+    await expect(done).rejects.toMatchObject({ code: "TERM_SUBMIT_UNKNOWN" });
+    await expect(waiting).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    expect(r.writes).toEqual(["본문", "⏎"]);
+  });
+
+  it("화면 확인 — 확인 전에는 새 입력(키·글·제출·번호 맞음)도 쓰지 않는다 · 로컬 터미널 입력은 풀고 쓴다(번호가 또 바뀐다) · 옛 번호를 단 늦은 키는 풀린 뒤에도 거절 · 번호 없는 입력은 풀린 뒤 그대로", async () => {
+    const r = rig();
+    const asked = submitOf(r, "본문", { enterCheck: () => { throw new Error("blocked"); } });
+    await r.settle();
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
+    await r.settle();
+    await expect(asked).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
+    const seen = r.queue.screenCheck().no;
+    await expect(r.user("x", true, {})).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    await expect(r.queue.submit({ bytes: 1, settle: true, source: {}, valid: () => true, checkNo: seen, write: () => r.writes.push("y") }))
+      .rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    await expect(submitOf(r, "또")).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    const local = {};
+    await r.queue.submit({ bytes: 1, settle: false, source: local, valid: () => true, local: true, write: () => r.writes.push("z") });
+    expect(r.queue.screenCheck()).toEqual({ no: seen + 1, needed: false });
+    await expect(r.queue.submit({ bytes: 1, settle: true, source: {}, valid: () => true, checkNo: seen - 1, write: () => r.writes.push("late") }),
+      "확인 전에 누른 늦은 키").rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    const now = r.queue.submit({ bytes: 1, settle: true, source: {}, valid: () => true, checkNo: seen + 1, write: () => r.writes.push("now") });
+    const plain = r.user("plain", true, {});
+    await r.settle();
+    await now;
+    await plain;
+    expect(r.writes).toEqual(["본문", "z", "now", "plain"]);
   });
 
   it("미확정 — 본문 쓰기가 던지면 TERM_SUBMIT_UNKNOWN(이미 들어갔을 수 있다 · Enter 0 · 다시 쓰지 않음)", async () => {

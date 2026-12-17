@@ -19,6 +19,8 @@ export interface OpenedFrame {
   /** 본 화면·화면 첫 행(0.16.9 계산) — 웹 클릭 이름이 싣는다. */
   view?: string;
   top?: number;
+  /** 화면 확인 상태(term 우편함 03 — 새 holder). */
+  check?: { no: number; needed: boolean };
   instance: string;
   executedThrough: number;
 }
@@ -143,10 +145,12 @@ export class WebChannel {
   }
 
   /** 사용자 제출(term 우편함 03) — kill 과 같은 선 위 칸 · 봉인 본문 {opId, session, instance, parts}. */
-  async submit(session: string, instance: string, parts: unknown): Promise<Crud> {
+  async submit(session: string, instance: string, parts: unknown, options: { check?: number; answerMs?: number } = {}): Promise<Crud> {
     const opId = randomUUID();
     const requestId = randomUUID();
-    await this.send("submit", { opId, session, instance, parts }, { session, opId }, requestId);
+    const sealed = await this.channel.seal("submit", { opId, session, instance, parts, ...(options.check !== undefined ? { check: options.check } : {}) },
+      { session, opId });
+    this.fake.push({ type: "cmd", channelId: this.id, ...sealed, requestId, ...(options.answerMs !== undefined ? { answerMs: options.answerMs } : {}) });
     return { opId, requestId, meta: { session, opId } };
   }
 
@@ -192,6 +196,7 @@ export class WebChannel {
         ...(body.cursor ? { cursor: body.cursor as { row: number; col: number } } : {}),
         ...(typeof body.view === "string" ? { view: body.view } : {}),
         ...(typeof body.top === "number" ? { top: body.top } : {}),
+        ...(body.check ? { check: body.check as { no: number; needed: boolean } } : {}),
         instance: String(body.instance),
         executedThrough: Number(body.executedThrough),
       });

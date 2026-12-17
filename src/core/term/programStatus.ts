@@ -51,16 +51,47 @@ type Report = { action: "set"; id: string; state: ReportedState } | { action: "c
 export class ProgramStatus {
   /** id → 상태. 루트는 "". */
   private readonly records = new Map<string, ReportedState>();
+  /** 상태 판본 — 기록이 실제로 바뀔 때마다 오른다(사용자 제출이 본문과 Enter 사이의 변화를 본다 — term 우편함 03). */
+  private changes = 0;
+  /** 보고하던 앱의 증거를 리셋·잘림·해석 불가로 잃었다(상태 모름이 «처음부터 보고 없는 셸»이 아니다). 셸 프롬프트·새 보고가 풀어 준다. */
+  private evidenceLost = false;
 
   /** 세션 경계가 끝낸 시퀀스 하나 — 지원 질의면 PTY 로 돌려줄 답을 돌려준다(그 밖은 undefined). */
   observe(event: BoundaryEvent): string | undefined {
+    const before = this.snapshot();
+    const reply = this.take(event);
+    if (this.snapshot() !== before) this.changes += 1;
+    return reply;
+  }
+
+  /** 상태 판본 — 같으면 그 사이 기록(어느 id 든)이 한 번도 바뀌지 않았다. */
+  revision(): number {
+    return this.changes;
+  }
+
+  /** 보고하던 앱의 상태를 잃었나 — 처음부터 보고 없는 셸·셸 프롬프트 뒤·앱이 스스로 지운 뒤는 false. */
+  lost(): boolean {
+    return this.evidenceLost;
+  }
+
+  private snapshot(): string {
+    return `${this.evidenceLost}|${[...this.records].map(([id, state]) => `${id}=${state}`).join(",")}`;
+  }
+
+  /** 증거를 버린다 — 보고하던 앱이 있었으면 «상태 상실». */
+  private discard(): void {
+    if (this.records.size > 0) this.evidenceLost = true;
+    this.records.clear();
+  }
+
+  private take(event: BoundaryEvent): string | undefined {
     switch (event.kind) {
       case "reset":
-        this.records.clear();
+        this.discard();
         return undefined;
       case "osc-truncated":
         if (event.head.startsWith(REPORT_PREFIX)) {
-          this.records.clear();
+          this.discard();
         }
         return undefined;
       case "osc":
@@ -69,8 +100,9 @@ export class ProgramStatus {
           return `\x1b]${PROGRAM_STATUS_QUERY}${event.terminator === "\x07" ? "\x07" : "\x1b\\"}`;
         }
         if (/^133;A(;|$)/.test(event.payload)) {
-          // 새 셸 프롬프트 — 앱이 끝나고 셸로 돌아왔다.
+          // 새 셸 프롬프트 — 앱이 끝나고 셸로 돌아왔다(상태 없는 셸 — 상실이 아니다).
           this.records.clear();
+          this.evidenceLost = false;
         } else if (event.payload.startsWith(REPORT_PREFIX)) {
           this.apply(parseReport(event.payload.slice(REPORT_PREFIX.length)));
         }
@@ -95,7 +127,7 @@ export class ProgramStatus {
 
   private apply(report: Report | undefined): void {
     if (report === undefined) {
-      this.records.clear();
+      this.discard();
       return;
     }
     if (report.action === "clear") {
@@ -111,8 +143,9 @@ export class ProgramStatus {
       return;
     }
     this.records.set(report.id, report.state);
+    this.evidenceLost = false;
     if (this.records.size > SPEC_LIMITS.records) {
-      this.records.clear();
+      this.discard();
     }
   }
 }

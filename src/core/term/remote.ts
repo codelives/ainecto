@@ -649,6 +649,8 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
       for (const channelId of book.expired()) {
         await closeChannel(channelId, "HANDSHAKE_EXPIRED");
       }
+      /** 이 poll 답을 받은 때 — 사용자 제출의 답 기한(answerMs)을 여기서부터 잰다(앞 명령을 기다린 시간도 센다). */
+      const receivedAt = Date.now();
       for (const item of pollItems(answer)) {
         if (ending) break;
         switch (item.type) {
@@ -656,7 +658,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             await onHello(item.channelId, item.hello);
             break;
           case "cmd":
-            await commands.run(item.command);
+            await commands.run(item.command, receivedAt);
             break;
           case "bad-cmd":
             // 모양이 틀린 명령 — 실행하지 않는다. 아는 채널이면 검증 실패로 닫는다(그 뒤 번호는 어차피 결번이다).
@@ -957,7 +959,7 @@ class CommandRunner {
   }
 
   /** cmd 하나 — 목록 올리기는 poll 한 바퀴 끝에 다리가 한다(바뀐 때만 올라간다). */
-  async run(wire: WireCommand): Promise<void> {
+  async run(wire: WireCommand, receivedAt: number = Date.now()): Promise<void> {
     const outcome = await this.book.receive(wire);
     switch (outcome.type) {
       case "unknown":
@@ -986,7 +988,7 @@ class CommandRunner {
       case "command":
         if (outcome.command.kind === "device") await this.device(wire, outcome.command, outcome.browser);
         else if (outcome.command.kind === "image") await this.image(wire, outcome.command);
-        else if (outcome.command.kind === "submit") await this.submit(wire, outcome.command, outcome.browser);
+        else if (outcome.command.kind === "submit") await this.submit(wire, outcome.command, outcome.browser, receivedAt);
         else await this.execute(wire, outcome.command, outcome.browser);
         return;
     }
@@ -1044,18 +1046,24 @@ class CommandRunner {
    * written · not-sent(holder·PC 가 쓰기 전에 거절 — 확정 미실행) 은 실행 확인 지점을 올린다. partial·unknown(이미 들어갔을 수 있다)은 올리지 않고
    * 답을 보낸 뒤 채널을 닫는다 — 뒤 번호가 건너뛰지 않게(입력 큐 설계 «4 실행 확인»). ★어느 쪽도 다시 보내지 않는다. 로그는 조각 수·바이트 수만.
    */
-  private async submit(wire: WireCommand, command: Extract<ChannelCommand, { kind: "submit" }>, browser: ChannelBrowser): Promise<void> {
+  private async submit(wire: WireCommand, command: Extract<ChannelCommand, { kind: "submit" }>, browser: ChannelBrowser,
+    receivedAt: number): Promise<void> {
     this.deps.log.write({ event: "remote_command", type: "submit", channelId: wire.channelId, n: wire.n, session: command.session, opId: command.opId,
       ...(wire.requestId ? { requestId: wire.requestId } : {}), parts: command.parts.length,
       bytes: command.parts.reduce((sum, part) => sum + Buffer.byteLength(part, "utf8"), 0) });
     let failure: { code: string; message: string } | undefined;
+    // 서버가 웹에 답할 기한 — 지나면 웹은 이미 «결과 미확정»을 봤다. 데몬에 새 기한으로 넘기지 않는다(holder 도 이 기한을 넘기면 쓰지 않는다).
+    const deadline = wire.answerMs === undefined ? undefined : receivedAt + wire.answerMs;
     if (this.remote() !== "on") {
       failure = { code: "REMOTE_OFF", message: "Terminals from the web are turned off on this PC." };
     } else if (this.hooks.refuses(command.session, false)) {
       failure = { code: "TERM_NO_SESSION", message: `No session named "${command.session}".` };
+    } else if (deadline !== undefined && Date.now() >= deadline) {
+      failure = { code: "TERM_SUBMIT_EXPIRED", message: "The web already stopped waiting for this submit; nothing was sent." };
     } else {
       try {
-        checked(await this.control.request({ op: "submit", name: command.session, parts: command.parts, instance: command.instance }));
+        checked(await this.control.request({ op: "submit", name: command.session, parts: command.parts, instance: command.instance,
+          ...checkOf(command), ...(deadline !== undefined ? { deadline } : {}) }));
       } catch (error) {
         failure = { code: errorCode(error), message: error instanceof Error ? error.message : String(error) };
         this.deps.log.write({ event: "remote_daemon_error", op: "submit", session: command.session, code: failure.code });
@@ -1204,12 +1212,12 @@ class CommandRunner {
         const text = decoder.write(command.bytes);
         if (text === "") return {};
         return { ...checked(await this.control.request({ op: "send", name: command.session, text, paste: false,
-          instance: command.instance })) };
+          instance: command.instance, ...checkOf(command) })) };
       }
       case "key":
         // 이름 목록·바이트(커서키 모드)는 데몬 keys.ts 가 안다 — 모르는 이름이면 TERM_UNKNOWN_KEY.
         return { ...checked(await this.control.request({ op: "key", name: command.session, key: command.key,
-          instance: command.instance })) };
+          instance: command.instance, ...checkOf(command) })) };
       case "resize": {
         const result = await termRequest(this.deps.paths, { op: "set-size", name: command.session, cols: command.cols, rows: command.rows,
           instance: command.instance }, { start: false });
@@ -1354,11 +1362,17 @@ async function holderSubmits(deps: BridgeDeps): Promise<boolean> {
   }
 }
 
+/** 웹이 실은 화면 확인 번호를 데몬 요청 칸으로(없으면 칸 없음 — 구형 웹). */
+function checkOf(command: { check?: number }): { check?: number } {
+  return command.check === undefined ? {} : { check: command.check };
+}
+
 /** 웹 사용자 제출의 결과(term 우편함 03) — written · not-sent(쓰기 전 거절 확정) · partial(본문만) · unknown(썼는지 모름). */
 export type SubmitOutcome = "written" | "not-sent" | "partial" | "unknown";
 
 /** holder·PC 가 쓰기 «전»에 거절한 코드 — 이것만 미실행 확정이다(그 밖의 실패는 썼는지 모른다). */
 const SUBMIT_NOT_SENT: ReadonlySet<string> = new Set(["TERM_SUBMIT_ATTACHED", "TERM_SUBMIT_BLOCKED", "TERM_SUBMIT_UNSUPPORTED", "SESSION_REPLACED",
+  "TERM_SUBMIT_APP_ERROR", "TERM_SUBMIT_UNVERIFIED", "TERM_SCREEN_CHECK", "TERM_SUBMIT_EXPIRED",
   "TERM_NO_SESSION", "TERM_INPUT_CANCELLED", "TERM_INPUT_QUEUE_FULL", "TERM_SESSION_ENDED", "REMOTE_OFF", "TERM_BAD_REQUEST"]);
 
 /** 실패 코드(없으면 성공) → 제출 결과. 순수 함수. */

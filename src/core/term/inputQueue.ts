@@ -1,4 +1,4 @@
-import { inputCancelled, inputExpired, submitPartial, submitUnknown, TermError } from "./errors";
+import { inputCancelled, inputExpired, screenCheck, submitPartial, submitUnknown, TermError } from "./errors";
 import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_QUEUE_MAX_BYTES, INPUT_QUEUE_MAX_ITEMS, INPUT_REFLECT_WAIT_MS } from "./limits";
 import type { AgentState } from "./programStatus";
 
@@ -23,6 +23,9 @@ import type { AgentState } from "./programStatus";
  * - 웹 사용자 제출(term 우편함 03 · 입력 큐 설계 «4»): 본문 → (본문을 쓴 때부터) 반영 대기 → 다시 다 그린 뒤 Enter 까지가 «한 건»이다.
  *   그 사이 온 입력은 모두 Enter 뒤에 쓴다. 본문을 쓴 뒤에는 보낸 연결이 끊겨도 끝내고(받은 한 건은 원래 인스턴스에서), 세션 끝·Enter 직전
  *   검사 거절이면 partial · 쓰기가 던지면 unknown 으로 거절한다 — 어느 쪽도 다시 쓰거나 지우지 않는다.
+ * - 화면 확인(입력 큐 설계 «3.4»): 제출이 partial·unknown 으로 끝나면 곧바로 «화면 확인 필요»로 바꾸고 확인 번호를 올린다 — 기다리던 입력은
+ *   모두 미실행 거절, 확인 전 새 입력도 거절(남은 글을 다른 탭의 Enter 가 제출하지 않게). 로컬 터미널 입력(사람이 화면 앞)이 풀고 번호를 또 올린다.
+ *   입력이 확인 번호(누른 순간 본 값)를 달고 오면 지금 번호와 같아야 쓴다 — 늦게 온 옛 키를 재생하지 않는다.
  * 실제 PTY 쓰기와 조건(붙은 화면·앱 상태·입력칸)은 세션이 넘긴다 — 이 파일은 순서·취소·보호만 안다.
  */
 
@@ -40,6 +43,10 @@ export interface UserInput {
   remaining?: number;
   /** 쓰기 직전에 본다(동기) — 던지면 쓰지 않고 그 오류로 거절한다(미실행 확정). */
   check?(): void;
+  /** 보낸 사람이 키를 누른 순간 본 확인 번호(웹 — term 우편함 03). 지금 번호와 다르면 쓰지 않는다. 없으면(로컬·CLI·구형 웹) 보지 않는다. */
+  checkNo?: number;
+  /** 로컬 터미널(attach)의 날것 입력 — 사람이 화면 앞에 있다. 화면 확인을 풀고 쓴다. */
+  local?: true;
   /** PTY 에 쓴다(동기). 던지면 그 건만 실패한다. */
   write(): void;
   /**
@@ -62,6 +69,8 @@ export interface InputQueueHost {
   settled(): Promise<void>;
   /** 시스템 항목의 검사·쓰기가 던졌다 — 돌려줄 요청이 없으니 남긴다(항목은 버린다). */
   failed(what: string, error: unknown): void;
+  /** 화면 확인 상태·번호가 바뀌었다 — 화면을 보는 쪽(웹 frame)에 새 번호를 알린다. */
+  checkChanged?(): void;
 }
 
 interface Pending {
@@ -89,6 +98,9 @@ export class InputQueue {
   /** 진행 중인 준비 — 취소하면 undefined 로 바꾸고, 준비 쪽은 자기 표가 아직 이것인지 매 await 뒤에 본다. */
   private preparing: { timer?: NodeJS.Timeout } | undefined;
   private closed = false;
+  /** 화면 확인 번호 — 확인 상태에 들어가고 나올 때마다 오른다. */
+  private checkNo = 0;
+  private checkNeeded = false;
 
   constructor(private readonly host: InputQueueHost) {}
 
@@ -102,6 +114,11 @@ export class InputQueue {
     }
     if (this.closedSources.has(input.source)) {
       return Promise.reject(inputCancelled("its connection already lost earlier input"));
+    }
+    const refused = this.checkRefusal(input);
+    if (refused) {
+      if (!input.settle) this.closeSource(input.source, "its connection lost earlier input");
+      return Promise.reject(refused);
     }
     // 남은 기한 — 보낸 쪽의 값이라도 데몬 응답 기한보다 길게 기다리지 않는다.
     const remaining = Math.min(input.remaining ?? DAEMON_RESPONSE_TIMEOUT_MS, DAEMON_RESPONSE_TIMEOUT_MS);
@@ -122,6 +139,11 @@ export class InputQueue {
       this.queuedBytes += input.bytes;
       this.drain();
     });
+  }
+
+  /** 화면 확인 상태 — 화면(웹 frame)에 실어 보낸다. */
+  screenCheck(): { no: number; needed: boolean } {
+    return { no: this.checkNo, needed: this.checkNeeded };
   }
 
   /** 입력원(연결)이 끊겼다 — 그 입력원의 미실행분(화면을 기다리던 건 포함)을 쓰지 않고 거절하고, 이후 제출도 거절한다. */
@@ -191,6 +213,38 @@ export class InputQueue {
     }
   }
 
+  /**
+   * 화면 확인 판정 — 확인이 필요하면 로컬 입력만 풀고 지나가고 나머지는 거절, 번호를 단 입력은 지금 번호와 같아야. 거절이면 그 오류.
+   * 받을 때와 쓰기 직전에 본다(기다리는 사이 번호가 바뀔 수 있다).
+   */
+  private checkRefusal(input: UserInput): TermError | undefined {
+    if (this.checkNeeded) {
+      if (!input.local) return screenCheck("an earlier submit may have left text on the screen");
+      this.checkNeeded = false;
+      this.checkNo += 1;
+      this.host.checkChanged?.();
+      return undefined;
+    }
+    if (input.checkNo !== undefined && input.checkNo !== this.checkNo) {
+      return screenCheck("it was typed before the screen check changed");
+    }
+    return undefined;
+  }
+
+  /** 제출이 partial·unknown 으로 끝났다 — 화면 확인으로 바꾸고 기다리던 입력을 모두 미실행으로 끝낸다(재생하지 않는다). */
+  private needCheck(): void {
+    if (!this.checkNeeded) {
+      this.checkNeeded = true;
+      this.checkNo += 1;
+      this.host.checkChanged?.();
+    }
+    for (const pending of this.user.splice(0)) {
+      if (!pending.input.settle) this.closedSources.add(pending.input.source);
+      pending.reject(screenCheck("an earlier submit may have left text on the screen"));
+    }
+    this.queuedBytes = 0;
+  }
+
   /** 쓰기 직전 — 마감·유효성을 다시 보고 쓴다. 못 쓰는 건은 {@link fail} 로. */
   private writeUser(pending: Pending): void {
     if (performance.now() > pending.deadline) {
@@ -199,6 +253,11 @@ export class InputQueue {
     }
     if (!pending.input.valid()) {
       this.fail(pending, inputCancelled("the term daemon that sent it no longer holds the holder lease"));
+      return;
+    }
+    const refused = this.checkRefusal(pending.input);
+    if (refused) {
+      this.fail(pending, refused);
       return;
     }
     try {
@@ -213,6 +272,7 @@ export class InputQueue {
       pending.input.write();
     } catch (error) {
       this.fail(pending, enter ? submitUnknown(error) : error);
+      if (enter) this.needCheck();
       return;
     }
     if (!enter) {
@@ -229,6 +289,7 @@ export class InputQueue {
           enter.check();
         } catch (error) {
           pending.reject(submitPartial(error instanceof Error ? error.message : String(error)));
+          this.needCheck();
           this.drain();
           return;
         }
@@ -237,6 +298,7 @@ export class InputQueue {
           pending.resolve();
         } catch (error) {
           pending.reject(submitUnknown(error));
+          this.needCheck();
         }
         this.drain();
       });

@@ -355,10 +355,10 @@ class Holder {
    * 이 연결이 낸 입력의 출처 — 지금 임대 세대를 붙잡는다(쓰기 직전에 같은 세대·같은 임대인지 다시 본다).
    * deadline(보낸 CLI 의 응답 기한 · epoch ms)이 있으면 남은 시간을 넘긴다 — 이미 지났으면 실행자가 받지 않는다.
    */
-  private origin(connection: HolderConnection, deadline?: number): InputOrigin {
+  private origin(connection: HolderConnection, deadline?: number, check?: number): InputOrigin {
     const generation = this.leaseGeneration;
     return { source: connection, valid: () => this.leaseGeneration === generation && this.leased(connection),
-      ...(deadline !== undefined ? { remaining: deadline - Date.now() } : {}) };
+      ...(deadline !== undefined ? { remaining: deadline - Date.now() } : {}), ...(check !== undefined ? { checkNo: check } : {}) };
   }
 
   private receive(connection: HolderConnection, message: TermClientMessage): void {
@@ -511,17 +511,17 @@ class Holder {
       }
       case "send": {
         const session = this.session(request.name, request.instance);
-        await session.send(request.text, request.paste, this.origin(connection, request.deadline));
+        await session.send(request.text, request.paste, this.origin(connection, request.deadline, request.check));
         return { data: { name: request.name, instance: session.instance, sent: request.text.length } };
       }
       case "key": {
         const session = this.session(request.name, request.instance);
-        await session.key(request.key, this.origin(connection, request.deadline));
+        await session.key(request.key, this.origin(connection, request.deadline, request.check));
         return { data: { name: request.name, instance: session.instance, key: request.key } };
       }
       case "submit": {
         const session = this.session(request.name, request.instance);
-        await session.submit(request.parts, this.origin(connection, request.deadline));
+        await session.submit(request.parts, this.origin(connection, request.deadline, request.check));
         return { data: { name: request.name, instance: session.instance, parts: request.parts.length } };
       }
       case "read": {
@@ -530,7 +530,7 @@ class Holder {
         const range = { scrollback: request.scrollback, lines: request.lines };
         if (request.styles) {
           const screen = await session.readStyled(range, connection);
-          return { data: { name: request.name, instance: session.instance, ...screen, modes: await session.modes() } };
+          return { data: { name: request.name, instance: session.instance, ...screen, modes: await session.modes(), check: session.screenCheck() } };
         }
         const lines = await session.read(range, connection);
         return { data: { name: request.name, instance: session.instance, lines, modes: await session.modes() } };

@@ -57,7 +57,7 @@ const BUILT_IN_COMPUTE: SessionCompute = {
 };
 
 /** 사용자 입력의 출처 — holder 의 연결 하나 · «아직 그 연결의 임대 세대인가»(입력 실행자가 쓰기 직전에 본다) · 남은 응답 기한. */
-export type InputOrigin = Pick<UserInput, "source" | "valid" | "remaining">;
+export type InputOrigin = Pick<UserInput, "source" | "valid" | "remaining" | "checkNo">;
 
 /** 세션의 출력·이벤트를 받는 쪽(연결 하나). */
 export interface SessionSink {
@@ -119,7 +119,8 @@ export class TermSession {
    * 입력 실행자(inputQueue.ts) — send·key·attach raw·시스템 항목의 PTY 쓰기 순서를 여기 한 곳이 정한다.
    * ★PTY 에 쓰는 곳은 {@link writePty} 하나 — 이 실행자와 터미널 응답(질의 답)만 부른다.
    */
-  private readonly queue = new InputQueue({ settled: () => this.settled(), failed: (what, error) => this.computing.failed(what, error) });
+  private readonly queue = new InputQueue({ settled: () => this.settled(), failed: (what, error) => this.computing.failed(what, error),
+    checkChanged: () => this.notifyWatchers() });
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
   private readonly headlessAnswers: boolean[] = [];
   private exited = false;
@@ -243,14 +244,33 @@ export class TermSession {
     if (parts.length === 0) {
       return this.queue.submit({ ...origin, bytes, settle: true, check: () => this.submitReady(false), write: enter });
     }
+    /** 본문을 쓴 때의 상태 판본·화면 크기 — Enter 직전에 같아야 한다(그 사이 일시 차단·오류·앱 전환·셸 복귀·리셋·크기 변경이면 partial). */
+    let written: string | undefined;
+    const shape = (): string => `${this.status.revision()}|${this.pty.cols}x${this.pty.rows}`;
     return this.queue.submit({
       ...origin,
       bytes,
       settle: true,
       check: () => this.submitReady(true),
-      write: () => this.writePty(parts.map((part) => this.compute().paste(this.view(), part)).join("")),
-      enter: { check: () => this.submitReady(true), write: enter },
+      write: () => {
+        written = shape();
+        this.writePty(parts.map((part) => this.compute().paste(this.view(), part)).join(""));
+      },
+      enter: {
+        check: () => {
+          this.submitReady(false);
+          if (shape() !== written) {
+            throw new TermError("TERM_SUBMIT_CHANGED", "the app state or screen changed after the text was typed");
+          }
+        },
+        write: enter,
+      },
     });
+  }
+
+  /** 화면 확인 상태(term 우편함 03) — 웹 frame 에 실어 보낸다(웹은 키를 누른 순간 본 번호를 입력에 싣는다). */
+  screenCheck(): { no: number; needed: boolean } {
+    return this.queue.screenCheck();
   }
 
   /**
@@ -321,7 +341,7 @@ export class TermSession {
       this.takeSize(sink, state);
     }
     // ★바이트 그대로 — 덩어리마다 글자로 바꾸면 경계에 걸친 한글·이모지가 깨진다(리뷰 #81 T3).
-    return this.queue.submit({ source: sink, valid, bytes: bytes.length, settle: false, write: () => this.writePty(bytes) });
+    return this.queue.submit({ source: sink, valid, bytes: bytes.length, settle: false, local: true, write: () => this.writePty(bytes) });
   }
 
   resizeFrom(sink: SessionSink, cols: number, rows: number): void {
@@ -435,8 +455,17 @@ export class TermSession {
     if (this.attached.size > 0) {
       throw new TermError("TERM_SUBMIT_ATTACHED", "This session is attached in a local terminal; type there directly. Nothing was sent.");
     }
-    if (delayedEnter && this.status.agentState() === "blocked") {
+    if (!delayedEnter) return;
+    const state = this.status.agentState();
+    if (state === "blocked") {
       throw new TermError("TERM_SUBMIT_BLOCKED", "The app on this session is waiting for an answer; answer it on the screen first. Nothing was sent.");
+    }
+    // ★처음부터 보고 없는 셸과 «보고하던 앱의 상태 상실»을 가른다 — 앞은 일반 제출 허용, 뒤와 오류는 직접 입력 안내(입력 큐 설계 «3.2»).
+    if (state === "error") {
+      throw new TermError("TERM_SUBMIT_APP_ERROR", "The app on this session reported an error; type on the screen directly. Nothing was sent.");
+    }
+    if (this.status.lost()) {
+      throw new TermError("TERM_SUBMIT_UNVERIFIED", "The app state on this session could not be confirmed (it was reset); type on the screen directly. Nothing was sent.");
     }
   }
 

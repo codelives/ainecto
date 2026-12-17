@@ -244,4 +244,76 @@ describe("TermSession (real PTY)", () => {
     session.kill();
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
+
+  it("화면 확인(term 우편함 03 P0-1) — 본문 뒤 차단으로 partial 이면 다른 탭이 기다리던 Enter 는 미실행 거절(남은 글 제출 0) · 확인 전 새 입력 거절 · 로컬 터미널 입력이 풀고 쓴다", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-check-"));
+    const out = join(dir, "got");
+    const script = ["stty raw -echo", "printf '\\033]7501;state=idle\\007'", `head -c 4 > '${out}'`,
+      "printf '\\033]7501;state=blocked:kind=question\\007'", `cat >> '${out}'`].join("; ");
+    const session = await TermSession.start(
+      { name: "check", cwd: dir, command: ["/bin/sh", "-c", script], env: ENV, createdAt: new Date().toISOString() },
+      () => undefined,
+    );
+    await until(() => session.info().agentState === "idle", "idle report");
+    const tabA = { source: {}, valid: always };
+    const tabB = { source: {}, valid: always };
+    const a = session.submit(["abcd"], tabA);
+    await sleep(50);
+    const b = session.key("enter", tabB);
+    await expect(a).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
+    await expect(b).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    expect(session.screenCheck().needed).toBe(true);
+    await expect(session.send("x", false, tabB)).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    await sleep(300);
+    expect(await readFile(out, "utf8"), "본문만 — 다른 탭의 Enter 가 제출하지 않았다").toBe("abcd");
+    const sink = new RecordingSink();
+    session.attach(sink, 80, 24);
+    await session.input(sink, Buffer.from("z"), always);
+    session.detach(sink);
+    expect(session.screenCheck().needed).toBe(false);
+    await until(async () => (await readFile(out, "utf8")) === "abcdz", "local input after the check");
+    session.kill();
+    await rm(dir, { recursive: true, force: true });
+  }, 30_000);
+
+  it("본문 뒤 상태 변화(term 우편함 03 P0-2) — 일시 차단(blocked→idle)·오류·셸 복귀·화면 리셋이면 Enter 를 쓰지 않고 partial · 처음부터 오류이거나 상태를 잃은 지원 앱은 본문 전에 거절", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-change-"));
+    const idle = "printf '\\033]7501;state=idle\\007'";
+    const changes: Record<string, string> = {
+      blink: "printf '\\033]7501;state=blocked:id=q\\007\\033]7501;state=clear:id=q\\007'",
+      error: "printf '\\033]7501;state=error\\007'",
+      shell: "printf '\\033]133;A\\007'",
+      reset: "printf '\\033c'",
+    };
+    const started = await Promise.all(Object.entries(changes).map(async ([name, change]) => {
+      const out = join(dir, name);
+      const script = ["stty raw -echo", idle, `head -c 4 > '${out}'`, change, `cat >> '${out}'`].join("; ");
+      const session = await TermSession.start(
+        { name, cwd: dir, command: ["/bin/sh", "-c", script], env: ENV, createdAt: new Date().toISOString() }, () => undefined);
+      return { name, out, session };
+    }));
+    for (const { session } of started) await until(() => session.info().agentState === "idle", "idle report");
+    const results = await Promise.allSettled(started.map(({ session }) => session.submit(["BODY"], ORIGIN)));
+    await sleep(300);
+    for (const [index, { name, out, session }] of started.entries()) {
+      expect(results[index], name).toMatchObject({ status: "rejected", reason: { code: "TERM_SUBMIT_PARTIAL" } });
+      expect(await readFile(out, "utf8"), name).toBe("BODY");
+      session.kill();
+    }
+
+    const before = async (name: string, script: string, code: string) => {
+      const out = join(dir, `${name}-before`);
+      const session = await TermSession.start(
+        { name, cwd: dir, command: ["/bin/sh", "-c", `stty raw -echo; ${script}; cat > '${out}'`], env: ENV, createdAt: new Date().toISOString() }, () => undefined);
+      await sleep(400);
+      await expect(session.submit(["x"], ORIGIN), name).rejects.toMatchObject({ code });
+      await sleep(400);
+      expect(await readFile(out, "utf8").catch(() => ""), name).toBe("");
+      session.kill();
+    };
+    await before("error", "printf '\\033]7501;state=error\\007'", "TERM_SUBMIT_APP_ERROR");
+    await before("lost", `${idle}; printf '\\033c'`, "TERM_SUBMIT_UNVERIFIED");
+    await rm(dir, { recursive: true, force: true });
+  }, 60_000);
 });
+

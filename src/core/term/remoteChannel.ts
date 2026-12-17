@@ -78,13 +78,16 @@ export interface WireCommand {
   opId?: string;
   projectUuid?: string;
   requestId?: string;
+  /** 서버가 붙잡은 웹 POST 의 답 기한까지 남은 ms(사용자 제출 — term 우편함 03). 받은 때부터 재고, 지나면 데몬에 넘기지 않는다. */
+  answerMs?: number;
 }
 
 /** 복호·대조를 마친 웹→PC 명령(§14-3 봉인 본문). 실행 값은 여기서만 읽는다(§12-2). */
 export type ChannelCommand =
   | { kind: "confirm" }
-  | { kind: "input"; session: string; instance: string; bytes: Buffer }
-  | { kind: "key"; session: string; instance: string; key: string }
+  // check = 웹이 키를 누른 순간 본 화면 확인 번호(term 우편함 03 — 선택) · holder 가 지금 번호와 대조한다.
+  | { kind: "input"; session: string; instance: string; bytes: Buffer; check?: number }
+  | { kind: "key"; session: string; instance: string; key: string; check?: number }
   | { kind: "resize"; session: string; instance: string; cols: number; rows: number }
   | { kind: "create"; opId: string; name: string; projectUuid?: string; cwd?: string; command?: string }
   | { kind: "kill"; opId: string; session: string; instance: string }
@@ -97,7 +100,7 @@ export type ChannelCommand =
    * 웹 사용자 제출 한 건(term 우편함 03) — kill 과 같은 선 위 칸 · 답 result.outcome. parts = 빈 글 없는 조각(빈 배열 = Enter 한 번) —
    * holder 가 붙여넣기 규칙·Enter 를 붙인다.
    */
-  | { kind: "submit"; opId: string; session: string; instance: string; parts: string[] };
+  | { kind: "submit"; opId: string; session: string; instance: string; parts: string[]; check?: number };
 
 /** device 명령의 봉인 안 action. T 는 32바이트. */
 export type DeviceAction =
@@ -404,8 +407,10 @@ export function wireCommand(raw: unknown): WireCommand | undefined {
     const item = text(value[key]);
     return item ? { [key]: item } : {};
   };
+  const answerMs = value.answerMs;
   return { channelId, n, c, kind: kind as CommandKind, ...optional("session"), ...optional("opId"), ...optional("projectUuid"),
-    ...optional("requestId") };
+    ...optional("requestId"),
+    ...(typeof answerMs === "number" && Number.isSafeInteger(answerMs) && answerMs >= 0 ? { answerMs } : {}) };
 }
 
 /**
@@ -424,6 +429,9 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
   const session = text(body.session);
   const instance = text(body.instance);
   const opId = text(body.opId);
+  /** 화면 확인 번호(선택) — 칸이 있는데 0 이상의 정수가 아니면 모양 틀림. */
+  const check = body.check === undefined ? undefined : Number.isSafeInteger(body.check) && (body.check as number) >= 0 ? body.check as number : null;
+  const checked = check === undefined || check === null ? {} : { check };
   /** 세션을 겨누는 명령 — 바깥 session 이 본문과 같고, 바깥 opId·projectUuid 는 본문과 같다(없으면 없음). */
   const targets = (withOp: boolean): boolean => session !== undefined && instance !== undefined && wire.session === session
     && wire.opId === (withOp ? opId : undefined) && (!withOp || opId !== undefined) && wire.projectUuid === undefined;
@@ -432,11 +440,11 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
       return wire.session === undefined && wire.opId === undefined && wire.projectUuid === undefined ? { kind: "confirm" } : undefined;
     case "input": {
       const bytes = base64Bytes(body.d);
-      return targets(false) && bytes ? { kind: "input", session: session!, instance: instance!, bytes } : undefined;
+      return targets(false) && bytes && check !== null ? { kind: "input", session: session!, instance: instance!, bytes, ...checked } : undefined;
     }
     case "key": {
       const key = text(body.key);
-      return targets(false) && key ? { kind: "key", session: session!, instance: instance!, key } : undefined;
+      return targets(false) && key && check !== null ? { kind: "key", session: session!, instance: instance!, key, ...checked } : undefined;
     }
     case "resize": {
       const { cols, rows } = body;
@@ -465,8 +473,8 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
     }
     case "submit": {
       const { parts } = body;
-      return targets(true) && Array.isArray(parts) && parts.every((part): part is string => typeof part === "string" && part !== "")
-        ? { kind: "submit", opId: opId!, session: session!, instance: instance!, parts } : undefined;
+      return targets(true) && check !== null && Array.isArray(parts) && parts.every((part): part is string => typeof part === "string" && part !== "")
+        ? { kind: "submit", opId: opId!, session: session!, instance: instance!, parts, ...checked } : undefined;
     }
     case "image":
       // 인증·선 위 칸 대조가 맞으면 이미지 내용 오류(mime 없음·d 형식)는 채널을 닫지 않는다 — 빈 값으로 넘겨

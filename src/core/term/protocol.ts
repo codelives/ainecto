@@ -70,14 +70,15 @@ export type TermRequestBody =
    * deadline = 응답 기한(epoch ms · Date.now) — 보낸 CLI 가 답을 기다리기 시작한 때 + 데몬 응답 기한. 이 시각이 지나면 바깥·holder 는 받지 않고
    * 실행자는 쓰지 않는다(입력 큐 설계 «3.4»). 구 CLI 는 칸이 없다 — 바깥이 처음 받은 때로 채운다({@link stampDeadline}). 구 holder 는 칸을 버린다.
    */
-  | { op: "send"; name: string; text: string; paste: boolean; instance?: string; deadline?: number }
-  | { op: "key"; name: string; key: string; instance?: string; deadline?: number }
+  // check = 웹이 키를 누른 순간 본 화면 확인 번호(term 우편함 03) — holder 는 지금 번호와 다르면 쓰지 않는다. 없으면 보지 않는다.
+  | { op: "send"; name: string; text: string; paste: boolean; instance?: string; deadline?: number; check?: number }
+  | { op: "key"; name: string; key: string; instance?: string; deadline?: number; check?: number }
   /**
    * 웹 사용자 제출 한 건(term 우편함 03) — parts = 개행을 정리하고 이미지 참조로 나눈 조각(끝 Enter·붙여넣기 감싸기 없음). holder 가 조각마다
    * 붙여넣기 규칙을 적용해 한 번에 쓰고 반영 대기 뒤 Enter 를 따로 쓴다 — 그 사이 다른 입력은 끼지 않는다. 빈 배열 = Enter 한 번.
    * ★구 holder 는 모른다 — 바깥이 holder 말(caps.talk)에 없으면 보내지 않고 거절한다. deadline 은 send·key 와 같다.
    */
-  | { op: "submit"; name: string; parts: string[]; instance?: string; deadline?: number }
+  | { op: "submit"; name: string; parts: string[]; instance?: string; deadline?: number; check?: number }
   /** styles = 글자 속성·커서까지(원격 화면) — 옛 데몬은 버리고 글자만 준다. */
   | { op: "read"; name: string; scrollback: boolean; lines?: number; styles?: boolean; instance?: string }
   | { op: "kill"; name: string; instance?: string }
@@ -289,11 +290,13 @@ export function parseClientMessage(line: string): TermClientMessage {
     }
     case "send":
       return { id, op, name: stringField(record, "name"), text: stringField(record, "text"), paste: record.paste === true, ...optionalInstance(record),
-        ...optionalDeadline(record) };
+        ...optionalDeadline(record), ...optionalCheck(record) };
     case "key":
-      return { id, op, name: stringField(record, "name"), key: stringField(record, "key"), ...optionalInstance(record), ...optionalDeadline(record) };
+      return { id, op, name: stringField(record, "name"), key: stringField(record, "key"), ...optionalInstance(record), ...optionalDeadline(record),
+        ...optionalCheck(record) };
     case "submit":
-      return { id, op, name: stringField(record, "name"), parts: stringListField(record, "parts"), ...optionalInstance(record), ...optionalDeadline(record) };
+      return { id, op, name: stringField(record, "name"), parts: stringListField(record, "parts"), ...optionalInstance(record), ...optionalDeadline(record),
+        ...optionalCheck(record) };
     case "read":
       return { id, op, name: stringField(record, "name"), scrollback: record.scrollback === true, lines: optionalSize(record, "lines"),
         ...(record.styles === true ? { styles: true } : {}), ...optionalInstance(record) };
@@ -592,6 +595,14 @@ function optionalDeadline(record: Record<string, unknown>): { deadline?: number 
     throw new TermProtocolError(`"deadline" must be a positive integer (epoch milliseconds).`);
   }
   return { deadline: record.deadline };
+}
+
+function optionalCheck(record: Record<string, unknown>): { check?: number } {
+  if (record.check === undefined) return {};
+  if (typeof record.check !== "number" || !Number.isSafeInteger(record.check) || record.check < 0) {
+    throw new TermProtocolError(`"check" must be a non-negative integer (the screen check number).`);
+  }
+  return { check: record.check };
 }
 
 function optionalInstance(record: Record<string, unknown>): { instance?: string } {
