@@ -381,3 +381,8 @@ your machine (`--dry-run` shows what would go out; the npm account needs write a
 
 - The MCP connector implements newline-delimited stdio JSON-RPC to HTTP JSON-RPC. Streamable HTTP SSE
   responses and `MCP-Session-Id` session handling are not implemented.
+- Web submit (remote terminal): if an app that reports its state redraws the screen right after the typed text
+  arrives and moves the cursor to a different input box that still reads as a valid prompt (same state, same size),
+  the automatic Enter is still sent to that box.
+- Rolling back only the PC bridge to 0.18.0 while a newer holder keeps running: a web key that carries no screen
+  check number can be written after the session is unlocked locally (the old bridge does not mark it as remote).
