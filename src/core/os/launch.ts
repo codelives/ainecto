@@ -354,10 +354,13 @@ export async function processGroupOf(pid: number, platform: NodeJS.Platform = pr
  * 프로세스 표 `pid ppid 생성시점` 줄들 — 우편 호출자 판정(term/caller.ts)이 계보와 생성 시점을 읽는다. pid 를 주면 그 하나(없으면 빈 표).
  *   macOS : `ps -o pid=,ppid=,lstart=` — 생성 시각은 UTC·C 로캘 글자(바깥·holder 의 TZ·로캘이 달라도 같은 프로세스는 같은 값).
  *   Linux : `/proc/<pid>/stat` 의 부모(4번째)와 시작 틱(22번째) — 프로세스를 띄우지 않는다.
+ *   Windows: powershell `Win32_Process` 의 부모 pid 와 생성 시각(UTC 틱) — 부모가 자식보다 늦게 생겼으면(옛 부모가 끝나고 pid 가 재사용됨)
+ *            부모를 0 으로 끊는다(Windows 는 고아의 부모를 바꾸지 않아 그 pid 가 남의 프로세스일 수 있다).
  * ★불완전한 조회는 모른다(undefined) — 못 띄움·시간 초과·신호·출력 초과·전체 표의 실패 끝. 다른 플랫폼도 undefined.
  */
 export async function processTable(pid: number | undefined, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
   if (platform === "linux") return await procStatTable(pid);
+  if (platform === "win32") return (await captured("powershell.exe", powershellArgs(windowsProcessTableScript(pid)), undefined, timeoutMs))?.replace(/\r\n/g, "\n");
   if (platform !== "darwin") return undefined;
   const select = pid === undefined ? ["-A"] : ["-p", String(pid)];
   return await new Promise((resolve) => {
@@ -390,32 +393,84 @@ async function procStatTable(pid: number | undefined): Promise<string | undefine
 }
 
 /**
- * 받은 유닉스 소켓 연결의 상대 — ★운영체제가 그 연결에 붙여 둔 값만 읽는다(우편 호출자 판정 · term/ipc.ts peerPid). 표를 뒤져 추정하지 않는다.
- *   macOS : getsockopt(SOL_LOCAL 0, LOCAL_PEERPID 2 — xnu bsd/sys/un.h) → "pid"
- *   Linux : getsockopt(SOL_SOCKET, SO_PEERCRED — perl Socket 모듈의 이 아키텍처 값) → "pid uid gid"
- * Node 공개 API 에 getsockopt 가 없어 시스템 perl 에 그 연결을 fd 3 으로 넘긴다(Node 공개 stdio). Node 는 넘긴 연결의 읽기를 멈추므로 끝나면 다시 읽는다.
- * 못 띄움(perl 없음)·시간 초과·신호·0 아닌 끝 → undefined. 다른 플랫폼도 undefined.
+ * 받은 연결의 상대 — ★운영체제가 그 연결에 붙여 둔 값만 읽는다(우편 호출자 판정 · term/ipc.ts peerPid). 표를 뒤져 추정하지 않는다.
+ *   macOS  : getsockopt(SOL_LOCAL 0, LOCAL_PEERPID 2 — xnu bsd/sys/un.h) → "pid"            (시스템 perl)
+ *   Linux  : getsockopt(SOL_SOCKET, SO_PEERCRED — perl Socket 모듈의 이 아키텍처 값) → "pid uid gid"  (시스템 perl)
+ *   Windows: 명명 파이프 GetNamedPipeClientProcessId → "pid"                               (powershell Add-Type C#)
+ * Node 공개 API 에 이 조회가 없어 그 연결을 Node 공개 stdio 로 fd 3 에 넘긴다(stdin·stdout 이 아니다 — 도우미가 연결의 바이트를 읽거나 쓰지 않게).
+ * Windows 는 fd 3 의 핸들을 STARTUPINFO lpReserved2(CRT 표 — libuv 가 채운다)에서 꺼낸다. Node 는 넘긴 연결의 읽기를 멈추므로 끝나면 다시 읽는다.
+ * 못 띄움·시간 초과·신호·0 아닌 끝(백신이 Add-Type 을 막은 경우 포함) → undefined. 다른 플랫폼도 undefined.
  */
 export async function socketPeerCredentials(socket: Socket, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
-  const script = PEER_CREDENTIAL_SCRIPTS[platform];
-  if (script === undefined) return undefined;
-  const result = await new Promise<string | undefined>((resolve) => {
+  const helper = PEER_CREDENTIAL_HELPERS[platform];
+  if (helper === undefined) return undefined;
+  const result = await captured(helper.file, helper.args, socket, timeoutMs);
+  if (!socket.destroyed) socket.resume();
+  return result?.trimEnd();
+}
+
+/** 도우미 하나를 띄워 표준 출력을 받는다 — 0 으로 끝났을 때만(못 띄움·시간 초과·신호·0 아닌 끝은 undefined). `fd3` 은 넘길 연결. */
+async function captured(file: string, args: string[], fd3: Socket | undefined, timeoutMs: number): Promise<string | undefined> {
+  return await new Promise((resolve) => {
     let stdout = "";
-    const child = spawn("perl", ["-e", script], { stdio: ["ignore", "pipe", "ignore", socket], timeout: timeoutMs, windowsHide: true });
+    const child = spawn(file, args, { stdio: fd3 === undefined ? ["ignore", "pipe", "ignore"] : ["ignore", "pipe", "ignore", fd3], timeout: timeoutMs, windowsHide: true });
     child.stdout?.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
     });
     child.once("error", () => resolve(undefined));
     child.once("close", (code, signal) => resolve(code === 0 && signal === null ? stdout : undefined));
   });
-  if (!socket.destroyed) socket.resume();
-  return result;
 }
 
-const PEER_CREDENTIAL_SCRIPTS: Partial<Record<NodeJS.Platform, string>> = {
-  darwin: 'open(my $s, "+<&=", 3) or exit 2; my $v = getsockopt($s, 0, 2); defined $v or exit 3; print unpack("l", $v);',
-  linux: 'use Socket qw(SOL_SOCKET SO_PEERCRED); open(my $s, "+<&=", 3) or exit 2; my $v = getsockopt($s, SOL_SOCKET, SO_PEERCRED); '
-    + 'defined $v or exit 3; print join(" ", unpack("lLL", $v));',
+/** powershell 인자 — 스크립트는 `-EncodedCommand`(UTF-16LE base64)로(따옴표·셸 해석 없음). 실패는 끝 코드 1(ErrorActionPreference Stop). */
+function powershellArgs(script: string): string[] {
+  return ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(`$ErrorActionPreference = 'Stop'\n${script}`, "utf16le").toString("base64")];
+}
+
+/** Windows 프로세스 표 스크립트 — `pid 부모 생성틱` 줄들(순수). pid 를 주면 그 하나. 생성 시각이 없는 줄(System Idle 등)은 뺀다. */
+export function windowsProcessTableScript(pid: number | undefined): string {
+  return [
+    `$rows = @(Get-CimInstance -ClassName Win32_Process${pid === undefined ? "" : ` -Filter 'ProcessId = ${Math.trunc(pid)}'`} | Where-Object { $_.CreationDate })`,
+    "$born = @{}",
+    "foreach ($p in $rows) { $born[[uint32]$p.ProcessId] = $p.CreationDate.ToUniversalTime().Ticks }",
+    "foreach ($p in $rows) {",
+    "  $id = [uint32]$p.ProcessId; $parent = [uint32]$p.ParentProcessId",
+    "  if ($born.ContainsKey($parent) -and $born[$parent] -gt $born[$id]) { $parent = 0 }",
+    "  \"$id $parent $($born[$id])\"",
+    "}",
+  ].join("\n");
+}
+
+/** Windows 연결 상대 스크립트 — fd 3 으로 받은 명명 파이프 핸들의 상대 pid 한 줄(순수 · 못 읽으면 0 → 판정 불가). */
+const WINDOWS_PEER_SCRIPT = [
+  "Add-Type -TypeDefinition @'",
+  "using System;",
+  "using System.Runtime.InteropServices;",
+  "public static class AinectoPipePeer {",
+  "  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]",
+  "  struct STARTUPINFO { public int cb; public IntPtr lpReserved, lpDesktop, lpTitle; public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars,",
+  "    dwFillAttribute, dwFlags; public ushort wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError; }",
+  "  [DllImport(\"kernel32.dll\")] static extern void GetStartupInfoW(out STARTUPINFO info);",
+  "  [DllImport(\"kernel32.dll\", SetLastError = true)] static extern bool GetNamedPipeClientProcessId(IntPtr pipe, out uint pid);",
+  "  public static uint Of(int fd) {",
+  "    STARTUPINFO info; GetStartupInfoW(out info);",
+  "    if (info.lpReserved2 == IntPtr.Zero || info.cbReserved2 < 4) return 0;",
+  "    int count = Marshal.ReadInt32(info.lpReserved2);",
+  "    if (fd >= count || info.cbReserved2 < 4 + count + count * IntPtr.Size) return 0;",
+  "    IntPtr pipe = Marshal.ReadIntPtr(info.lpReserved2, 4 + count + fd * IntPtr.Size);",
+  "    uint pid;",
+  "    return GetNamedPipeClientProcessId(pipe, out pid) ? pid : 0;",
+  "  }",
+  "}",
+  "'@",
+  "[AinectoPipePeer]::Of(3)",
+].join("\n");
+
+const PEER_CREDENTIAL_HELPERS: Partial<Record<NodeJS.Platform, { file: string; args: string[] }>> = {
+  darwin: { file: "perl", args: ["-e", 'open(my $s, "+<&=", 3) or exit 2; my $v = getsockopt($s, 0, 2); defined $v or exit 3; print unpack("l", $v);'] },
+  linux: { file: "perl", args: ["-e", 'use Socket qw(SOL_SOCKET SO_PEERCRED); open(my $s, "+<&=", 3) or exit 2; my $v = getsockopt($s, SOL_SOCKET, SO_PEERCRED); '
+    + 'defined $v or exit 3; print join(" ", unpack("lLL", $v));'] },
+  win32: { file: "powershell.exe", args: powershellArgs(WINDOWS_PEER_SCRIPT) },
 };
 
 /** 프로세스 그룹을 못 읽어 끄기를 확인 못 했을 때 덧붙일 안내 — Windows 는 아직 그룹 조회가 없다(다음 판 · 결재 10c0a5e0). */

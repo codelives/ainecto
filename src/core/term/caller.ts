@@ -59,11 +59,11 @@ export function matchCaller<T extends { pid: number; started: string | undefined
 
 /** 바깥 — 이 연결을 낸 프로세스의 계보. 판정할 수 없으면 TERM_MAIL_CALLER_UNVERIFIED. */
 export async function callerLineage(socket: Socket): Promise<LineageEntry[]> {
-  const pid = await peerPid(socket);
+  // 둘은 서로 기다리지 않는다(Windows 는 둘 다 powershell 이라 차례로 하면 응답 기한을 많이 먹는다) — 연결 상대는 이미 살아 있어 표에 있다.
+  const [pid, table] = await Promise.all([peerPid(socket), processTable(undefined, DAEMON_RESPONSE_TIMEOUT_MS)]);
   if (pid === undefined) {
     throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "Could not tell which process is calling on this OS, so no mailbox is opened.");
   }
-  const table = await processTable(undefined, DAEMON_RESPONSE_TIMEOUT_MS);
   const lineage = table === undefined ? [] : lineageOf(parseProcessTable(table), pid);
   if (lineage.length === 0) {
     throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "Could not read the calling process and its parents, so no mailbox is opened.");

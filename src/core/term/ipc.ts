@@ -160,8 +160,8 @@ export async function unlinkIfPresent(path: string): Promise<void> {
 
 /**
  * 받은 연결을 낸 프로세스의 pid(우편 호출자 판정 — caller.ts). 모르면 undefined — 판정을 거절한다(설계 «2 주소와 접근 범위»).
- *   macOS : 그 연결의 LOCAL_PEERPID · Linux : 그 연결의 SO_PEERCRED(uid 가 나와 같을 때만) — launch.socketPeerCredentials.
- *   그 밖 : 아직 수단이 없다(Windows 는 명명 파이프 상대 pid 가 Node 공개 API 에 없다).
+ *   macOS : 그 연결의 LOCAL_PEERPID · Linux : 그 연결의 SO_PEERCRED(uid 가 나와 같을 때만) ·
+ *   Windows : 그 명명 파이프의 GetNamedPipeClientProcessId — launch.socketPeerCredentials. 그 밖 플랫폼은 수단이 없다.
  */
 export async function peerPid(socket: Socket): Promise<number | undefined> {
   const text = await socketPeerCredentials(socket, DAEMON_RESPONSE_TIMEOUT_MS);
@@ -173,7 +173,7 @@ export function parsePeerCredentials(text: string, platform: NodeJS.Platform, ow
   const fields = /^\d+(?: \d+)*$/.test(text) ? text.split(" ").map(Number) : [];
   const pid = fields[0] ?? 0;
   if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
-  if (platform === "darwin" && fields.length === 1) return pid;
+  if ((platform === "darwin" || platform === "win32") && fields.length === 1) return pid;
   if (platform === "linux" && fields.length === 3 && ownUid !== undefined && fields[1] === ownUid) return pid;
   return undefined;
 }
