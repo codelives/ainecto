@@ -107,10 +107,9 @@ export interface AgyDefinition {
   name: string;
 }
 
-/** 총괄 실행을 정하는 사실 — 호출자가 관리 PTY 밖으로 확인됐나 · Codex 사용자 developer_instructions(확인한 없음·있음·모름) · 준비한 agy 정의. */
+/** 총괄 실행을 정하는 사실 — 호출자가 관리 PTY 밖으로 확인됐나 · 준비한 agy 정의. */
 export interface MainFacts {
   outside: boolean;
-  codexSetting: "absent" | "present" | "unknown";
   agy?: AgyDefinition;
 }
 
@@ -120,8 +119,10 @@ export interface TermLaunch {
 }
 
 /**
- * 표준 새 총괄의 실행 배열(설계 «6.1» 표) — Claude `--append-system-prompt R` · Codex `-c developer_instructions=<TOML 기본 문자열 R>`(한 인자) ·
- * agy `--add-dir D --agent N`. 확인 불가·충돌·미지원이면 원래 도구 한 단어로(한 번만 시작 — 다른 명령으로 다시 띄우지 않는다). 순수 함수.
+ * 표준 새 총괄의 실행 배열(설계 «6.1» 표) — Claude `--append-system-prompt R` · agy `--add-dir D --agent N`. 확인 불가·미지원이면 원래 도구 한 단어로
+ * (한 번만 시작 — 다른 명령으로 다시 띄우지 않는다). 순수 함수.
+ * ★Codex 는 늘 원래 codex(unverified) — `-c developer_instructions` 는 사용자 값을 덮으므로 먼저 확인해야 하는데, 유일한 확인 수단(app-server config/read)은
+ *   Codex 자체를 띄워 기다리게 하고(느린 사용자 설정이면 세션이 안 생긴다) 매번 부수효과를 낸다(07 검토 P1-1 → 루트 P0). 띄우지 않고 판정할 길이 없다.
  */
 export function planMainLaunch(tool: TermAgentTool, facts: MainFacts): TermLaunch {
   const plain = (reason: RulesSkip): TermLaunch => ({ argv: [tool], rules: plainRules(reason) });
@@ -131,9 +132,7 @@ export function planMainLaunch(tool: TermAgentTool, facts: MainFacts): TermLaunc
     case "claude":
       return { argv: [tool, "--append-system-prompt", MAIN_RULES], rules };
     case "codex":
-      if (facts.codexSetting === "present") return plain("user-setting");
-      if (facts.codexSetting === "unknown") return plain("unverified");
-      return { argv: [tool, "-c", `developer_instructions=${tomlBasicString(MAIN_RULES)}`], rules };
+      return plain("unverified");
     case "agy":
       return facts.agy ? { argv: [tool, "--add-dir", facts.agy.dir, "--agent", facts.agy.name], rules } : plain("unsupported");
   }
@@ -144,10 +143,3 @@ export function planWorkerLaunch(tool: TermAgentTool): TermLaunch {
   return { argv: [tool], rules: { role: "sub", channel: "first-input", version: TERM_RULES_VERSION } };
 }
 
-/**
- * TOML 기본 문자열(큰따옴표) — 역슬래시·큰따옴표·제어 글자(C0·DEL)를 이스케이프한다. 셸 따옴표는 더하지 않는다(인자 배열로 넘긴다).
- * 쓰는 이스케이프는 TOML 과 JSON 이 같은 뜻인 부분집합(\b \t \n \f \r \" \\ \uXXXX)뿐이다. 순수 함수.
- */
-export function tomlBasicString(text: string): string {
-  return JSON.stringify(text).replace(/\u007f/g, "\\u007f");
-}

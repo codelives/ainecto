@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { holderPids, LONG, ok, rig, ROOT, sessions, TSX, until, useTermRig } from "./termRig";
 import { daemonCaps, termRequestAfterCaps } from "../src/core/term/client";
 import { termPaths } from "../src/core/term/paths";
-import { buildWorkerInput, renderTermRules, tomlBasicString } from "../src/core/term/termRules";
+import { buildWorkerInput, renderTermRules } from "../src/core/term/termRules";
 
 /**
  * 총괄의 직접 위임(term 우편함 07c) — 진짜 CLI·바깥·holder·PTY. 도구 자리(claude·codex·agy)는 node 가짜 도구(fixtures/fakeTermAgent.mjs — 전경·OSC 7501·받은 바이트 기록).
@@ -19,7 +19,6 @@ useTermRig();
 
 const AGENT = join(ROOT, "test/fixtures/fakeTermAgent.mjs");
 const CALL = join(ROOT, "test/fixtures/workerCall.ts");
-const APP_SERVER = join(ROOT, "test/fixtures/fakeCodexAppServer.mjs");
 const quote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
 const VERIFIED = process.platform === "darwin" || process.platform === "linux";
 type Reply = { ok: true; data: Record<string, any> } | { ok: false; code: string; message: string };
@@ -31,8 +30,8 @@ beforeEach(() => {
   const bin = join(rig.home, "bin");
   mkdirSync(bin);
   for (const tool of ["claude", "codex", "agy"]) {
-    // codex app-server 는 설정 조회 자리(가짜 app-server) — 나머지는 가짜 도구.
-    const appServer = tool === "codex" ? `[ "$1" = app-server ] && exec ${quote(process.execPath)} ${quote(APP_SERVER)}\n` : "";
+    // codex app-server 는 띄운 횟수만 남기고 응답 없이 잠든다(느린 사용자 설정 자리) — 나머지는 가짜 도구.
+    const appServer = tool === "codex" ? `[ "$1" = app-server ] && { echo 1 >> "$HOME/codex-app-server.count"; exec sleep 600; }\n` : "";
     writeFileSync(join(bin, tool), `#!/bin/sh\n${appServer}exec ${quote(process.execPath)} ${quote(AGENT)} "$@"\n`);
     chmodSync(join(bin, tool), 0o755);
   }
@@ -253,28 +252,14 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·검
   }, LONG);
 });
 
-describe.runIf(VERIFIED)("term 총괄 위임 — Codex 사용자 설정 확인(07d)", () => {
-  const codexLead = async (name: string, config: object | undefined): Promise<Record<string, any>> => {
-    if (config) writeFileSync(join(rig.home, "codex-config.json"), JSON.stringify(config));
-    else rmSync(join(rig.home, "codex-config.json"), { force: true });
-    const out = JSON.parse(await ok("--json", "term", "new", name, "--", "codex")) as { data: Record<string, any> };
-    await until(() => existsSync(agentFile(name, "args")), `${name} started`);
-    return out.data;
-  };
-
-  it("값이 없으면(null) -c developer_instructions 한 인자 · 사용자 값(빈 문자열 포함)이 있거나 판정 불가면 원래 codex 한 번", async () => {
+describe.runIf(VERIFIED)("term 총괄 위임 — 표준 new -- codex(07d)", () => {
+  it("Codex 를 따로 띄워 묻지 않는다 — app-server 가 잠들어도 기존처럼 바로 원래 codex 한 번(시작문 없음 · 판정 불가)", async () => {
     await ok("term", "new", "keep", "--", "cat");
-    expect(await codexLead("c1", { model: null, developer_instructions: null })).toMatchObject({ role: "main", rules: { role: "main", applied: true } });
-    expect(firstArgs("c1")).toEqual(["-c", `developer_instructions=${tomlBasicString(renderTermRules("main"))}`]);
-    expect(JSON.parse(readFileSync(join(rig.home, "codex-read.json"), "utf8"))).toEqual({ cwd: rig.home });
-    expect(await codexLead("c2", { developer_instructions: "" })).toMatchObject({ role: "plain", rules: { applied: false, reason: "user-setting" } });
-    expect(firstArgs("c2")).toEqual([]);
-    expect(await codexLead("c3", { model: null })).toMatchObject({ role: "plain", rules: { reason: "unverified" } });
-    expect(await codexLead("c4", { error: { code: -32603, message: "legacy profile" } })).toMatchObject({ role: "plain", rules: { reason: "unverified" } });
-    expect(await codexLead("c5", undefined)).toMatchObject({ role: "plain", rules: { reason: "unverified" } });
-    for (const name of ["c3", "c4", "c5"]) expect(firstArgs(name)).toEqual([]);
-    // 조회는 생성 한 번당 한 번 — 다시 띄우지 않는다.
-    expect(readFileSync(join(rig.home, "codex-app-server.count"), "utf8")).toBe("11111");
+    const out = JSON.parse(await ok("--json", "term", "new", "c1", "--", "codex")) as { data: Record<string, unknown> };
+    expect(out.data).toMatchObject({ role: "plain", rules: { role: "plain", applied: false, reason: "unverified" } });
+    await until(() => existsSync(agentFile("c1", "args")), "c1 started");
+    expect(firstArgs("c1")).toEqual([]);
+    expect(existsSync(join(rig.home, "codex-app-server.count"))).toBe(false);
   }, LONG);
 });
 

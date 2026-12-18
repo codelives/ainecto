@@ -25,8 +25,8 @@ import { newCommandKind, splitArgs } from "./termWorkerArgs";
 /** 도움말 — 전역 도움말이 이 줄들을 싣는다. */
 export const TERM_HELP_LINES: readonly string[] = [
   "  ainecto term new <name> [--cwd DIR] [--project UUID] [--no-rules] [-- command args…]   start a session (default: your login shell); AINECTO_TERM_SESSION=<name> inside; --project files it under that AiNecto project on the web",
-  "      `-- claude`, `-- codex` or `-- agy` alone, typed in your own terminal, starts a coordinator that may start workers (see `term rules show --role main`);",
-  "      --no-rules, extra arguments, or starting it inside a term session keeps the tool as it is. Codex stays as it is when you set developer_instructions yourself",
+  "      `-- claude` or `-- agy` alone, typed in your own terminal, starts a coordinator that may start workers (see `term rules show --role main`);",
+  "      --no-rules, extra arguments, or starting it inside a term session keeps the tool as it is. `-- codex` starts Codex as it is (it can still be a worker)",
   "  ainecto term new <name> --parent <coordinatorUUID> --task <taskUUID> [--after <attemptUUID>] [--cwd DIR] -- claude|codex|agy   (inside a coordinator) start a worker;",
   "      the task comes from standard input and is typed in once with the worker rules — it is not retried; check `term mail status --attempt <attemptUUID>`",
   "  ainecto term rules show --role main|sub [--json]          the fixed coordinator or worker rules (no daemon needed)",

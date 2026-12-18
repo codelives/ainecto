@@ -4,12 +4,11 @@ import { unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { ensurePrivateDir, isNodeError, writePrivateFileAtomic } from "../fs/privateFiles";
 import { controllingTerminal, endedFromOutside, resolveCommand } from "../os/launch";
-import { readCodexSetting } from "./codexSetting";
 import { checkAgyRules, disposeAgyRules, prepareAgyRules, type AgyRules } from "./agyRules";
 import { matchCaller, ownerPrincipal, processStarted, type LineageEntry } from "./caller";
 import { acquireDaemonLock } from "./daemonLock";
 import { DaemonLog } from "./daemonLog";
-import { errorCode, errorMessage, inputExpired, TermError } from "./errors";
+import { errorCode, errorMessage, TermError } from "./errors";
 import { HOLDER_TALK, type HolderCaps } from "./holderTalk";
 import { afterListen, helloProof, prepareListen, type IpcAddress } from "./ipc";
 import { mergeEnded, readEndedBook, removeEndedBook, withEnded, withListedTo, withoutAcked, writeEndedBook } from "./endedBook";
@@ -763,16 +762,7 @@ class Holder {
       await disposeAgyRules(agy!);
       agy = undefined;
     }
-    // Codex 는 사용자 developer_instructions 를 덮지 않으려고 같은 실행 파일·폴더·환경의 config/read 로 먼저 본다 — 판정 불가면 원래 codex(unverified).
-    const codexBinary = request.tool === "codex" && outside ? resolveCommand("codex", request.env) : undefined;
-    const codexSetting = codexBinary === undefined ? "unknown"
-      : await readCodexSetting(codexBinary, { cwd: request.cwd, env: request.env, deadline: request.deadline ?? Date.now() + DAEMON_RESPONSE_TIMEOUT_MS });
-    if (request.deadline !== undefined && Date.now() >= request.deadline) {
-      // 확인하는 사이 보낸 쪽의 기한이 지났다 — 결과를 못 받을 생성은 하지 않는다(만든 것 0).
-      if (agy) await disposeAgyRules(agy);
-      throw inputExpired();
-    }
-    const plan = planMainLaunch(request.tool, { outside, codexSetting, ...(agy ? { agy } : {}) });
+    const plan = planMainLaunch(request.tool, { outside, ...(agy ? { agy } : {}) });
     const entry: ManifestEntry = { name: request.name, cwd: request.cwd, command: [request.tool], createdAt: new Date().toISOString(),
       ...(request.project !== undefined ? { project: request.project } : {}), kind: "user" };
     const viewer = this.viewer(connection);

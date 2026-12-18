@@ -404,56 +404,6 @@ export async function controllingTerminal(pid: number, timeoutMs: number, platfo
   });
 }
 
-/**
- * 자식 하나와 표준 입출력 JSON 줄을 주고받는다(term 우편함 07d — 도구의 로컬 설정 조회). 처음 줄들을 보내고, 받은 줄마다 answer 를 부른다 —
- * answer 가 값을 돌려주면 그 값으로 끝내고 자식을 끝낸다. 자식이 못 뜨거나·끝나거나·틀린 줄을 내거나·deadline(epoch ms)이 지나면 undefined.
- * 셸을 거치지 않는다(argv[0] 은 해석된 실행 파일). 표준 오류는 버린다.
- */
-export async function exchangeJsonLines<T>(argv: string[], options: { cwd: string; env: Env; deadline: number }, first: unknown[],
-  answer: (message: unknown, send: (message: unknown) => void) => T | undefined): Promise<T | undefined> {
-  const [command, ...args] = argv;
-  if (command === undefined || Date.now() >= options.deadline) return undefined;
-  return await new Promise<T | undefined>((resolve) => {
-    let done = false;
-    let buffer = "";
-    const child = spawn(command, args, { cwd: options.cwd, env: options.env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
-    const finish = (value: T | undefined): void => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      child.stdin.destroy();
-      child.stdout.destroy();
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-      resolve(value);
-    };
-    const timer = setTimeout(() => finish(undefined), Math.max(0, options.deadline - Date.now()));
-    const send = (message: unknown): void => {
-      if (!done && child.stdin.writable) child.stdin.write(`${JSON.stringify(message)}\n`);
-    };
-    child.once("error", () => finish(undefined));
-    child.once("exit", () => finish(undefined));
-    child.stdin.on("error", () => finish(undefined));
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      buffer += chunk;
-      for (let index = buffer.indexOf("\n"); index >= 0 && !done; index = buffer.indexOf("\n")) {
-        const line = buffer.slice(0, index);
-        buffer = buffer.slice(index + 1);
-        let message: unknown;
-        try {
-          message = JSON.parse(line);
-        } catch {
-          finish(undefined);
-          return;
-        }
-        const value = answer(message, send);
-        if (value !== undefined) finish(value);
-      }
-    });
-    for (const message of first) send(message);
-  });
-}
-
 /** 터미널 관점의 프로세스 한 줄 — 프로세스 그룹·그 터미널의 전경 그룹(tpgid)·생성 시점·실행 파일. 명령행 인자는 읽지 않는다. */
 export interface TtyProcess {
   pid: number;
