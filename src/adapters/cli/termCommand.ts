@@ -1,6 +1,6 @@
 import { closeSync, writeSync } from "node:fs";
 import { resolve } from "node:path";
-import { daemonCaps, LOCAL_SCOPE, openTermClient, termRequest } from "../../core/term/client";
+import { daemonCaps, LOCAL_SCOPE, openTermClient, resultUnknown, termRequest, termRequestAfterCaps } from "../../core/term/client";
 import { installedComputeFile, runDaemon } from "../../core/term/daemon";
 import { runHolder, type DaemonReadiness } from "../../core/term/holder";
 import { DETACH_HINT, DetachKeyScanner } from "../../core/term/detachKey";
@@ -8,7 +8,9 @@ import { FULL_TERMINAL_RESET } from "../../core/term/screen";
 import { noSession, TermError } from "../../core/term/errors";
 import { KEY_NAMES } from "../../core/term/keys";
 import { isUuid, termPaths, type TermPaths } from "../../core/term/paths";
+import { agyMainReady, supportsWorkerV1 } from "../../core/term/holderTalk";
 import { listedSessions, type TermRequestBody } from "../../core/term/protocol";
+import { checkWorkerBrief, renderTermRules, TERM_RULES_VERSION } from "../../core/term/termRules";
 import { lookupTarget } from "../../core/term/target";
 import { waitForMatch } from "../../core/term/wait";
 import { renderSuccess } from "../../core/output/render";
@@ -17,7 +19,8 @@ import { envNameKey } from "../../core/os/launch";
 import { CLI_VERSION } from "../../core/version";
 import type { CliIO } from "./ainectoCli";
 import { CliCommandError } from "./errors";
-import { executeTermMailCommand, TERM_MAIL_FLAGS, TERM_MAIL_HELP_LINES } from "./termMailCommand";
+import { executeTermMailCommand, readStdin, TERM_MAIL_FLAGS, TERM_MAIL_HELP_LINES } from "./termMailCommand";
+import { newCommandKind, splitArgs } from "./termWorkerArgs";
 
 /** 도움말 — 전역 도움말이 이 줄들을 싣는다. */
 export const TERM_HELP_LINES: readonly string[] = [
@@ -51,7 +54,7 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
     case "ls":
       return await listSessions(paths, rest, input);
     case "send": {
-      const args = parseArgs(rest, { paste: "boolean" });
+      const args = splitArgs(rest, { paste: "boolean" });
       const [ref, ...words] = args.positionals;
       const text = [...words, ...args.afterDashes].join(" ");
       if (!ref || text.length === 0) {
@@ -62,7 +65,7 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       return print(input, data, `Sent ${text.length} characters to ${target.name}.`);
     }
     case "key": {
-      const { positionals } = parseArgs(rest, {});
+      const { positionals } = splitArgs(rest, {});
       const [ref, key] = positionals;
       if (!ref || !key || positionals.length > 2) {
         throw usage(`term key <uuid|name> <key>   (${KEY_NAMES.join(", ")})`);
@@ -72,7 +75,7 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       return print(input, data, `Pressed ${key} in ${target.name}.`);
     }
     case "read": {
-      const args = parseArgs(rest, { lines: "count", scrollback: "boolean" });
+      const args = splitArgs(rest, { lines: "count", scrollback: "boolean" });
       // 대시로 시작하는 label(`--nightly` — 웹에서 허용)은 `term read -- --nightly` 로 겨눈다(BL-G-2) — 구분자 뒤 값도 대상으로 받는다.
       const ref = singleName([...args.positionals, ...args.afterDashes], "term read <uuid|name> [--lines N] [--scrollback]");
       const target = await lookupTarget(paths, ref);
@@ -82,7 +85,7 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
     case "wait":
       return await waitCommand(paths, rest, input);
     case "kill": {
-      const ref = singleName(parseArgs(rest, {}).positionals, "term kill <uuid|name>");
+      const ref = singleName(splitArgs(rest, {}).positionals, "term kill <uuid|name>");
       const target = await lookupTarget(paths, ref);
       const data = await onSession(paths, ref, { op: "kill", ...target });
       return print(input, data, `Killed ${target.name}.`);
@@ -100,9 +103,11 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       return print(input, result.daemon ? result.data : undefined, restoreSummary(result.daemon ? result.data : undefined));
     }
     case "attach":
-      return await attach(paths, singleName(parseArgs(rest, {}).positionals, "term attach <uuid|name>"), input.io);
+      return await attach(paths, singleName(splitArgs(rest, {}).positionals, "term attach <uuid|name>"), input.io);
     case "mail":
-      return await executeTermMailCommand(paths, parseArgs(rest, TERM_MAIL_FLAGS), input);
+      return await executeTermMailCommand(paths, splitArgs(rest, TERM_MAIL_FLAGS), input);
+    case "rules":
+      return rulesShow(rest, input);
     case "daemon":
       return await residentCommand(paths, rest, runDaemon);
     case "holder":
@@ -117,22 +122,43 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
   }
 }
 
+/** `term rules show --role main|sub` — 데몬 없이 시작문 고정 원문(설계 07 «3.1»). 동적 과제·주소는 없다. */
+function rulesShow(argv: string[], input: TermCommandInput): number {
+  const args = splitArgs(argv, { role: "string" });
+  const role = args.flags.role;
+  if (args.positionals.join(" ") !== "show" || (role !== "main" && role !== "sub") || args.afterDashes.length > 0 || args.repeated.length > 0) {
+    throw usage("term rules show --role main|sub [--json]");
+  }
+  const rules = renderTermRules(role);
+  return print(input, { role, version: TERM_RULES_VERSION, rules }, rules);
+}
+
 async function newSession(paths: TermPaths, argv: string[], input: TermCommandInput): Promise<number> {
-  const args = parseArgs(argv, { cwd: "string", project: "string" });
-  const name = singleName(args.positionals, "term new <name> [--cwd DIR] [--project UUID] [-- command args…]");
+  const args = splitArgs(argv, { cwd: "string", project: "string", "no-rules": "boolean", parent: "string", task: "string", after: "string" });
+  const name = singleName(args.positionals, "term new <name> [--cwd DIR] [--project UUID] [--no-rules] [-- command args…]");
   const project = typeof args.flags.project === "string" ? projectFlag(args.flags.project) : undefined;
   const tty = input.io.stdout.isTTY ? { cols: input.io.stdout.columns, rows: input.io.stdout.rows } : {};
-  const result = await termRequest(paths, {
+  const kind = newCommandKind(args);
+  if (kind.kind === "worker") return await newWorker(paths, { name, kind, project, tty, cwd: args.flags.cwd }, input);
+  const cwd = resolve(typeof args.flags.cwd === "string" ? args.flags.cwd : process.cwd());
+  const plain: TermRequestBody = {
     op: "new",
     name,
-    cwd: resolve(typeof args.flags.cwd === "string" ? args.flags.cwd : process.cwd()),
-    command: args.afterDashes.length > 0 ? args.afterDashes : null,
+    cwd,
+    command: kind.command,
     env: stringEnv(),
     ...tty,
     ...(project ? { project } : {}),
     // 사람이 만드는 세션은 종류를 찍는다 — 이름·인자가 옛 판별식(ainecto-pc + pc run)에 걸려도 PC 연결로 보지 않는다(리뷰 0.16.6 P1-4). 옛 데몬은 버린다.
     kind: "user",
-  }, { start: true, scope: LOCAL_SCOPE });
+  };
+  // 표준 도구 한 단어(--no-rules 없음)는 07 을 아는 조합에서만 총괄 시작문을 붙여 연다(rules-new) — 아니면 주입 없이 원래 new 한 번(설계 07 «4.1» 4).
+  const tool = kind.tool;
+  const result = tool === undefined
+    ? await termRequest(paths, plain, { start: true, scope: LOCAL_SCOPE })
+    : await termRequestAfterCaps(paths, { start: true, scope: LOCAL_SCOPE }, (caps) => caps && supportsWorkerV1(caps) && (tool !== "agy" || agyMainReady(caps))
+      ? { op: "rules-new", holder: caps.holder, name, cwd, tool, env: stringEnv(), ...tty, ...(project ? { project } : {}) }
+      : plain);
   const data = result.daemon ? result.data : undefined;
   // ★0.15.4 앞의 데몬은 project 칸을 모르고 버린다(protocol.ts) — 세션은 꼬리표 없이 뜬다. 조용히 넘기지 않고 한 줄로 알린다.
   const dropped = project !== undefined && keptProject(data) !== project;
@@ -141,6 +167,40 @@ async function newSession(paths: TermPaths, argv: string[], input: TermCommandIn
     ? `${started}\nThe running term background process is older and did not keep --project; the session has no project. `
       + "Run `ainecto term kill-server` when no session needs it, then start the session again."
     : started);
+}
+
+/**
+ * 작업자 생성(설계 07 «3.1»·«4.2») — 과제는 표준 입력에서 EOF 까지(터미널이면 사용법 오류) · 같은 연결의 holder 에 고정한 worker-start 한 번.
+ * 프로세스는 만들었으나 과제를 못 넣었으면 그 사유와 작업자·시도 UUID 를 알린다. 결과를 모르면(응답 유실) 다시 보내지 말고 조회하라고 알린다.
+ */
+async function newWorker(paths: TermPaths, request: { name: string; kind: Extract<ReturnType<typeof newCommandKind>, { kind: "worker" }>; project?: string;
+  tty: { cols?: number; rows?: number }; cwd: string | number | boolean | undefined }, input: TermCommandInput): Promise<number> {
+  const brief = await readStdin(input.io.stdin, true);
+  checkWorkerBrief(brief);
+  const { kind } = request;
+  let result: Awaited<ReturnType<typeof termRequestAfterCaps>>;
+  try {
+    result = await termRequestAfterCaps(paths, { start: false }, (caps) => {
+      if (!caps || !supportsWorkerV1(caps)) {
+        throw new TermError("TERM_MAIL_UNSUPPORTED", "The running term daemon or holder does not support coordinator delegation yet; no worker was started.");
+      }
+      return { op: "worker-start", holder: caps.holder, parentInstance: kind.parent, taskId: kind.task, name: request.name, tool: kind.tool, brief,
+        ...(typeof request.cwd === "string" ? { cwd: resolve(request.cwd) } : {}), ...(request.project ? { project: request.project } : {}),
+        ...(kind.after !== undefined ? { after: kind.after } : {}), ...request.tty };
+    });
+  } catch (error) {
+    if (error instanceof TermError && resultUnknown(error.code)) {
+      throw new TermError(error.code, `${error.message} The worker may or may not have started — do not run this again; check \`ainecto term mail status\` for task ${kind.task}.`);
+    }
+    throw error;
+  }
+  if (!result.daemon) throw new TermError("TERM_MAIL_NOT_IN_SESSION", "No term holder is running, so this command is not inside a coordinator session.");
+  const data = result.data as { instance?: string; attemptId?: string; dispatch?: { state?: string; code?: string } };
+  const state = data.dispatch?.state;
+  return print(input, data, state === "submitted"
+    ? `Started ${request.name} (${data.instance}) for task ${kind.task}; the task was typed in (attempt ${data.attemptId}).`
+    : `Started ${request.name} (${data.instance}) for task ${kind.task}, but the task was not delivered (${state}${data.dispatch?.code ? `: ${data.dispatch.code}` : ""}). `
+      + `Attempt ${data.attemptId} keeps the worker; see \`ainecto term mail status --attempt ${data.attemptId}\`.`);
 }
 
 /** --project — AiNecto 프로젝트 UUID(웹 주소의 projects/<uuid>). 대문자도 받아 소문자로(데몬은 소문자만 받는다 — protocol.ts projectField). */
@@ -153,7 +213,7 @@ function projectFlag(value: string): string {
 }
 
 async function listSessions(paths: TermPaths, argv: string[], input: TermCommandInput): Promise<number> {
-  parseArgs(argv, {});
+  splitArgs(argv, {});
   const result = await termRequest(paths, { op: "ls" }, { start: false, scope: LOCAL_SCOPE });
   const data = result.daemon ? result.data : { sessions: [] };
   const sessions = listedSessions(data);
@@ -176,7 +236,7 @@ async function listSessions(paths: TermPaths, argv: string[], input: TermCommand
 }
 
 async function waitCommand(paths: TermPaths, argv: string[], input: TermCommandInput): Promise<number> {
-  const args = parseArgs(argv, { match: "string", timeout: "count", lines: "count", scrollback: "boolean" });
+  const args = splitArgs(argv, { match: "string", timeout: "count", lines: "count", scrollback: "boolean" });
   const ref = singleName(args.positionals, "term wait <uuid|name> --match REGEX [--timeout SECONDS]");
   if (typeof args.flags.match !== "string") {
     throw usage("term wait <uuid|name> --match REGEX [--timeout SECONDS]");
@@ -278,7 +338,7 @@ async function attach(paths: TermPaths, ref: string, io: CliIO): Promise<number>
 /** 내부 명령(term daemon · term holder) — 띄운 쪽이 detached 로 띄운다. `--ready-fd` 로 준비 한 줄을 돌려준다. */
 async function residentCommand(paths: TermPaths, argv: string[],
   run: (options: { paths: TermPaths; version: string; ready: (readiness: DaemonReadiness) => void; compute?: string }) => Promise<number>): Promise<number> {
-  const args = parseArgs(argv, { "ready-fd": "count" });
+  const args = splitArgs(argv, { "ready-fd": "count" });
   const readyFd = countFlag(args.flags["ready-fd"]);
   let channelOpen = readyFd !== undefined;
   /** 준비 한 줄 — 채널은 한 번만 쓰고 닫는다. 띄운 쪽이 떠났으면 쓰기가 실패하고(EPIPE) 그 오류를 부른 쪽이 다룬다. */
@@ -355,53 +415,6 @@ export function stringEnv(source: NodeJS.ProcessEnv = process.env, platform?: No
     }
   }
   return env;
-}
-
-type FlagKind = "string" | "count" | "boolean";
-
-interface ParsedTermArgs {
-  positionals: string[];
-  flags: Record<string, string | number | boolean | undefined>;
-  /** `--` 뒤 — 명령·글자 그대로. */
-  afterDashes: string[];
-}
-
-function parseArgs(argv: string[], spec: Record<string, FlagKind>): ParsedTermArgs {
-  const result: ParsedTermArgs = { positionals: [], flags: {}, afterDashes: [] };
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index] ?? "";
-    if (arg === "--") {
-      result.afterDashes = argv.slice(index + 1);
-      break;
-    }
-    if (!arg.startsWith("--")) {
-      result.positionals.push(arg);
-      continue;
-    }
-    const flag = arg.slice(2);
-    const kind = spec[flag];
-    if (!kind) {
-      throw new TermError("TERM_USAGE", `Unknown option ${arg}. To pass it on, put it after --.`);
-    }
-    if (kind === "boolean") {
-      result.flags[flag] = true;
-      continue;
-    }
-    const value = argv[++index];
-    if (value === undefined) {
-      throw new TermError("TERM_USAGE", `${arg} requires a value.`);
-    }
-    if (kind === "count") {
-      const count = Number(value);
-      if (!Number.isInteger(count) || count < 1) {
-        throw new TermError("TERM_USAGE", `${arg} must be a positive whole number.`);
-      }
-      result.flags[flag] = count;
-    } else {
-      result.flags[flag] = value;
-    }
-  }
-  return result;
 }
 
 function singleName(positionals: string[], usageText: string): string {

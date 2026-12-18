@@ -375,6 +375,35 @@ export async function processTable(pid: number | undefined, timeoutMs: number, p
   });
 }
 
+/**
+ * 그 프로세스의 제어 터미널(term 우편함 07 «5.1» 4 — 사람 전용 결정·검토의 소유자 확인). 표준 입력이 파이프여도 제어 터미널로 본다.
+ *   macOS : `ps -o tty= -p <pid>`(C 로캘) — «??» 는 없음.
+ *   Linux : `/proc/<pid>/stat` 의 tty_nr(7번째 칸) — 0 은 없음.
+ *   그 밖(Windows 등): 확인할 수단이 없다 → 실패.
+ * ok 이고 terminal 이 없으면 제어 터미널이 없는 프로세스다.
+ */
+export async function controllingTerminal(pid: number, timeoutMs: number, platform: NodeJS.Platform = process.platform):
+  Promise<{ ok: true; terminal?: string } | { ok: false; reason: string }> {
+  if (platform === "linux") {
+    try {
+      const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+      const tty = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[4];
+      if (tty === undefined || !/^-?\d+$/.test(tty)) return { ok: false, reason: `cannot read the terminal of pid ${pid}` };
+      return tty === "0" ? { ok: true } : { ok: true, terminal: `tty:${tty}` };
+    } catch (error) {
+      return { ok: false, reason: `cannot read /proc/${pid}/stat (${errorText(error)})` };
+    }
+  }
+  if (platform !== "darwin") return { ok: false, reason: `the controlling terminal cannot be checked on ${platform}` };
+  return await new Promise((resolve) => {
+    execFile("ps", ["-o", "tty=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C" }, timeout: timeoutMs }, (error, stdout) => {
+      const tty = String(stdout).trim();
+      if (error || tty === "") resolve({ ok: false, reason: `ps failed for pid ${pid} (${error?.code ?? error?.signal ?? "no row"})` });
+      else resolve(tty === "??" ? { ok: true } : { ok: true, terminal: tty });
+    });
+  });
+}
+
 /** 터미널 관점의 프로세스 한 줄 — 프로세스 그룹·그 터미널의 전경 그룹(tpgid)·생성 시점·실행 파일. 명령행 인자는 읽지 않는다. */
 export interface TtyProcess {
   pid: number;

@@ -3,8 +3,9 @@ import { stat } from "node:fs/promises";
 import { unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { ensurePrivateDir, isNodeError, writePrivateFileAtomic } from "../fs/privateFiles";
-import { endedFromOutside } from "../os/launch";
-import { matchCaller, processStarted, type LineageEntry } from "./caller";
+import { controllingTerminal, endedFromOutside, resolveCommand } from "../os/launch";
+import { checkAgyRules, disposeAgyRules, prepareAgyRules, type AgyRules } from "./agyRules";
+import { matchCaller, ownerPrincipal, processStarted, type LineageEntry } from "./caller";
 import { acquireDaemonLock } from "./daemonLock";
 import { DaemonLog } from "./daemonLog";
 import { errorCode, errorMessage, TermError } from "./errors";
@@ -21,18 +22,23 @@ import {
   RETRY_CODE,
   sameOwner,
   type EndedRecord,
+  type OwnerProof,
   type SessionOwner,
   type EndReason,
   type TermClientMessage,
   type TermEvent,
   type TermRequest,
   type TermResponse,
+  type TermWorkerRequestBody,
 } from "./protocol";
 import { assertSessionName } from "./sessionName";
 import { mailReasonOf, type MailResult, type MailView } from "./mailView";
 import { ComputeSlot } from "./computeSlot";
 import { runningImage, sweepHolderImages } from "./holderImage";
-import { TermSession, type InputOrigin, type SessionCompute, type SessionSink } from "./session";
+import { TermSession, type InputOrigin, type SessionCompute, type SessionSink, type SessionSpec } from "./session";
+import { planMainLaunch, type TermAgentTool } from "./termRules";
+import { WorkerDesk, type DeskContext } from "./workerDesk";
+import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 
 /** 종류 칸 전 CLI 가 PC 연결을 만들려 할 때 — 그 CLI 가 이 문장을 그대로 보인다. */
 const LEGACY_PC_CREATE = "This AiNecto CLI is too old to connect this PC to the updated AiNecto terminal service — "
@@ -220,6 +226,22 @@ class Holder {
   private readonly processStarts = new WeakMap<TermSession, { pid: number; probe: Promise<{ started?: string; reason?: string }> }>();
   /** 책을 못 읽은 동안 ack 한 instance — 다시 읽은 파일에서 되살리지 않는다. */
   private readonly endedAcked = new Set<string>();
+  /** 07 장부 — 작업 슬롯·시도·작업자 수명·총괄 결과 참조(메모리만). */
+  private readonly desk = new WorkerDesk({
+    live: (instance) => [...this.sessions.values()].find((session) => session.instance === instance),
+    caller: (lineage) => this.mailCaller(lineage),
+    nameTaken: (name) => this.sessions.has(name) || this.starting.has(name) || this.manifest.some((entry) => entry.name === name),
+    claimName: (name) => this.starting.add(name),
+    releaseName: (name) => this.starting.delete(name),
+    spawnWorker: (main, spec, beforeSpawn) => this.spawnSession({ name: spec.name, cwd: spec.cwd, command: [spec.tool], createdAt: new Date().toISOString(),
+      kind: "user", ...(spec.project !== undefined ? { project: spec.project } : {}) }, main.spec.env, spec.cols, spec.rows, main.owner,
+    { launch: spec.launch, role: "sub", rules: spec.rules, beforeSpawn }),
+    discard: (worker) => this.killSession(worker),
+    owner: (proof, caller) => this.ownerCheck(proof, caller),
+    changed: () => this.notifySessions(),
+  });
+  /** agy 총괄의 임시 정의(07 «6.1») — 그 총괄이 실제로 끝나면 지운다. */
+  private readonly agyRules = new Map<string, AgyRules>();
   private resolveFinished: (code: number) => void = () => undefined;
   private ipc: IpcAddress | undefined;
   readonly finished = new Promise<number>((resolve) => {
@@ -309,6 +331,7 @@ class Holder {
     });
     this.connections.add(connection);
     socket.on("close", () => {
+      connection.gone.abort();
       this.connections.delete(connection);
       this.listWatchers.delete(connection);
       for (const [key, ticket] of this.mailTickets) {
@@ -338,6 +361,16 @@ class Holder {
     if (holder !== this.info.holder) {
       throw new TermError("TERM_HOLDER_CHANGED", "The term holder changed since this CLI looked; nothing was stopped. Try again.");
     }
+  }
+
+  /** 세션 하나를 끝낸다 — kill 요청과 07 작업자 폐기(만들었으나 배정하지 못함)가 같은 길. */
+  private killSession(session: TermSession): void {
+    if (this.sessions.get(session.name) === session) this.sessions.delete(session.name);
+    // ★표에서 먼저 뺀다 — 뒤따르는 PTY 끝(sessionEnded)은 current 가 아니라 두 번째 기록을 만들지 않는다.
+    this.recordEnd(session, "killed");
+    session.kill();
+    this.updateManifest((entries) => entries.filter((item) => item.instance !== session.instance));
+    this.notifySessions();
   }
 
   /** 모든 세션을 끝낸다(끝 기록 · 매니페스트 비움) — 끝낸 이름들. */
@@ -507,7 +540,8 @@ class Holder {
         return { data: session.info() };
       }
       case "ls":
-        return { data: { sessions: [...this.sessions.values()].filter((session) => this.visible(connection, session.owner)).map((session) => session.info()),
+        return { data: { sessions: [...this.sessions.values()].filter((session) => this.visible(connection, session.owner))
+          .map((session) => ({ ...session.info(), ...this.desk.listing(session) })),
           ended: this.ended.filter((record) => this.visible(connection, record.owner)) } };
       case "listed-to": {
         // 묶인 세션은 수신처가 아니라 소유자로 끝 기록이 간다 — 수신처를 적지 않는다(05a).
@@ -566,12 +600,7 @@ class Holder {
       }
       case "kill": {
         const session = this.session(connection, request.name, request.instance);
-        this.sessions.delete(request.name);
-        // ★표에서 먼저 뺀다 — 뒤따르는 PTY 끝(sessionEnded)은 current 가 아니라 두 번째 기록을 만들지 않는다.
-        this.recordEnd(session, "killed");
-        session.kill();
-        this.updateManifest((entries) => entries.filter((item) => item.instance !== session.instance));
-        this.notifySessions();
+        this.killSession(session);
         return { data: { name: request.name, instance: session.instance, killed: true } };
       }
       case "kill-server": {
@@ -671,7 +700,107 @@ class Holder {
         return { data: (await this.mailCaller(request.caller)).mailbox.ack(request.receipt) };
       case "mail-action":
         return { data: await this.mailAction(connection, request) };
+      // 총괄의 직접 위임(term 우편함 07) — CLI 가 본 holder 일 때만. 판정·전이는 07 장부(workerDesk) 한 곳.
+      case "rules-new":
+        this.assertHolder(request.holder);
+        return { data: await this.rulesNew(connection, request) };
+      case "worker-start":
+        this.assertHolder(request.holder);
+        return { data: await this.desk.start(request, this.deskContext(connection, request)) };
+      case "worker-continue":
+        this.assertHolder(request.holder);
+        return { data: await this.desk.continueTask(request, this.deskContext(connection, request)) };
+      case "worker-dispatch":
+        this.assertHolder(request.holder);
+        return { data: await this.desk.redispatch(request, this.deskContext(connection, request)) };
+      case "worker-status":
+        this.assertHolder(request.holder);
+        return { data: await this.desk.status(request, this.deskContext(connection, request)) };
+      case "worker-question":
+        this.assertHolder(request.holder);
+        return { data: await this.desk.question(request, this.deskContext(connection, request)) };
+      case "worker-done":
+        this.assertHolder(request.holder);
+        return { data: await this.desk.done(request, this.deskContext(connection, request)) };
+      case "worker-decide":
+        this.assertHolder(request.holder);
+        return { data: await this.desk.decide(request, this.deskContext(connection, request)) };
+      case "worker-review":
+        this.assertHolder(request.holder);
+        return { data: await this.desk.review(request, this.deskContext(connection, request)) };
     }
+  }
+
+  /** 07 요청 맥락 — 요청 id·바깥이 잰 호출자·소유자·응답 기한(없으면 지금부터)·연결 끊김·넣기 출처. */
+  private deskContext(connection: HolderConnection, request: TermWorkerRequestBody & { id: string }): DeskContext {
+    const deadline = request.deadline ?? Date.now() + DAEMON_RESPONSE_TIMEOUT_MS;
+    return { requestId: request.id, ...(request.caller ? { caller: request.caller } : {}), ...("owner" in request && request.owner ? { owner: request.owner } : {}),
+      deadline, signal: connection.gone.signal, origin: (checkNo) => this.origin(connection, deadline, checkNo) };
+  }
+
+  /**
+   * 표준 새 실행(term 우편함 07 «3.1»·«6.1») — 관리 PTY 밖에서 연 사용자 세션임을 확인했을 때만 총괄 시작문을 붙인다(Claude·Codex·agy 통로).
+   * 확인 불가·충돌·미지원이면 원래 도구 한 단어의 plain 으로 한 번만 연다. 매니페스트에는 원래 명령만 — restore 는 역할 없는 일반 세션이다.
+   */
+  private async rulesNew(connection: HolderConnection, request: Extract<TermRequest, { op: "rules-new" }>): Promise<Record<string, unknown>> {
+    assertSessionName(request.name);
+    const outside = request.caller !== undefined && await this.outsideSessions(request.caller);
+    let agy: AgyRules | undefined;
+    if (request.tool === "agy" && outside) {
+      try {
+        agy = await prepareAgyRules();
+      } catch (error) {
+        this.log.write({ event: "agy_rules_error", name: request.name, message: errorMessage(error) });
+      }
+    }
+    try {
+      if (agy) await checkAgyRules(agy);
+    } catch (error) {
+      this.log.write({ event: "agy_rules_error", name: request.name, message: errorMessage(error) });
+      await disposeAgyRules(agy!);
+      agy = undefined;
+    }
+    // Codex 의 사용자 developer_instructions 확인(config/read)은 아직 없다 — 확인 불가라 원래 도구로 연다(07d 실기 확인 몫).
+    const plan = planMainLaunch(request.tool, { outside, codexSetting: "unknown", ...(agy ? { agy } : {}) });
+    const entry: ManifestEntry = { name: request.name, cwd: request.cwd, command: [request.tool], createdAt: new Date().toISOString(),
+      ...(request.project !== undefined ? { project: request.project } : {}), kind: "user" };
+    const viewer = this.viewer(connection);
+    let session: TermSession;
+    try {
+      session = await this.startSession(entry, request.env, request.cols, request.rows, viewer === "all" ? undefined : viewer,
+        { launch: plan.argv, role: plan.rules.role === "main" ? "main" : "plain", rules: plan.rules });
+    } catch (error) {
+      if (agy) await disposeAgyRules(agy);
+      throw error;
+    }
+    if (agy && plan.rules.role === "main") this.agyRules.set(session.instance, agy);
+    else if (agy) await disposeAgyRules(agy);
+    if (session.role === "main") this.desk.adoptMain(session);
+    this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), { ...entry, instance: session.instance }]);
+    this.log.write({ event: "rules_new", name: request.name, tool: request.tool, role: plan.rules.role,
+      ...(plan.rules.role === "plain" ? { reason: plan.rules.reason } : {}) });
+    return { ...session.info(), rules: plan.rules };
+  }
+
+  /** 호출자 계보가 어느 관리 PTY(등록된 세션·만드는 중)와도 겹치지 않는가 — 겹치거나 판정이 애매하면 거짓(새 총괄 권한을 주지 않는다). */
+  private async outsideSessions(caller: LineageEntry[]): Promise<boolean> {
+    if (this.starting.size > 0) return false;
+    const pids = new Set([...this.sessions.values()].map((session) => session.info().pid));
+    return !caller.some((step) => pids.has(step.pid));
+  }
+
+  /**
+   * 사람 전용 op 의 소유자 확인(07 «5.1» 4) — 바깥이 붙인 확인 결과가 이 holder 의 OS 주체·연결 상대(계보 첫 칸)와 맞고, 계보가 관리 PTY 와 겹치지 않고,
+   * 제어 터미널이 어느 관리 PTY 의 터미널도 아닐 때만. 아니면 TERM_OWNER_REQUIRED.
+   */
+  private async ownerCheck(proof: OwnerProof | undefined, caller: LineageEntry[] | undefined): Promise<void> {
+    const refuse = (why: string): TermError => new TermError("TERM_OWNER_REQUIRED", `Only you, in your own terminal outside term sessions, can do this (${why}); nothing was changed.`);
+    if (!proof || !caller) throw refuse("the term daemon did not confirm who is calling");
+    if (proof.principal !== ownerPrincipal()) throw refuse("another OS user");
+    if (caller[0]?.pid !== proof.pid || caller[0]?.started !== proof.started) throw refuse("the caller changed while it was checked");
+    if (!(await this.outsideSessions(caller))) throw refuse("it runs inside a term session");
+    const terminals = await Promise.all([...this.sessions.values()].map((session) => controllingTerminal(session.info().pid, DAEMON_RESPONSE_TIMEOUT_MS)));
+    if (terminals.some((tty) => !tty.ok || tty.terminal === proof.terminal)) throw refuse("its terminal is, or could not be told apart from, a term session");
   }
 
   /**
@@ -815,35 +944,48 @@ class Holder {
    * 세션을 띄우는 곳은 여기 하나(new·restore). ★이름은 첫 await «전에» 확보한다 — 검사와 등록 사이에 같은 이름의
    * 다른 요청이 끼어 PTY 를 둘 띄우지 못하게(리뷰 #81 T1). 실패하면 확보를 푼다.
    */
-  private async startSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number, owner?: SessionOwner): Promise<TermSession> {
+  private async startSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number, owner?: SessionOwner,
+    role?: SessionRoleLaunch): Promise<TermSession> {
     if (this.sessions.has(entry.name) || this.starting.has(entry.name)) {
       throw new TermError("TERM_SESSION_EXISTS",
         `A session named "${entry.name}" already exists. Open it with \`ainecto term attach ${entry.name}\`, or choose another name.`);
     }
     this.starting.add(entry.name);
     try {
-      await assertDirectory(entry.cwd);
-      const computing: SessionCompute = {
-        module: () => this.compute.module,
-        failed: (what, error) => this.log.write({ event: "compute_error", what: `${entry.name}: ${what}`, message: errorMessage(error) }),
-      };
-      const session = await TermSession.start(
-        { ...entry, env, cols, rows },
-        (ended, exitCode, signal) => this.sessionEnded(ended, exitCode, signal),
-        computing,
-      );
-      // 소유자는 등록 «전에» — 목록에 일반 세션으로 잠깐이라도 보이지 않게(05a). 요청을 받은 링크의 소유자다.
-      session.owner = owner;
-      // 묶인 세션의 우편 건수가 바뀌면 목록 구독자(웹 다리)에 알린다 — 출력이 없어도 웹 건수가 따라간다(05c).
-      if (owner !== undefined) session.onMailChange = () => this.notifySessions();
-      this.sessions.set(entry.name, session);
-      void this.processStart(session, session.info().pid);
-      this.notifySessions();
-      this.log.write({ event: "session_start", name: entry.name, pid: session.info().pid, cwd: entry.cwd, shell: entry.command === null });
-      return session;
+      return await this.spawnSession(entry, env, cols, rows, owner, role);
     } finally {
       this.starting.delete(entry.name);
     }
+  }
+
+  /** 이름을 확보한 뒤 띄워 표에 등록한다(startSession · 07 작업자). role = 07 실행 배열·역할·시작문·띄우기 직전 재확인. */
+  private async spawnSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number, owner?: SessionOwner,
+    role?: SessionRoleLaunch): Promise<TermSession> {
+    await assertDirectory(entry.cwd);
+    if (role?.role === "sub" && resolveCommand(entry.command![0]!, env) === undefined) {
+      throw new TermError("TERM_BAD_REQUEST", `${entry.command![0]} was not found on this session's PATH; no worker was started.`);
+    }
+    const computing: SessionCompute = {
+      module: () => this.compute.module,
+      failed: (what, error) => this.log.write({ event: "compute_error", what: `${entry.name}: ${what}`, message: errorMessage(error) }),
+    };
+    const { beforeSpawn, ...launch } = role ?? {};
+    const session = await TermSession.start(
+      { ...entry, env, cols, rows, ...launch },
+      (ended, exitCode, signal) => this.sessionEnded(ended, exitCode, signal),
+      computing,
+      undefined,
+      beforeSpawn,
+    );
+    // 소유자는 등록 «전에» — 목록에 일반 세션으로 잠깐이라도 보이지 않게(05a). 요청을 받은 링크의 소유자다.
+    session.owner = owner;
+    // 묶인 세션의 우편 건수가 바뀌면 목록 구독자(웹 다리)에 알린다 — 출력이 없어도 웹 건수가 따라간다(05c).
+    if (owner !== undefined) session.onMailChange = () => this.notifySessions();
+    this.sessions.set(entry.name, session);
+    void this.processStart(session, session.info().pid);
+    this.notifySessions();
+    this.log.write({ event: "session_start", name: entry.name, pid: session.info().pid, cwd: entry.cwd, shell: entry.command === null, role: session.role });
+    return session;
   }
 
   /**
@@ -852,6 +994,13 @@ class Holder {
    * 남긴다. kill 로 지운 세션은 이미 표에 없다.
    */
   private sessionEnded(session: TermSession, exitCode: number, signal: number): void {
+    // ★07 — current 검사 «앞에서» 인스턴스별로(kill 로 표에서 먼저 빠진 작업자·총괄도 실제 끝에서 한 번).
+    this.desk.ended(session);
+    const agy = this.agyRules.get(session.instance);
+    if (agy) {
+      this.agyRules.delete(session.instance);
+      void disposeAgyRules(agy).catch((error: unknown) => this.log.write({ event: "agy_rules_error", name: session.name, message: errorMessage(error) }));
+    }
     const current = this.sessions.get(session.name) === session;
     const kept = current && endedFromOutside(exitCode, signal);
     if (current) {
@@ -986,6 +1135,8 @@ class HolderConnection implements SessionSink {
   outer: string | undefined;
   /** 접근 범위(05a) — "local"(로컬 명령) · 다리 표 · 없음(일반 세션만). 연결마다 한 번 정한다(join). */
   scope: "local" | { token: string } | undefined;
+  /** 연결이 끊기면 abort — 07 첫 제출의 준비 대기가 본문 전에 그친다. */
+  readonly gone = new AbortController();
   private readonly decoder = new LineDecoder();
 
   constructor(
@@ -1052,6 +1203,9 @@ async function assertDirectory(path: string): Promise<void> {
   throw new TermError("TERM_BAD_CWD", `${path} is not a directory.`);
 }
 
+/** 07 실행 — 실행 배열·역할·시작문과 띄우기 직전 재확인. */
+type SessionRoleLaunch = Pick<SessionSpec, "launch" | "role" | "rules"> & { beforeSpawn?: () => void };
+
 /** 우편 표 열쇠 — (세션 인스턴스, 웹 채널). */
 function mailTicketKey(instance: string, channel: string): string {
   return `${instance}\u0000${channel}`;
@@ -1078,7 +1232,15 @@ export function requestMeta(request: TermRequest): { name?: string; textLength?:
     case "label":
       return { name: request.name, textLength: request.label.length };
     case "mail-send":
+    case "worker-question":
+    case "worker-done":
       return { textLength: request.body.length };
+    case "rules-new":
+      return { name: request.name };
+    case "worker-start":
+      return { name: request.name, textLength: request.brief.length };
+    case "worker-continue":
+      return { textLength: request.brief.length };
     default:
       return {};
   }

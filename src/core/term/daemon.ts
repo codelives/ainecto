@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { createServer, type Server, type Socket } from "node:net";
 import { ensurePrivateDir, isNodeError } from "../fs/privateFiles";
 import { stuckProcessHint } from "../os/launch";
-import { callerLineage, type LineageEntry } from "./caller";
+import { callerLineage, ownerProof, type LineageEntry } from "./caller";
 import { spawnResident, TermClient } from "./client";
 import { acquireOuterStartLock } from "./daemonLock";
 import { DaemonLog } from "./daemonLog";
@@ -30,6 +30,7 @@ import {
   encodeLine,
   isInputRequest,
   isMailRequest,
+  isWorkerRequest,
   LineDecoder,
   parseClientMessage,
   parseDaemonMessage,
@@ -39,6 +40,7 @@ import {
   type TermRequest,
   type TermRequestBody,
   type TermResponse,
+  type TermWorkerRequestBody,
 } from "./protocol";
 
 export type { DaemonReadiness } from "./holder";
@@ -554,6 +556,10 @@ class CliLink {
           this.forwardMail(request, startedAt);
           return true;
         }
+        if (isWorkerRequest(request)) {
+          this.forwardWorker(request, startedAt);
+          return true;
+        }
         break;
     }
     if (request.op === "unlock" && this.outer.holder.talk.unlock === undefined) {
@@ -593,10 +599,28 @@ class CliLink {
   }
 
   /**
-   * 호출자 계보를 덮어써 보낸다 — 우편(04)과 다리 주체 등록(remote-link · 05a)이 같은 길. CLI 가 실은 caller 는 버리고, 확인하지 못하면
-   * 보내지 않고 거절한다.
+   * 총괄의 직접 위임(term 우편함 07 · 설계 «4.1»·«5.1») — ★holder 가 그 op 를 모르면 보내지 않고 거절한다(미실행 확정). 응답 기한을 싣고(구 CLI 면 지금부터),
+   * 호출자 계보를 덮어쓰고, 사람 전용 op(결정·검토·--owner 조회)에는 소유자 확인 결과를 붙인다. CLI 가 실은 caller·owner 는 버린다.
+   * rules-new 는 계보를 못 재도 보낸다 — holder 가 원래 도구의 plain 으로 연다(새 총괄 권한 없음).
    */
-  private forwardWithCaller(request: (TermMailRequestBody | Extract<TermRequestBody, { op: "remote-link" }>) & { id: string }, startedAt: number): void {
+  private forwardWorker(request: TermWorkerRequestBody & { id: string }, startedAt: number): void {
+    if (this.outer.holder.talk[request.op] === undefined) {
+      this.reply(request, { id: request.id, ok: false, error: { code: "TERM_MAIL_UNSUPPORTED", message: "The running term holder is older than coordinator "
+        + "delegation; nothing was started or changed. It is replaced when no session needs it." } }, startedAt);
+      return;
+    }
+    const person = request.op === "worker-decide" || request.op === "worker-review" || (request.op === "worker-status" && request.query.ownerMain !== undefined);
+    const { owner: _owner, ...rest } = request as TermWorkerRequestBody & { id: string; owner?: unknown };
+    this.forwardWithCaller(stampDeadline(rest as TermWorkerRequestBody & { id: string }, startedAt + DAEMON_RESPONSE_TIMEOUT_MS), startedAt,
+      { person, optional: request.op === "rules-new" });
+  }
+
+  /**
+   * 호출자 계보를 덮어써 보낸다 — 우편(04)·다리 주체 등록(remote-link · 05a)·07 전용 op 가 같은 길. CLI 가 실은 caller 는 버리고, 확인하지 못하면
+   * 보내지 않고 거절한다(optional 이면 caller 없이 보낸다). person 이면 소유자 확인 결과(owner)를 덧붙인다 — 못 하면 거절.
+   */
+  private forwardWithCaller(request: (TermMailRequestBody | TermWorkerRequestBody | Extract<TermRequestBody, { op: "remote-link" }>) & { id: string },
+    startedAt: number, mode: { person?: boolean; optional?: boolean } = {}): void {
     this.pending.set(request.id, { op: request.op, startedAt });
     this.outer.began();
     // 연결 상대가 살아 있을 때 바로 잰다 — 결과는 줄의 차례가 왔을 때 쓴다(거절도 값으로 받아 둔다: 처리되지 않은 거절이 바깥을 죽이지 않게).
@@ -608,13 +632,28 @@ class CliLink {
       const checked = await lineage;
       // 조회하는 사이 CLI 가 떠났으면(close 가 pending 을 비움) holder 에 보내지 않는다 — 판정한 연결이 아직 그 연결일 때만.
       if (!this.pending.has(request.id)) return undefined;
+      if ("caller" in checked && mode.person) {
+        try {
+          return JSON.stringify({ ...request, caller: checked.caller, owner: await ownerProof(checked.caller) });
+        } catch (error) {
+          if (this.pending.delete(request.id)) {
+            this.outer.ended();
+            this.reply(request, { id: request.id, ok: false, error: { code: errorCode(error), message: errorMessage(error) } }, startedAt);
+          }
+          return undefined;
+        }
+      }
       if ("caller" in checked) return JSON.stringify({ ...request, caller: checked.caller });
+      if (mode.optional) {
+        const { caller: _caller, ...bare } = request as typeof request & { caller?: unknown };
+        return JSON.stringify(bare);
+      }
       if (this.pending.delete(request.id)) {
         this.outer.ended();
         this.reply(request, { id: request.id, ok: false, error: { code: errorCode(checked.error), message: errorMessage(checked.error) } }, startedAt);
       }
       return undefined;
-    });
+    }, request);
   }
 
   /**
@@ -623,7 +662,7 @@ class CliLink {
    *   와서 RETRY 를 또 받는다(holder 가 막 끝나 이 바깥이 아직 임대 끊김을 못 본 사이 — 마지막 kill 과 new 의 경합 · CLI RETRY 상한 3).
    */
   private forward(next: string | (() => Promise<string | undefined>), request?: TermRequest): void {
-    const deadline = request !== undefined && isInputRequest(request) ? request.deadline : undefined;
+    const deadline = request !== undefined && (isInputRequest(request) || isWorkerRequest(request)) ? request.deadline : undefined;
     this.chain = this.chain
       .then(async () => {
         const line = typeof next === "string" ? next : await next();

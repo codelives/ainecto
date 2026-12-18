@@ -42,6 +42,19 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "local-join": [],
   /** 웹 우편 조작(term 우편함 05c) — 이 op 와 read.channel 을 모두 아는 holder 에만 원격 다리가 mailV1 을 알린다. */
   "mail-action": ["name", "instance", "channel", "action", "opId", "revision", "check", "droppableCount", "deadline"],
+  /**
+   * 총괄의 직접 위임(term 우편함 07) — caller 는 바깥이 확인해 싣는 호출자 계보, owner 는 사람 전용 op 에 바깥이 붙이는 소유자 확인 결과,
+   * holder 는 CLI 가 기능 묻기로 본 holder uuid(다르면 거절). 바깥·holder 가 모두 알고 바깥이 workerV1 을 알릴 때만 CLI 가 쓴다({@link supportsWorkerV1}).
+   */
+  "rules-new": ["holder", "name", "cwd", "tool", "env", "cols", "rows", "project", "caller", "deadline"],
+  "worker-start": ["holder", "parentInstance", "taskId", "name", "tool", "brief", "cwd", "project", "after", "cols", "rows", "caller", "deadline"],
+  "worker-continue": ["holder", "taskId", "attemptId", "brief", "caller", "deadline"],
+  "worker-dispatch": ["holder", "attemptId", "version", "caller", "deadline"],
+  "worker-status": ["holder", "query", "caller", "owner", "deadline"],
+  "worker-question": ["holder", "to", "seq", "attemptId", "body", "caller", "deadline"],
+  "worker-done": ["holder", "to", "seq", "attemptId", "outcome", "body", "caller", "deadline"],
+  "worker-decide": ["holder", "parentInstance", "mailId", "action", "caller", "owner", "deadline"],
+  "worker-review": ["holder", "attemptId", "decision", "caller", "owner", "deadline"],
   /** attach 흐름 줄(id 없음). */
   in: ["d"],
   resize: ["cols", "rows"],
@@ -105,6 +118,31 @@ export interface OuterCaps {
    * 바깥 자신이 읽는 말(이 판의 {@link HOLDER_TALK}) — 바깥은 모르는 op 줄에 연결을 끊는다. 칸이 없으면 05a 전 바깥(새 op 를 보내지 않는다).
    */
   outerTalk?: Record<string, string[]>;
+  /**
+   * 총괄의 직접 위임 표지(term 우편함 07) — 바깥이 호출자 판정·기한·전용 op 를 처리하고 실제 holder 말이 완전할 때만 true. 기본 미지원(Ryan 12-17).
+   * holder 목록만으로는 구 바깥의 전달 능력을 보증하지 못하므로 바깥이 따로 알린다.
+   */
+  workerV1?: true;
+  /** agy 총괄 임시 정의 선택 표시(07 «6.1») — 총괄 agy 에만 쓴다. 작업자·다른 도구의 판정에는 넣지 않는다. 기본 미지원. */
+  agyMainV1?: true;
+}
+
+/** 07 작업자 경로가 기대는 op — 03 제출·잠금 해제·확인 번호, 04 우편, 07 전용 op 전부(설계 07 «4.1» 2). 칸은 이 CLI 의 {@link HOLDER_TALK} 그대로. */
+const WORKER_REQUIRED = ["submit", "unlock", "send", "key", "mail-status", "mail-send", "mail-check", "mail-ack", "rules-new", "worker-start",
+  "worker-continue", "worker-dispatch", "worker-status", "worker-question", "worker-done", "worker-decide", "worker-review"] as const;
+
+/** 이 조합에서 07 작업자 경로를 쓸 수 있나 — 바깥 표지 + holder·바깥 말 모두에 필수 op·칸이 다 있다. 하나라도 빠지면 전용 요청을 보내지 않는다. 순수 함수. */
+export function supportsWorkerV1(caps: OuterCaps): boolean {
+  const has = (talk: Record<string, string[]> | undefined, op: string): boolean => {
+    const fields = talk?.[op];
+    return Array.isArray(fields) && fields.every((field) => typeof field === "string") && HOLDER_TALK[op]!.every((field) => fields.includes(field));
+  };
+  return caps.workerV1 === true && WORKER_REQUIRED.every((op) => has(caps.talk, op) && has(caps.outerTalk, op));
+}
+
+/** agy 총괄 시작문을 붙여도 되나 — 작업자 경로 + 선택 표시. 없으면 agy 는 원래 new 로 연다. 순수 함수. */
+export function agyMainReady(caps: OuterCaps): boolean {
+  return caps.agyMainV1 === true && supportsWorkerV1(caps);
 }
 
 /** 바깥과 holder 가 둘 다 이 op 를 아는가 — 새 op 를 보내기 전에 본다(판 번호로 짐작하지 않는다). 순수 함수. */
@@ -123,7 +161,8 @@ export function outerCaps(data: unknown): OuterCaps | undefined {
   return typeof value.outer === "string" && typeof value.version === "string" && typeof value.holder === "string"
     && typeof value.holderVersion === "string" && typeof value.holderPid === "number" && talkOk
     ? { outer: value.outer, version: value.version, holder: value.holder, holderVersion: value.holderVersion, holderPid: value.holderPid,
-      talk: talk as Record<string, string[]>, ...(outerTalkOk ? { outerTalk: outerTalk as Record<string, string[]> } : {}) }
+      talk: talk as Record<string, string[]>, ...(outerTalkOk ? { outerTalk: outerTalk as Record<string, string[]> } : {}),
+      ...(value.workerV1 === true ? { workerV1: true as const } : {}), ...(value.agyMainV1 === true ? { agyMainV1: true as const } : {}) }
     : undefined;
 }
 

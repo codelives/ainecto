@@ -1,4 +1,4 @@
-import { isEndedRecord, LineDecoder, listedSessions, parseClientMessage, sameOwner, stampDeadline, TermProtocolError } from "../src/core/term/protocol";
+import { isEndedRecord, isInputRequest, isWorkerRequest, LineDecoder, listedSessions, parseClientMessage, sameOwner, stampDeadline, TermProtocolError } from "../src/core/term/protocol";
 import { listing } from "../src/core/term/remoteSessions";
 
 describe("term line protocol", () => {
@@ -100,5 +100,62 @@ describe("term line protocol", () => {
     expect(isEndedRecord({ ...record, owner: { ...owner, subject: "" } })).toBe(false);
     expect(sameOwner(owner, { ...owner })).toBe(true);
     for (const key of ["endpoint", "userId", "subject", "pcId"] as const) expect(sameOwner(owner, { ...owner, [key]: "x" })).toBe(false);
+  });
+});
+
+describe("07 작업자 요청 — 판별 유니온 · 모르는 칸·틀린 UUID·도구 밖 단어는 효과 전 거절(설계 07 «4.2»)", () => {
+  const H = "0f088a0f-44e8-4ded-9287-39c063c919be";
+  const M = "515b0d28-c37b-4719-b5ff-58b37ec42b6f";
+  const T = "55309d5a-e24c-4f99-b012-521f252dccde";
+  const A = "fc2482af-932b-491e-9952-11ea63906744";
+  const start = { op: "worker-start", id: "1", holder: H, parentInstance: M, taskId: T, name: "audit", tool: "agy", brief: "빈 경로", deadline: 1_900_000_000_000 };
+  const parse = (value: Record<string, unknown>) => parseClientMessage(JSON.stringify(value));
+
+  it("worker-start — 필수 칸·선택 칸(cwd·project·after·크기·caller)을 읽는다", () => {
+    expect(parse(start)).toEqual(start);
+    const caller = [{ pid: 301, started: "10422" }];
+    expect(parse({ ...start, cwd: "/work", after: A, cols: 80, rows: 24, caller })).toMatchObject({ cwd: "/work", after: A, cols: 80, rows: 24, caller });
+  });
+
+  it("worker-start — 모르는 칸(check·parts·command·env·role)·도구 밖·대문자 UUID·빈 과제는 거절", () => {
+    for (const extra of [{ check: 1 }, { parts: ["x"] }, { command: ["sh"] }, { env: {} }, { role: "main" }, { owner: {} }]) {
+      expect(() => parse({ ...start, ...extra })).toThrow(TermProtocolError);
+    }
+    for (const bad of [{ tool: "bash" }, { tool: "claude --yolo" }, { parentInstance: M.toUpperCase() }, { taskId: "x" }, { name: "" }]) {
+      expect(() => parse({ ...start, ...bad })).toThrow(TermProtocolError);
+    }
+    const { holder: _holder, ...noHolder } = start;
+    expect(() => parse(noHolder)).toThrow(TermProtocolError);
+  });
+
+  it("rules-new·continue·dispatch·status·question·done·decide·review 의 모양", () => {
+    expect(parse({ op: "rules-new", id: "2", holder: H, name: "lead", cwd: "/w", tool: "codex", env: { A: "1" } })).toMatchObject({ op: "rules-new", tool: "codex" });
+    expect(parse({ op: "worker-continue", id: "3", holder: H, taskId: T, attemptId: A, brief: "다음" })).toMatchObject({ op: "worker-continue", attemptId: A });
+    expect(parse({ op: "worker-dispatch", id: "4", holder: H, attemptId: A, version: 3 })).toMatchObject({ version: 3 });
+    expect(() => parse({ op: "worker-dispatch", id: "4", holder: H, attemptId: A, version: 0 })).toThrow(TermProtocolError);
+    for (const query of [{ kind: "summary" }, { kind: "decisions" }, { kind: "attempt", attemptId: A }, { kind: "summary", ownerMain: M }]) {
+      expect(parse({ op: "worker-status", id: "5", holder: H, query })).toMatchObject({ query });
+    }
+    for (const query of [{ kind: "attempt" }, { kind: "all" }, { kind: "summary", extra: 1 }]) {
+      expect(() => parse({ op: "worker-status", id: "5", holder: H, query })).toThrow(TermProtocolError);
+    }
+    expect(parse({ op: "worker-question", id: "6", holder: H, to: M, seq: 1, attemptId: A, body: "?" })).toMatchObject({ op: "worker-question", seq: 1 });
+    expect(parse({ op: "worker-done", id: "7", holder: H, to: M, seq: 2, attemptId: A, outcome: "failed", body: "{}" })).toMatchObject({ outcome: "failed" });
+    expect(() => parse({ op: "worker-done", id: "7", holder: H, to: M, seq: 2, attemptId: A, outcome: "ok", body: "{}" })).toThrow(TermProtocolError);
+    const owner = { principal: "501", pid: 9, started: "s", terminal: "ttys003" };
+    expect(parse({ op: "worker-decide", id: "8", holder: H, parentInstance: M, mailId: A, action: { kind: "answer", body: "예" }, owner }))
+      .toMatchObject({ action: { kind: "answer", body: "예" }, owner });
+    expect(() => parse({ op: "worker-decide", id: "8", holder: H, parentInstance: M, mailId: A, action: { kind: "answer" } })).toThrow(TermProtocolError);
+    expect(parse({ op: "worker-review", id: "9", holder: H, attemptId: A, decision: "accept" })).toMatchObject({ decision: "accept" });
+    expect(() => parse({ op: "worker-review", id: "9", holder: H, attemptId: A, decision: "merge" })).toThrow(TermProtocolError);
+    expect(() => parse({ op: "worker-review", id: "9", holder: H, attemptId: A, decision: "close", owner: { principal: "501" } })).toThrow(TermProtocolError);
+  });
+
+  it("07 기한 대상은 03 입력 라우팅과 따로 — 작업자 요청에도 기한을 찍지만 입력 요청은 아니다", () => {
+    const request = { op: "worker-review" as const, holder: H, attemptId: A, decision: "close" as const };
+    expect(isWorkerRequest(request)).toBe(true);
+    expect(isInputRequest(request)).toBe(false);
+    expect(stampDeadline(request, 42)).toEqual({ ...request, deadline: 42 });
+    expect(isWorkerRequest({ op: "mail-status" })).toBe(false);
   });
 });

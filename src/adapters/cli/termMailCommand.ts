@@ -1,9 +1,13 @@
-import { termRequest } from "../../core/term/client";
+import { termRequest, termRequestAfterCaps } from "../../core/term/client";
 import { TermError } from "../../core/term/errors";
-import { encodeMailJson, type MailType } from "../../core/term/mailbox";
-import { isUuid, type TermPaths } from "../../core/term/paths";
-import type { TermMailRequestBody } from "../../core/term/protocol";
+import { supportsWorkerV1, type OuterCaps } from "../../core/term/holderTalk";
+import { MAIL_MAX_BYTES } from "../../core/term/limits";
+import { encodeMailJson, parseResultBody } from "../../core/term/mailbox";
+import type { TermPaths } from "../../core/term/paths";
+import type { TermMailRequestBody, TermRequestBody } from "../../core/term/protocol";
+import { checkWorkerBrief } from "../../core/term/termRules";
 import type { CliIO } from "./ainectoCli";
+import { parseMailCommand, type MailCommand, type ParsedTermArgs } from "./termWorkerArgs";
 
 /** 도움말 — `term` 도움말이 이 줄들을 싣는다. */
 export const TERM_MAIL_HELP_LINES: readonly string[] = [
@@ -13,55 +17,30 @@ export const TERM_MAIL_HELP_LINES: readonly string[] = [
   "  ainecto term mail ack <receipt>                           mark that mail read",
 ];
 
-/** `term mail` 의 옵션(termCommand.parseArgs 의 모양) — 작업자 전용(--needs-user·--attempt·--outcome)은 받아서 거절한다. */
+/** `term mail` 의 옵션(termWorkerArgs.splitArgs 의 모양) — 동작마다 받는 것은 termWorkerArgs.parseMailCommand 가 가른다. */
 export const TERM_MAIL_FLAGS = {
   to: "string", seq: "count", type: "string", "reply-to": "string", stdin: "boolean", "needs-user": "boolean", attempt: "string", outcome: "string",
+  decisions: "boolean", owner: "string", dismiss: "boolean", decision: "string", task: "string", version: "count",
 } as const;
-
-export interface TermMailArgs {
-  positionals: string[];
-  flags: Record<string, string | number | boolean | undefined>;
-}
 
 interface TermMailInput {
   json: boolean;
   io: CliIO;
 }
 
-const USAGE = "term mail status | send --to <uuid> --seq N --type report|question [--reply-to <mailId>] --stdin | check | ack <receipt>";
-
 /**
- * `ainecto term mail …`(term 우편함 04 · 설계 «3 CLI 명령») — 이 세션의 우편함. 네트워크·로그인 없이 같은 holder 안에서만.
- * ★«나»는 이 명령을 돌린 프로세스가 속한 세션이다 — 바깥이 운영체제에서 확인한다(이름·인자로 고르지 않는다). 본문은 표준 입력에서만 받는다.
- * 출력은 성공·--json 모두 한 줄 JSON(공통 직렬화기 encodeMailJson) — 송신자 글은 data 아래 문자열이다.
+ * `ainecto term mail …`(term 우편함 04·07 · 설계 04 «3 CLI 명령»·07 «3.2·3.3») — 이 세션의 우편함과 총괄 위임의 조회·결정·검토·재개. 네트워크·로그인 없이 같은 holder 안에서만.
+ * ★«나»는 이 명령을 돌린 프로세스가 속한 세션이다 — 바깥이 운영체제에서 확인한다(이름·인자로 고르지 않는다). 결정·검토는 사람이 자기 터미널에서(바깥이 소유자를 확인).
+ * 본문은 표준 입력에서만(수신 중 MAIL_MAX_BYTES 로 자른다). 출력은 성공·--json 모두 한 줄 JSON(공통 직렬화기 encodeMailJson) — 송신자 글은 data 아래 문자열이다.
+ * 07 op 는 바깥이 workerV1 을 알리고 holder 말이 완전할 때만 보낸다 — 아니면 보내기 전에 TERM_MAIL_UNSUPPORTED.
  */
-export async function executeTermMailCommand(paths: TermPaths, args: TermMailArgs, input: TermMailInput): Promise<number> {
-  const [action, ...rest] = args.positionals;
-  const extra = (count: number): void => {
-    if (rest.length !== count) throw usage();
-  };
-  let body: TermMailRequestBody;
-  switch (action) {
-    case "status":
-      extra(0);
-      body = { op: "mail-status" };
-      break;
-    case "check":
-      extra(0);
-      body = { op: "mail-check" };
-      break;
-    case "ack":
-      extra(1);
-      body = { op: "mail-ack", receipt: rest[0]! };
-      break;
-    case "send":
-      extra(0);
-      body = { op: "mail-send", ...sendFields(args.flags), body: await readStdin(input.io.stdin) };
-      break;
-    default:
-      throw usage();
-  }
-  const result = await termRequest(paths, body, { start: false });
+export async function executeTermMailCommand(paths: TermPaths, args: ParsedTermArgs, input: TermMailInput): Promise<number> {
+  const command = parseMailCommand(args);
+  // 07 본문은 파이프로만(터미널이면 기다리지 않고 사용법 오류) — 04 송신은 그대로.
+  const body = needsBody(command) ? await readStdin(input.io.stdin, command.op !== "mail-send") : undefined;
+  const result = command.op === "mail-check" || command.op === "mail-ack" || command.op === "mail-send"
+    ? await termRequest(paths, legacyBody(command, body), { start: false })
+    : await termRequestAfterCaps(paths, { start: false }, (caps) => workerBody(command, caps, body));
   if (!result.daemon) {
     // holder 가 없으면 이 명령이 그 세션 안일 수 없다.
     throw new TermError("TERM_MAIL_NOT_IN_SESSION", "No term holder is running, so this command is not inside a term session and has no mailbox.");
@@ -70,33 +49,61 @@ export async function executeTermMailCommand(paths: TermPaths, args: TermMailArg
   return 0;
 }
 
-function sendFields(flags: TermMailArgs["flags"]): { to: string; seq: number; type: MailType; replyTo?: string } {
-  const { to, seq, type } = flags;
-  // ★작업자 전용 — 승인된 작업자(07단위) 전에는 거절한다.
-  if (type === "done" || flags["needs-user"] === true || flags.attempt !== undefined || flags.outcome !== undefined) {
-    throw new TermError("TERM_MAIL_WORKER_ONLY", "done, --needs-user, --attempt and --outcome are for approved workers, which this CLI does not support yet. "
-      + "Send a report or a question instead.");
-  }
-  if (flags.stdin !== true || typeof seq !== "number" || (type !== "report" && type !== "question")) throw usage();
-  const replyTo = flags["reply-to"];
-  return { to: uuidFlag("--to", to), seq, type, ...(replyTo !== undefined ? { replyTo: uuidFlag("--reply-to", replyTo) } : {}) };
+/** 본문을 표준 입력에서 읽는 동작 — 04 송신 · 07 결정 질문·결과·재개 과제·사람의 답. */
+function needsBody(command: MailCommand): boolean {
+  return command.op === "mail-send" || command.op === "worker-question" || command.op === "worker-done" || command.op === "worker-continue"
+    || (command.op === "worker-decide" && command.action === "answer");
 }
 
-/** 주소는 세션 uuid 전체만 — 이름·접두어·전체 방송은 받지 않는다. 대문자는 소문자로(holder 는 소문자만 받는다). */
-function uuidFlag(flag: string, value: string | number | boolean | undefined): string {
-  const uuid = typeof value === "string" ? value.trim().toLowerCase() : "";
-  if (!isUuid(uuid)) {
-    throw new TermError("TERM_USAGE", `${flag} needs a full session or mail UUID (see \`ainecto term ls\` · \`ainecto term mail check\`), not "${String(value ?? "")}".`);
-  }
-  return uuid;
+function legacyBody(command: Extract<MailCommand, { op: "mail-check" | "mail-ack" | "mail-send" }>, body: string | undefined): TermMailRequestBody {
+  if (command.op === "mail-send") return { ...command, body: body ?? "" };
+  return command;
 }
 
-async function readStdin(stdin: NodeJS.ReadStream): Promise<string> {
+/** status(요약은 07 이 되면 역할·결정 수까지)·07 op — 이 연결이 본 holder 에 고정한다. */
+function workerBody(command: Exclude<MailCommand, { op: "mail-check" | "mail-ack" | "mail-send" }>, caps: OuterCaps | undefined,
+  body: string | undefined): TermRequestBody {
+  const supported = caps !== undefined && supportsWorkerV1(caps);
+  if (command.op === "mail-status") return supported ? { op: "worker-status", holder: caps.holder, query: { kind: "summary" } } : { op: "mail-status" };
+  if (!supported) {
+    throw new TermError("TERM_MAIL_UNSUPPORTED", "The running term daemon or holder does not support coordinator delegation yet; nothing was sent or changed.");
+  }
+  // 지원을 확인한 뒤 CLI 와 holder 가 같은 파서·검사로 본다 — 틀리면 보내지 않는다.
+  if (command.op === "worker-done") parseResultBody(body ?? "");
+  if (command.op === "worker-continue") checkWorkerBrief(body ?? "");
+  const holder = caps.holder;
+  switch (command.op) {
+    case "worker-status":
+      return { op: command.op, holder, query: command.query };
+    case "worker-question":
+      return { ...command, holder, body: body ?? "" };
+    case "worker-done":
+      return { ...command, holder, body: body ?? "" };
+    case "worker-decide":
+      return { op: command.op, holder, parentInstance: command.parentInstance, mailId: command.mailId,
+        action: command.action === "dismiss" ? { kind: "dismiss" } : { kind: "answer", body: body ?? "" } };
+    case "worker-review":
+      return { ...command, holder };
+    case "worker-continue":
+      return { ...command, holder, brief: body ?? "" };
+    case "worker-dispatch":
+      return { ...command, holder };
+  }
+}
+
+/**
+ * 표준 입력을 EOF 까지 — 받는 중에 MAIL_MAX_BYTES 를 넘으면 그 자리에서 거절한다(설계 07 «6.4»). 작업자 생성의 과제도 이것으로 읽는다.
+ * pipedOnly 면 표준 입력이 터미널일 때 키를 기다리지 않고 사용법 오류.
+ */
+export async function readStdin(stdin: NodeJS.ReadStream, pipedOnly: boolean): Promise<string> {
+  if (pipedOnly && stdin.isTTY) throw new TermError("TERM_USAGE", "Pipe the text to standard input (for example `printf '%s' \"$text\" | ainecto term …`); it is not read from the keyboard.");
   const chunks: Buffer[] = [];
-  for await (const chunk of stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8"));
+  let bytes = 0;
+  for await (const chunk of stdin) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+    bytes += buffer.length;
+    if (bytes > MAIL_MAX_BYTES) throw new TermError("TERM_MAIL_TOO_LARGE", `Standard input is over ${MAIL_MAX_BYTES} bytes; nothing was sent. Point to long material instead.`);
+    chunks.push(buffer);
+  }
   return Buffer.concat(chunks).toString("utf8");
-}
-
-function usage(): TermError {
-  return new TermError("TERM_USAGE", `Usage: ainecto ${USAGE}`);
 }

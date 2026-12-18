@@ -1,0 +1,188 @@
+import { TermError } from "../../core/term/errors";
+import { isUuid } from "../../core/term/paths";
+import type { WorkerQuery } from "../../core/term/protocol";
+import { TERM_AGENT_TOOLS, type TermAgentTool } from "../../core/term/termRules";
+
+/**
+ * `term` 명령의 인자 나누기와 07 명령 모양(term 우편함 07c · 설계 «3.1~3.3»). 순수 함수 — 데몬·표준 입력을 보지 않는다.
+ * 작업자 생성과 07 우편 명령은 엄격하다: 중복·값 누락·동작별 허용 밖 옵션·우편 명령의 `--` 뒤 자료를 거절한다. 일반 명령의 `--` 뒤 인자는 그대로 둔다.
+ */
+
+export type FlagKind = "string" | "count" | "boolean";
+
+export interface ParsedTermArgs {
+  positionals: string[];
+  flags: Record<string, string | number | boolean | undefined>;
+  /** `--` 뒤 — 명령·글자 그대로. */
+  afterDashes: string[];
+  /** 두 번 이상 나온 옵션 — 일반 명령은 나중 값을 쓰고, 엄격한 명령은 거절한다. */
+  repeated: string[];
+}
+
+export function splitArgs(argv: string[], spec: Record<string, FlagKind>): ParsedTermArgs {
+  const result: ParsedTermArgs = { positionals: [], flags: {}, afterDashes: [], repeated: [] };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] ?? "";
+    if (arg === "--") {
+      result.afterDashes = argv.slice(index + 1);
+      break;
+    }
+    if (!arg.startsWith("--")) {
+      result.positionals.push(arg);
+      continue;
+    }
+    const flag = arg.slice(2);
+    const kind = spec[flag];
+    if (!kind) {
+      throw new TermError("TERM_USAGE", `Unknown option ${arg}. To pass it on, put it after --.`);
+    }
+    if (result.flags[flag] !== undefined) result.repeated.push(arg);
+    if (kind === "boolean") {
+      result.flags[flag] = true;
+      continue;
+    }
+    const value = argv[++index];
+    if (value === undefined) {
+      throw new TermError("TERM_USAGE", `${arg} requires a value.`);
+    }
+    if (kind === "count") {
+      const count = Number(value);
+      if (!Number.isInteger(count) || count < 1) {
+        throw new TermError("TERM_USAGE", `${arg} must be a positive whole number.`);
+      }
+      result.flags[flag] = count;
+    } else {
+      result.flags[flag] = value;
+    }
+  }
+  return result;
+}
+
+const NEW_WORKER_USAGE = "term new <name> --parent <coordinatorUUID> --task <taskUUID> [--cwd DIR] [--project UUID] [--after <attemptUUID>] -- claude|codex|agy"
+  + "   (the task is read from standard input)";
+
+/** `term new` 의 갈래 — 일반(표준 도구 한 단어면 총괄 후보 tool) 또는 작업자. 이름·폴더·프로젝트는 호출하는 쪽이 읽는다. */
+export type NewCommand =
+  | { kind: "plain"; command: string[] | null; tool?: TermAgentTool }
+  | { kind: "worker"; parent: string; task: string; after?: string; tool: TermAgentTool };
+
+export function newCommandKind(args: ParsedTermArgs): NewCommand {
+  const { flags, afterDashes } = args;
+  const tool = afterDashes.length === 1 ? TERM_AGENT_TOOLS.find((item) => item === afterDashes[0]) : undefined;
+  if (flags.parent === undefined && flags.task === undefined && flags.after === undefined) {
+    const command = afterDashes.length > 0 ? afterDashes : null;
+    return tool && flags["no-rules"] !== true ? { kind: "plain", command, tool } : { kind: "plain", command };
+  }
+  // ★--parent·--task·--after 중 하나라도 있으면 작업자로 고정한다 — 일반 생성으로 떨어지지 않는다.
+  if (args.repeated.length > 0 || flags["no-rules"] === true || !tool) throw usage(NEW_WORKER_USAGE);
+  const parent = uuidFlag("--parent", flags.parent);
+  const task = uuidFlag("--task", flags.task);
+  return { kind: "worker", parent, task, ...(flags.after !== undefined ? { after: uuidFlag("--after", flags.after) } : {}), tool };
+}
+
+const MAIL_USAGE = "term mail status [--attempt <attemptUUID> | --decisions] [--owner <coordinatorUUID>] | check | ack <receipt>"
+  + " | send --to <uuid> --seq N --type report|question [--reply-to <mailId>] --stdin"
+  + " | send --to <coordinatorUUID> --seq N --type question --needs-user --attempt <attemptUUID> --stdin"
+  + " | send --to <coordinatorUUID> --seq N --type done --attempt <attemptUUID> --outcome succeeded|failed --stdin"
+  + " | decide --to <coordinatorUUID> <questionUUID> --stdin|--dismiss | review --attempt <attemptUUID> --decision accept|rework|close"
+  + " | continue --task <taskUUID> --attempt <attemptUUID> --stdin | dispatch --attempt <attemptUUID> --version N";
+
+/** `term mail` 한 동작 — 04 op 그대로 또는 07 전용 op(본문은 표준 입력에서 호출하는 쪽이 읽는다). */
+export type MailCommand =
+  | { op: "mail-status" }
+  | { op: "mail-check" }
+  | { op: "mail-ack"; receipt: string }
+  | { op: "mail-send"; to: string; seq: number; type: "report" | "question"; replyTo?: string }
+  | { op: "worker-status"; query: WorkerQuery }
+  | { op: "worker-question"; to: string; seq: number; attemptId: string }
+  | { op: "worker-done"; to: string; seq: number; attemptId: string; outcome: "succeeded" | "failed" }
+  | { op: "worker-decide"; parentInstance: string; mailId: string; action: "answer" | "dismiss" }
+  | { op: "worker-review"; attemptId: string; decision: "accept" | "rework" | "close" }
+  | { op: "worker-continue"; taskId: string; attemptId: string }
+  | { op: "worker-dispatch"; attemptId: string; version: number };
+
+export function parseMailCommand(args: ParsedTermArgs): MailCommand {
+  const [action, ...rest] = args.positionals;
+  const { flags } = args;
+  // 동작마다 받는 옵션만 — 그 밖·중복·`--` 뒤 자료는 거절한다.
+  const only = (allowed: readonly string[], positionals = 0): void => {
+    const extra = Object.keys(flags).filter((flag) => flags[flag] !== undefined && !allowed.includes(flag));
+    if (extra.length > 0 || args.repeated.length > 0 || args.afterDashes.length > 0 || rest.length !== positionals) throw usage(MAIL_USAGE);
+  };
+  const stdin = (): void => {
+    if (flags.stdin !== true) throw usage(MAIL_USAGE);
+  };
+  const seq = (): number => {
+    if (typeof flags.seq !== "number") throw usage(MAIL_USAGE);
+    return flags.seq;
+  };
+  switch (action) {
+    case "status": {
+      only(["attempt", "decisions", "owner"]);
+      if (flags.attempt !== undefined && flags.decisions === true) throw usage(MAIL_USAGE);
+      const owner = flags.owner !== undefined ? { ownerMain: uuidFlag("--owner", flags.owner) } : {};
+      if (flags.attempt !== undefined) return { op: "worker-status", query: { kind: "attempt", attemptId: uuidFlag("--attempt", flags.attempt), ...owner } };
+      if (flags.decisions === true) return { op: "worker-status", query: { kind: "decisions", ...owner } };
+      return flags.owner !== undefined ? { op: "worker-status", query: { kind: "summary", ...owner } } : { op: "mail-status" };
+    }
+    case "check":
+      only([]);
+      return { op: "mail-check" };
+    case "ack":
+      only([], 1);
+      return { op: "mail-ack", receipt: rest[0]! };
+    case "send": {
+      only(["to", "seq", "type", "reply-to", "stdin", "needs-user", "attempt", "outcome"]);
+      stdin();
+      const to = uuidFlag("--to", flags.to);
+      const number = seq();
+      const replyTo = flags["reply-to"];
+      if (flags.type === "done") {
+        if (replyTo !== undefined || flags["needs-user"] === true || (flags.outcome !== "succeeded" && flags.outcome !== "failed")) throw usage(MAIL_USAGE);
+        return { op: "worker-done", to, seq: number, attemptId: uuidFlag("--attempt", flags.attempt), outcome: flags.outcome };
+      }
+      if (flags.type === "question" && (flags["needs-user"] === true || flags.attempt !== undefined)) {
+        if (flags["needs-user"] !== true || flags.attempt === undefined || replyTo !== undefined || flags.outcome !== undefined) throw usage(MAIL_USAGE);
+        return { op: "worker-question", to, seq: number, attemptId: uuidFlag("--attempt", flags.attempt) };
+      }
+      if ((flags.type !== "report" && flags.type !== "question") || flags["needs-user"] === true || flags.attempt !== undefined || flags.outcome !== undefined) {
+        throw usage(MAIL_USAGE);
+      }
+      return { op: "mail-send", to, seq: number, type: flags.type, ...(replyTo !== undefined ? { replyTo: uuidFlag("--reply-to", replyTo) } : {}) };
+    }
+    case "decide":
+      only(["to", "stdin", "dismiss"], 1);
+      if ((flags.stdin === true) === (flags.dismiss === true)) throw usage(MAIL_USAGE);
+      return { op: "worker-decide", parentInstance: uuidFlag("--to", flags.to), mailId: uuidFlag("<questionUUID>", rest[0]),
+        action: flags.dismiss === true ? "dismiss" : "answer" };
+    case "review": {
+      only(["attempt", "decision"]);
+      const decision = flags.decision;
+      if (decision !== "accept" && decision !== "rework" && decision !== "close") throw usage(MAIL_USAGE);
+      return { op: "worker-review", attemptId: uuidFlag("--attempt", flags.attempt), decision };
+    }
+    case "continue":
+      only(["task", "attempt", "stdin"]);
+      stdin();
+      return { op: "worker-continue", taskId: uuidFlag("--task", flags.task), attemptId: uuidFlag("--attempt", flags.attempt) };
+    case "dispatch":
+      only(["attempt", "version"]);
+      if (typeof flags.version !== "number") throw usage(MAIL_USAGE);
+      return { op: "worker-dispatch", attemptId: uuidFlag("--attempt", flags.attempt), version: flags.version };
+    default:
+      throw usage(MAIL_USAGE);
+  }
+}
+
+/** 주소·작업·시도는 UUID 전체만 — 대문자는 소문자로(IPC 는 정규형만 받는다). 이름·접두어는 받지 않는다. */
+export function uuidFlag(flag: string, value: string | number | boolean | undefined): string {
+  const uuid = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!isUuid(uuid)) {
+    throw new TermError("TERM_USAGE", `${flag} needs a full UUID (see \`ainecto term ls\` · \`ainecto term mail status\`), not "${String(value ?? "")}".`);
+  }
+  return uuid;
+}
+
+function usage(text: string): TermError {
+  return new TermError("TERM_USAGE", `Usage: ainecto ${text}`);
+}

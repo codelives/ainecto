@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { HOLDER_TALK } from "../src/core/term/holderTalk";
+import { agyMainReady, HOLDER_TALK, supportsWorkerV1, type OuterCaps } from "../src/core/term/holderTalk";
 import { parseClientMessage } from "../src/core/term/protocol";
 
 /**
@@ -17,6 +17,18 @@ const SAMPLE: Record<string, unknown> = {
   seq: 1, type: "report", body: "b", replyTo: "00000000-0000-4000-8000-000000000005", receipt: "r", parts: ["설명", "/tmp/a.png"], check: 1, caller: [{ pid: 4242, started: "Thu Dec 17 06:00:00 2026" }],
   owner: { endpoint: "https://ainecto.test", userId: "u", subject: "person", pcId: "p" }, linkId: "l", token: "t",
   channel: "c", action: "drop", opId: "o", revision: 3, droppableCount: 2,
+  tool: "claude", brief: "b", parentInstance: "00000000-0000-4000-8000-000000000006", taskId: "00000000-0000-4000-8000-000000000007",
+  attemptId: "00000000-0000-4000-8000-000000000008", after: "00000000-0000-4000-8000-000000000009", mailId: "00000000-0000-4000-8000-00000000000a",
+  query: { kind: "summary" }, outcome: "succeeded", decision: "rework",
+};
+
+/** 공통 SAMPLE 로 나타낼 수 없는 칸 — op 별 유효 예시(설계 07 «9.1»). 사람 전용 op 의 owner 는 바깥이 붙이는 소유자 확인 결과다. */
+const OWNER_PROOF = { principal: "501", pid: 4243, started: "Thu Dec 17 06:00:01 2026", terminal: "ttys003" };
+const SAMPLE_BY_OP: Record<string, Record<string, unknown>> = {
+  "worker-dispatch": { version: 3 },
+  "worker-status": { owner: OWNER_PROOF },
+  "worker-decide": { owner: OWNER_PROOF, action: { kind: "dismiss" } },
+  "worker-review": { owner: OWNER_PROOF },
 };
 
 describe("holder 말 — 기준 파일보다 줄지 않는다", () => {
@@ -28,9 +40,40 @@ describe("holder 말 — 기준 파일보다 줄지 않는다", () => {
 
   it("지금 말의 op 마다 모든 칸을 실은 줄을 선 위 모양이 읽는다(표와 파서가 어긋나지 않는다)", () => {
     for (const [op, fields] of Object.entries(HOLDER_TALK)) {
-      const line = JSON.stringify({ op, ...(op === "in" || op === "resize" ? {} : { id: "r" }), ...Object.fromEntries(fields.map((field) => [field, SAMPLE[field]])) });
+      const line = JSON.stringify({ op, ...(op === "in" || op === "resize" ? {} : { id: "r" }), ...Object.fromEntries(fields.map((field) => [field, SAMPLE_BY_OP[op]?.[field] ?? SAMPLE[field]])) });
       const parsed = parseClientMessage(line) as unknown as Record<string, unknown>;
       expect({ op, fields: fields.filter((field) => parsed[field] === undefined) }).toEqual({ op, fields: [] });
     }
+  });
+});
+
+describe("07 작업자 기능 판정 — 바깥 표지와 실제 holder 말이 모두 있어야(설계 07 «4.1»)", () => {
+  const full: OuterCaps = { outer: "o", version: "0.21.0", holder: "h", holderVersion: "0.21.0", holderPid: 1,
+    talk: HOLDER_TALK as Record<string, string[]>, outerTalk: HOLDER_TALK as Record<string, string[]>, workerV1: true };
+  const without = (op: string, field?: string): Record<string, string[]> => {
+    const talk = Object.fromEntries(Object.entries(HOLDER_TALK).map(([key, fields]) => [key, [...fields]]));
+    if (field === undefined) delete talk[op];
+    else talk[op] = talk[op]!.filter((item) => item !== field);
+    return talk;
+  };
+
+  it("workerV1 표지 + 03·04·07 필수 op·칸이 모두 있으면 지원", () => {
+    expect(supportsWorkerV1(full)).toBe(true);
+  });
+
+  it("바깥 표지 없음(구 바깥)·바깥 말 없음·holder 의 필수 칸 하나라도 없음이면 미지원", () => {
+    expect(supportsWorkerV1({ ...full, workerV1: undefined })).toBe(false);
+    expect(supportsWorkerV1({ ...full, outerTalk: undefined })).toBe(false);
+    for (const [op, field] of [["worker-start", undefined], ["worker-done", "outcome"], ["submit", "check"], ["unlock", "check"], ["send", "check"],
+      ["mail-send", "caller"], ["worker-review", "owner"], ["rules-new", "tool"]] as const) {
+      expect({ op, field, ok: supportsWorkerV1({ ...full, talk: without(op, field) }) }).toEqual({ op, field, ok: false });
+    }
+  });
+
+  it("agy 총괄은 선택 표시 agyMainV1 까지 — 다른 도구·작업자 판정에는 섞지 않는다", () => {
+    expect(agyMainReady(full)).toBe(false);
+    expect(agyMainReady({ ...full, agyMainV1: true })).toBe(true);
+    expect(agyMainReady({ ...full, agyMainV1: true, workerV1: undefined })).toBe(false);
+    expect(supportsWorkerV1({ ...full, agyMainV1: undefined })).toBe(true);
   });
 });

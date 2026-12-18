@@ -127,9 +127,12 @@ describe.runIf(VERIFIED)("term mail — 로컬 우편함", () => {
     expect(await failed("a", send("b", 1), "이름")).toBe("TERM_USAGE");
     expect(await failed("a", send(id.a!, 1), "자기")).toBe("TERM_MAIL_SELF");
     expect(await failed("a", send("00000000-0000-4000-8000-00000000abcd", 1), "없음")).toBe("TERM_MAIL_NO_RECIPIENT");
+    // 07 전용 송신 — 정상 형식은 workerV1 을 알리지 않는 동안 보내기 전에 미지원(비작업자 거절은 termWorker.integration 이 holder 에서 본다),
+    // 잘못된 형식(--needs-user 만·--outcome 없음)은 사용법 오류.
     expect(await failed("a", send(id.b!, 1, "done", ["--attempt", "00000000-0000-4000-8000-000000000001", "--outcome", "succeeded"]), "{}"))
-      .toBe("TERM_MAIL_WORKER_ONLY");
-    expect(await failed("a", send(id.b!, 1, "question", ["--needs-user"]), "결정?")).toBe("TERM_MAIL_WORKER_ONLY");
+      .toBe("TERM_MAIL_UNSUPPORTED");
+    expect(await failed("a", send(id.b!, 1, "question", ["--needs-user"]), "결정?")).toBe("TERM_USAGE");
+    expect(await failed("a", send(id.b!, 1, "done", ["--attempt", "00000000-0000-4000-8000-000000000001"]), "{}")).toBe("TERM_USAGE");
 
     await pcBridgeSession();
     const control = (await sessions() as { name: string; instance?: string }[]).find((session) => session.name === "ainecto-pc")!.instance!;

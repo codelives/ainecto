@@ -15,7 +15,9 @@ import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 import { Mailbox, type InsertResult } from "./mailbox";
 import { mailView, type MailView } from "./mailView";
 import { ProgramStatus, type AgentState } from "./programStatus";
+import type { SessionRole } from "./caller";
 import type { SessionKind, SessionOwner, TermEvent } from "./protocol";
+import type { TermRulesInfo } from "./termRules";
 import { QueryFilter, type BoundaryEvent } from "./queryFilter";
 import { FULL_TERMINAL_RESET, trackScreenFlags, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
 
@@ -42,6 +44,15 @@ export interface SessionSpec {
   input?: "none";
   /** 만들 때 받은 종류(protocol SessionKind) — 수명 동안 그대로. 없이 만든 세션은 칸 없음. */
   kind?: SessionKind;
+  /**
+   * 실제 실행 배열(term 우편함 07 — 총괄 시작문을 붙인 도구 실행). 없으면 command. ★command(사용자가 준 원래 명령)는 그대로 둔다 —
+   * 매니페스트·ls·끝 기록·restore 는 command 만 본다(시작문·임시 정의 경로가 영구 정보에 남지 않는다).
+   */
+  launch?: string[];
+  /** 역할(07) — holder 가 만들 때 정한다. 없으면 plain. */
+  role?: SessionRole;
+  /** 붙인 시작문(07 «6.1» rules 칸) — 역할이 있는 생성에만. */
+  rules?: TermRulesInfo;
 }
 
 /** 세션이 계산 모듈을 얻는 곳 — holder 가 자기 자리(computeSlot)를 넘긴다. */
@@ -110,6 +121,8 @@ export interface SessionInfo {
   owner?: SessionOwner;
   /** 묶인 세션의 미확인 우편 수(05c) — 묶인 세션에만. 웹 목록의 «우편 N건 대기». */
   mailPending?: number;
+  /** 역할(07) — main·sub·plain. 총괄·작업자 관계(parentInstance)는 holder 가 살아 있는 양 끝에만 덧붙인다. */
+  role: SessionRole;
 }
 
 interface AttachState {
@@ -209,11 +222,13 @@ export class TermSession {
   }
 
   /** `computing` — 계산 모듈을 고르는 쪽(holder). 없으면 묶여 온 모듈. `foreground` — 전경을 읽는 곳(없으면 OS). */
+  /** `beforeSpawn` — PTY 모듈을 불러온 뒤 띄우기 직전(07 «7.2» 2 — 이름·예약·총괄 생존·임대·기한 재확인). 던지면 띄우지 않는다. */
   static async start(spec: SessionSpec, onExit: (session: TermSession, exitCode: number, signal: number) => void,
-    computing: SessionCompute = BUILT_IN_COMPUTE, foreground: ForegroundReader = OS_FOREGROUND): Promise<TermSession> {
+    computing: SessionCompute = BUILT_IN_COMPUTE, foreground: ForegroundReader = OS_FOREGROUND, beforeSpawn?: () => void): Promise<TermSession> {
     const ptyModule = await loadNodePty();
     // ★원래 명령(spec.command)은 그대로 둔다 — 매니페스트·ls·runningPcs 판정이 그것을 본다. PTY 에는 실행 계획의 표현만 넘긴다.
-    const plan = planLaunch(spec.command ?? defaultShellCommand(spec.env), spec.env, undefined, undefined, spec.input ?? "terminal");
+    const plan = planLaunch(spec.launch ?? spec.command ?? defaultShellCommand(spec.env), spec.env, undefined, undefined, spec.input ?? "terminal");
+    beforeSpawn?.();
     const pty = ptyModule.spawn(plan.pty.file, plan.pty.commandLine, {
       cwd: spec.cwd,
       env: { ...spec.env, [SESSION_ENV]: spec.name },
@@ -238,6 +253,16 @@ export class TermSession {
     return this.spec.name;
   }
 
+  /** 역할(07) — 만들 때 정한 값 · 없으면 plain. */
+  get role(): SessionRole {
+    return this.spec.role ?? "plain";
+  }
+
+  /** 아직 PTY 자식이 끝나지 않았다(끝 콜백 전). kill 을 받아도 끝날 때까지는 살아 있다. */
+  get alive(): boolean {
+    return !this.exited;
+  }
+
   info(): SessionInfo {
     return {
       name: this.spec.name,
@@ -255,6 +280,7 @@ export class TermSession {
       ...(this.spec.kind !== undefined ? { kind: this.spec.kind } : {}),
       agentState: this.status.agentState(),
       ...(this.owner !== undefined ? { owner: this.owner, mailPending: this.mailbox.status().pending } : {}),
+      role: this.role,
     };
   }
 

@@ -42,7 +42,11 @@ export type DaemonLogRecord =
   | { event: "request"; id: string; conn: number; op: string; name?: string; textLength?: number; key?: string }
   | { event: "response"; id: string; conn: number; op: string; ok: boolean; code?: string; message?: string; ms: number }
   | { event: "bad_message"; conn: number; code: string; message: string }
-  | { event: "session_start"; name: string; pid: number; cwd: string; shell: boolean }
+  | { event: "session_start"; name: string; pid: number; cwd: string; shell: boolean; role?: "main" | "sub" | "plain" }
+  /** 표준 새 실행(07) — 붙인 역할과 생략 사유만(시작문·경로·환경 없음). */
+  | { event: "rules_new"; name: string; tool: string; role: "main" | "sub" | "plain"; reason?: string }
+  /** agy 총괄 임시 정의를 만들거나 지우지 못함(07) — 그 실행은 원래 도구로 연다. */
+  | { event: "agy_rules_error"; name: string; message: string }
   | { event: "session_exit"; name: string; pid: number; exitCode: number; signal: number; kept: boolean }
   | { event: "attach"; conn: number; name: string }
   | { event: "detach"; conn: number; name: string; reason: string }

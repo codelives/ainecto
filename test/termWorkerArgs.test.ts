@@ -1,0 +1,131 @@
+import { Writable } from "node:stream";
+import { executeTermCommand } from "../src/adapters/cli/termCommand";
+import { newCommandKind, parseMailCommand, splitArgs } from "../src/adapters/cli/termWorkerArgs";
+import { TermError } from "../src/core/term/errors";
+import { renderTermRules, TERM_RULES_VERSION } from "../src/core/term/termRules";
+
+/** 07 CLI 계약(term 우편함 07c · 설계 «3.1~3.3») — 엄격한 파싱(중복·값 누락·허용 밖 옵션·우편 명령의 -- 뒤 자료 거절). 데몬 없음. */
+const M = "515b0d28-c37b-4719-b5ff-58b37ec42b6f";
+const T = "55309d5a-e24c-4f99-b012-521f252dccde";
+const A = "fc2482af-932b-491e-9952-11ea63906744";
+const NEW_FLAGS = { cwd: "string", project: "string", "no-rules": "boolean", parent: "string", task: "string", after: "string" } as const;
+const kind = (argv: string[]) => newCommandKind(splitArgs(argv, NEW_FLAGS));
+const code = (run: () => unknown): string => {
+  try {
+    run();
+  } catch (error) {
+    return error instanceof TermError ? error.code : String(error);
+  }
+  return "no error";
+};
+
+describe("term new — 일반·표준 총괄·작업자 분기", () => {
+  it("표준 도구 한 단어만 총괄 후보 · --no-rules·자유 인자·셸은 일반(원본 그대로)", () => {
+    expect(kind(["lead", "--", "agy"])).toEqual({ kind: "plain", command: ["agy"], tool: "agy" });
+    expect(kind(["lead", "--no-rules", "--", "claude"])).toEqual({ kind: "plain", command: ["claude"] });
+    expect(kind(["lead", "--", "claude", "--resume"])).toEqual({ kind: "plain", command: ["claude", "--resume"] });
+    expect(kind(["lead", "--", "/usr/local/bin/codex"])).toEqual({ kind: "plain", command: ["/usr/local/bin/codex"] });
+    expect(kind(["lead"])).toEqual({ kind: "plain", command: null });
+  });
+
+  it("--parent·--task·--after 중 하나라도 있으면 작업자 — 전체 UUID(대문자는 소문자로)·도구 한 단어 필수", () => {
+    expect(kind(["audit", "--parent", M.toUpperCase(), "--task", T, "--", "codex"])).toEqual({ kind: "worker", parent: M, task: T, tool: "codex" });
+    expect(kind(["audit", "--parent", M, "--task", T, "--after", A, "--", "agy"])).toEqual({ kind: "worker", parent: M, task: T, after: A, tool: "agy" });
+  });
+
+  it("작업자 거절 — 부모·작업 누락·짧은 UUID·도구 밖·추가 인자·--no-rules·중복 옵션", () => {
+    for (const argv of [
+      ["audit", "--task", T, "--", "codex"],
+      ["audit", "--parent", M, "--", "codex"],
+      ["audit", "--after", A, "--", "codex"],
+      ["audit", "--parent", M.slice(0, 8), "--task", T, "--", "codex"],
+      ["audit", "--parent", M, "--task", T, "--", "bash"],
+      ["audit", "--parent", M, "--task", T, "--", "claude", "--dangerously-skip-permissions"],
+      ["audit", "--parent", M, "--task", T, "--"],
+      ["audit", "--parent", M, "--task", T],
+      ["audit", "--parent", M, "--task", T, "--no-rules", "--", "codex"],
+      ["audit", "--parent", M, "--parent", M, "--task", T, "--", "codex"],
+    ]) {
+      expect({ argv, code: code(() => kind(argv)) }).toEqual({ argv, code: "TERM_USAGE" });
+    }
+  });
+});
+
+describe("term mail — 동작별 허용 옵션", () => {
+  const MAIL_FLAGS = { to: "string", seq: "count", type: "string", "reply-to": "string", stdin: "boolean", "needs-user": "boolean", attempt: "string",
+    outcome: "string", decisions: "boolean", owner: "string", dismiss: "boolean", decision: "string", task: "string", version: "count" } as const;
+  const mail = (argv: string[]) => parseMailCommand(splitArgs(argv, MAIL_FLAGS));
+
+  it("04 그대로 — status·check·ack·send report|question", () => {
+    expect(mail(["status"])).toEqual({ op: "mail-status" });
+    expect(mail(["check"])).toEqual({ op: "mail-check" });
+    expect(mail(["ack", "r1"])).toEqual({ op: "mail-ack", receipt: "r1" });
+    expect(mail(["send", "--to", M, "--seq", "1", "--type", "report", "--reply-to", A, "--stdin"])).toEqual({ op: "mail-send", to: M, seq: 1, type: "report", replyTo: A });
+    expect(mail(["send", "--to", M, "--seq", "2", "--type", "question", "--stdin"])).toEqual({ op: "mail-send", to: M, seq: 2, type: "question" });
+  });
+
+  it("07 송신 — 결정 질문(--needs-user --attempt)·결과(done --attempt --outcome)는 전용 op", () => {
+    expect(mail(["send", "--to", M, "--seq", "3", "--type", "question", "--needs-user", "--attempt", A, "--stdin"]))
+      .toEqual({ op: "worker-question", to: M, seq: 3, attemptId: A });
+    expect(mail(["send", "--to", M, "--seq", "4", "--type", "done", "--attempt", A, "--outcome", "succeeded", "--stdin"]))
+      .toEqual({ op: "worker-done", to: M, seq: 4, attemptId: A, outcome: "succeeded" });
+  });
+
+  it("07 조회·결정·검토·재개·재전달", () => {
+    expect(mail(["status", "--attempt", A])).toEqual({ op: "worker-status", query: { kind: "attempt", attemptId: A } });
+    expect(mail(["status", "--decisions"])).toEqual({ op: "worker-status", query: { kind: "decisions" } });
+    expect(mail(["status", "--owner", M])).toEqual({ op: "worker-status", query: { kind: "summary", ownerMain: M } });
+    expect(mail(["status", "--owner", M, "--decisions"])).toEqual({ op: "worker-status", query: { kind: "decisions", ownerMain: M } });
+    expect(mail(["decide", "--to", M, A, "--stdin"])).toEqual({ op: "worker-decide", parentInstance: M, mailId: A, action: "answer" });
+    expect(mail(["decide", "--to", M, A, "--dismiss"])).toEqual({ op: "worker-decide", parentInstance: M, mailId: A, action: "dismiss" });
+    expect(mail(["review", "--attempt", A, "--decision", "rework"])).toEqual({ op: "worker-review", attemptId: A, decision: "rework" });
+    expect(mail(["continue", "--task", T, "--attempt", A, "--stdin"])).toEqual({ op: "worker-continue", taskId: T, attemptId: A });
+    expect(mail(["dispatch", "--attempt", A, "--version", "3"])).toEqual({ op: "worker-dispatch", attemptId: A, version: 3 });
+  });
+
+  it("거절 — 허용 밖 옵션·조합 오류·중복·추가 위치 인자·-- 뒤 자료·--from", () => {
+    for (const argv of [
+      ["check", "--attempt", A],
+      ["status", "--attempt", A, "--decisions"],
+      ["send", "--to", M, "--seq", "1", "--type", "report", "--needs-user", "--attempt", A, "--stdin"],
+      ["send", "--to", M, "--seq", "1", "--type", "question", "--needs-user", "--stdin"],
+      ["send", "--to", M, "--seq", "1", "--type", "question", "--attempt", A, "--stdin"],
+      ["send", "--to", M, "--seq", "1", "--type", "done", "--attempt", A, "--stdin"],
+      ["send", "--to", M, "--seq", "1", "--type", "done", "--attempt", A, "--outcome", "ok", "--stdin"],
+      ["send", "--to", M, "--seq", "1", "--type", "done", "--attempt", A, "--outcome", "failed", "--reply-to", A, "--stdin"],
+      ["send", "--to", M, "--seq", "1", "--type", "report"],
+      ["send", "--to", M, "--to", M, "--seq", "1", "--type", "report", "--stdin"],
+      ["send", "--to", M, "--seq", "1", "--type", "report", "--stdin", "--", "x"],
+      ["decide", "--to", M, A, "--stdin", "--dismiss"],
+      ["decide", "--to", M, A],
+      ["decide", "--to", M, "--dismiss"],
+      ["review", "--attempt", A, "--decision", "merge"],
+      ["continue", "--task", T, "--attempt", A],
+      ["dispatch", "--attempt", A],
+      ["ack", "r1", "r2"],
+    ]) {
+      expect({ argv, code: code(() => mail(argv)) }).toEqual({ argv, code: "TERM_USAGE" });
+    }
+    expect(code(() => mail(["status", "--from", M]))).toBe("TERM_USAGE");
+  });
+});
+
+describe("term rules show — 데몬 없이 같은 원문", () => {
+  const run = async (argv: string[], json: boolean): Promise<string> => {
+    let out = "";
+    const stdout = new Writable({ write: (chunk, _encoding, done) => {
+      out += String(chunk);
+      done();
+    } }) as unknown as NodeJS.WriteStream;
+    await executeTermCommand({ argv, json, io: { stdout, stderr: stdout, stdin: process.stdin } });
+    return out;
+  };
+
+  it("--role main|sub 는 고정 원문 · --json 은 역할·판본·본문", async () => {
+    expect(await run(["rules", "show", "--role", "main"], false)).toBe(`${renderTermRules("main")}\n`);
+    expect(await run(["rules", "show", "--role", "sub"], false)).toBe(`${renderTermRules("sub")}\n`);
+    expect(JSON.parse(await run(["rules", "show", "--role", "sub"], true))).toMatchObject({ ok: true,
+      data: { role: "sub", version: TERM_RULES_VERSION, rules: renderTermRules("sub") } });
+    await expect(run(["rules", "show", "--role", "boss"], false)).rejects.toMatchObject({ code: "TERM_USAGE" });
+  });
+});

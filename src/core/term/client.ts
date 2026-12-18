@@ -329,6 +329,31 @@ export async function termRequest(
 }
 
 /**
+ * 같은 연결에서 기능을 묻고(caps) 그 답으로 요청 하나를 만들어 보낸다(term 우편함 07 · 설계 «4.1» 1) — 07 전용 op 는 이 연결의 holder uuid 를 싣는다.
+ * build 는 기능이 모자라면 던져 보내지 않는다(옛 구조 데몬이면 caps 없이 부른다 — 새 연결로 보낸다).
+ * ★RETRY·무응답을 받아도 다시 보내지 않는다 — 작업자 생성·재개·재전달은 자동 재시도 경로 밖이다(결과를 모르면 같은 holder 에서 조회한다).
+ */
+export async function termRequestAfterCaps(paths: TermPaths, options: TermConnectOptions,
+  build: (caps: OuterCaps | undefined) => TermRequestBody): Promise<{ daemon: true; data: unknown } | { daemon: false }> {
+  const client = await openTermClient(paths, options);
+  if (!client) return { daemon: false };
+  let caps: OuterCaps | undefined;
+  try {
+    caps = outerCaps(await client.request({ op: "caps" }));
+  } catch (error) {
+    client.close();
+    // 옛 구조 데몬(0.16.x)은 모르는 op 에 연결을 끊는다 — 그 데몬에는 기능 없이 만든 요청을 새 연결로.
+    if (error instanceof TermError && error.code === "TERM_DAEMON_GONE") return await termRequest(paths, build(undefined), { ...options, start: false });
+    throw error;
+  }
+  try {
+    return { daemon: true, data: await client.request(build(caps)) };
+  } finally {
+    client.close();
+  }
+}
+
+/**
  * 지금 공용 주소의 바깥에게 기능을 묻는다(세션 유지 구조 G4 — 판·구조·holder uuid 는 남은 파일이 아니라 살아 있는 상대에게).
  *   데몬 없음 → {daemon:false} · 옛 구조 데몬(0.16.x — 모르는 op 에 연결을 끊는다) → {daemon:true, caps: undefined} · 새 구조 → caps.
  */

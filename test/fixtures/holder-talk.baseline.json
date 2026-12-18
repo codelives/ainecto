@@ -140,6 +140,91 @@
       "check",
       "droppableCount",
       "deadline"
+    ],
+    "rules-new": [
+      "holder",
+      "name",
+      "cwd",
+      "tool",
+      "env",
+      "cols",
+      "rows",
+      "project",
+      "caller",
+      "deadline"
+    ],
+    "worker-start": [
+      "holder",
+      "parentInstance",
+      "taskId",
+      "name",
+      "tool",
+      "brief",
+      "cwd",
+      "project",
+      "after",
+      "cols",
+      "rows",
+      "caller",
+      "deadline"
+    ],
+    "worker-continue": [
+      "holder",
+      "taskId",
+      "attemptId",
+      "brief",
+      "caller",
+      "deadline"
+    ],
+    "worker-dispatch": [
+      "holder",
+      "attemptId",
+      "version",
+      "caller",
+      "deadline"
+    ],
+    "worker-status": [
+      "holder",
+      "query",
+      "caller",
+      "owner",
+      "deadline"
+    ],
+    "worker-question": [
+      "holder",
+      "to",
+      "seq",
+      "attemptId",
+      "body",
+      "caller",
+      "deadline"
+    ],
+    "worker-done": [
+      "holder",
+      "to",
+      "seq",
+      "attemptId",
+      "outcome",
+      "body",
+      "caller",
+      "deadline"
+    ],
+    "worker-decide": [
+      "holder",
+      "parentInstance",
+      "mailId",
+      "action",
+      "caller",
+      "owner",
+      "deadline"
+    ],
+    "worker-review": [
+      "holder",
+      "attemptId",
+      "decision",
+      "caller",
+      "owner",
+      "deadline"
     ]
   }
 }

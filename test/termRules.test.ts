@@ -1,6 +1,6 @@
 import { AGENT_PASTE_CLOSE, AGENT_PASTE_OPEN } from "../src/core/term/agentPaste";
 import { INPUT_QUEUE_MAX_BYTES, MAIL_MAX_BYTES } from "../src/core/term/limits";
-import { buildWorkerInput, renderTermRules, TERM_AGENT_TOOLS, TERM_RULES_VERSION } from "../src/core/term/termRules";
+import { buildWorkerInput, planMainLaunch, planWorkerLaunch, renderTermRules, TERM_AGENT_TOOLS, TERM_RULES_VERSION, tomlBasicString } from "../src/core/term/termRules";
 
 /** 시작문·작업자 첫 입력(term 우편함 07a · 설계 07 «6.3·6.4»·«10.1 시작문»). */
 const ASSIGNMENT = {
@@ -72,5 +72,48 @@ describe("buildWorkerInput — 규칙과 과제를 한 줄로(07a)", () => {
       expect(() => buildWorkerInput(ASSIGNMENT, brief), JSON.stringify(brief)).toThrow(expect.objectContaining({ code: "TERM_BAD_REQUEST" }));
     }
     expect(split(buildWorkerInput(ASSIGNMENT, "이모지 😀")).data).toMatchObject({ task: "이모지 😀" });
+  });
+});
+
+describe("termRules — 역할별 실행 계획(07c · 설계 «6.1»)", () => {
+  const verified = { outside: true, codexSetting: "absent" as const };
+
+  it("총괄: Claude 는 시스템 문구 추가 · Codex 는 developer_instructions 한 인자 · agy 는 임시 정의 폴더와 이름", () => {
+    const main = renderTermRules("main");
+    expect(planMainLaunch("claude", verified)).toEqual({ argv: ["claude", "--append-system-prompt", main],
+      rules: { role: "main", channel: "system", version: TERM_RULES_VERSION, applied: true } });
+    const codex = planMainLaunch("codex", verified);
+    expect(codex.argv).toHaveLength(3);
+    expect(codex.argv.slice(0, 2)).toEqual(["codex", "-c"]);
+    expect(codex.argv[2]!.startsWith("developer_instructions=\"")).toBe(true);
+    expect(codex.rules).toEqual({ role: "main", channel: "system", version: TERM_RULES_VERSION, applied: true });
+    const agy = { dir: "/tmp/ainecto-main-x", name: "ainecto-main-0f088a0f-44e8-4ded-9287-39c063c919be" };
+    expect(planMainLaunch("agy", { ...verified, agy }).argv).toEqual(["agy", "--add-dir", agy.dir, "--agent", agy.name]);
+  });
+
+  it("Codex 인자는 TOML 기본 문자열 — 역변환하면 원문과 같다(역슬래시·큰따옴표·개행·제어 글자·DEL)", () => {
+    for (const text of [renderTermRules("main"), "a\\b \"q\" \n\r\t \u0000\u001b\u007f 한글 \u2028"]) {
+      const encoded = tomlBasicString(text);
+      expect(encoded).not.toMatch(/[\u0000-\u001f\u007f]/);
+      expect(encoded.startsWith("\"") && encoded.endsWith("\"")).toBe(true);
+      // TOML 기본 문자열의 이스케이프(\b \t \n \f \r \" \\ \uXXXX)는 JSON 문자열과 같은 부분집합만 쓴다.
+      expect(JSON.parse(encoded)).toBe(text);
+    }
+    const codex = planMainLaunch("codex", verified).argv[2]!;
+    expect(JSON.parse(codex.slice("developer_instructions=".length))).toBe(renderTermRules("main"));
+  });
+
+  it("생략: 관리 PTY 안·확인 불가는 unverified, Codex 사용자 설정은 user-setting·미확인은 unverified, agy 정의 없음은 unsupported — 원래 도구 한 단어", () => {
+    const plain = (reason: string) => ({ role: "plain", applied: false, reason });
+    expect(planMainLaunch("claude", { ...verified, outside: false })).toEqual({ argv: ["claude"], rules: plain("unverified") });
+    expect(planMainLaunch("codex", { ...verified, codexSetting: "present" })).toEqual({ argv: ["codex"], rules: plain("user-setting") });
+    expect(planMainLaunch("codex", { ...verified, codexSetting: "unknown" })).toEqual({ argv: ["codex"], rules: plain("unverified") });
+    expect(planMainLaunch("agy", verified)).toEqual({ argv: ["agy"], rules: plain("unsupported") });
+  });
+
+  it("작업자: 세 도구 모두 원래 도구 한 단어 · 첫 입력 통로", () => {
+    for (const tool of TERM_AGENT_TOOLS) {
+      expect(planWorkerLaunch(tool)).toEqual({ argv: [tool], rules: { role: "sub", channel: "first-input", version: TERM_RULES_VERSION } });
+    }
   });
 });

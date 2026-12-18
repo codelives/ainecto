@@ -1,8 +1,9 @@
 import type { Socket } from "node:net";
-import { processTable } from "../os/launch";
+import { userInfo } from "node:os";
+import { controllingTerminal, processTable } from "../os/launch";
 import { TermError } from "./errors";
 import { peerPid } from "./ipc";
-import type { SessionKind } from "./protocol";
+import type { OwnerProof, SessionKind } from "./protocol";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 
 /**
@@ -109,4 +110,26 @@ export function mainCaller(caller: RoleFacts, parentInstance: string): TermError
 export function workerCaller(caller: RoleFacts, workerInstance: string): TermError | undefined {
   if (caller.role === "sub" && caller.instance === workerInstance && caller.accepting && caller.alive) return undefined;
   return new TermError("TERM_MAIL_WORKER_ONLY", "Only the current worker of this attempt can send this; nothing was stored.");
+}
+
+/** 이 프로세스의 OS 주체 — POSIX uid · 그 밖은 사용자 이름. 바깥과 holder 가 같은 값을 낸다(같은 사용자의 전용 소켓). */
+export function ownerPrincipal(): string {
+  const info = userInfo();
+  return info.uid >= 0 ? String(info.uid) : info.username;
+}
+
+/**
+ * 바깥 — 사람 전용 op(결정·검토·--owner 조회)의 소유자 확인(07 «5.1» 4). 연결 상대의 계보와 제어 터미널을 OS 에서 잰다.
+ * 제어 터미널이 없거나 확인할 수 없으면 TERM_OWNER_REQUIRED — 표준 입력이 파이프여도 제어 터미널로 본다. 관리 PTY 와 겹치는지는 holder 가 본다.
+ * ★같은 OS 사용자의 임의 프로그램에 대한 완전한 사람 인증은 아니다.
+ */
+export async function ownerProof(lineage: readonly LineageEntry[]): Promise<OwnerProof> {
+  const self = lineage[0];
+  if (!self) throw new TermError("TERM_OWNER_REQUIRED", "The calling process could not be identified, so this person-only command was refused.");
+  const tty = await controllingTerminal(self.pid, DAEMON_RESPONSE_TIMEOUT_MS);
+  if (!tty.ok) throw new TermError("TERM_OWNER_REQUIRED", `Could not check the terminal of this command (${tty.reason}); run it yourself in a terminal.`);
+  if (tty.terminal === undefined) {
+    throw new TermError("TERM_OWNER_REQUIRED", "This command has no terminal, so it is not treated as a person; run it yourself in a terminal.");
+  }
+  return { principal: ownerPrincipal(), pid: self.pid, started: self.started, terminal: tty.terminal };
 }

@@ -86,3 +86,68 @@ export function buildWorkerInput(assignment: WorkerAssignment, brief: string): s
   }
   return line;
 }
+
+/** 시작문을 붙이지 않은 사유(설계 «6.1») — 일반 실행은 이 중 하나와 함께 plain 이다. */
+export const RULES_SKIPS = ["opted-out", "nonstandard", "restore", "unsupported", "user-setting", "unverified", "argv"] as const;
+export type RulesSkip = (typeof RULES_SKIPS)[number];
+
+/** 세션에 붙은 시작문(rules 칸) — 배달 성공을 모델의 준수로 표시하지 않는다. */
+export type TermRulesInfo =
+  | { role: "plain"; applied: false; reason: RulesSkip }
+  | { role: "main"; channel: "system"; version: number; applied: true }
+  | { role: "sub"; channel: "first-input"; version: number };
+
+export function plainRules(reason: RulesSkip): TermRulesInfo {
+  return { role: "plain", applied: false, reason };
+}
+
+/** agy 총괄 임시 정의(agyRules.prepareAgyRules) — 실행 배열에는 폴더와 이름만 들어간다. */
+export interface AgyDefinition {
+  dir: string;
+  name: string;
+}
+
+/** 총괄 실행을 정하는 사실 — 호출자가 관리 PTY 밖으로 확인됐나 · Codex 사용자 developer_instructions(확인한 없음·있음·모름) · 준비한 agy 정의. */
+export interface MainFacts {
+  outside: boolean;
+  codexSetting: "absent" | "present" | "unknown";
+  agy?: AgyDefinition;
+}
+
+export interface TermLaunch {
+  argv: string[];
+  rules: TermRulesInfo;
+}
+
+/**
+ * 표준 새 총괄의 실행 배열(설계 «6.1» 표) — Claude `--append-system-prompt R` · Codex `-c developer_instructions=<TOML 기본 문자열 R>`(한 인자) ·
+ * agy `--add-dir D --agent N`. 확인 불가·충돌·미지원이면 원래 도구 한 단어로(한 번만 시작 — 다른 명령으로 다시 띄우지 않는다). 순수 함수.
+ */
+export function planMainLaunch(tool: TermAgentTool, facts: MainFacts): TermLaunch {
+  const plain = (reason: RulesSkip): TermLaunch => ({ argv: [tool], rules: plainRules(reason) });
+  if (!facts.outside) return plain("unverified");
+  const rules: TermRulesInfo = { role: "main", channel: "system", version: TERM_RULES_VERSION, applied: true };
+  switch (tool) {
+    case "claude":
+      return { argv: [tool, "--append-system-prompt", MAIN_RULES], rules };
+    case "codex":
+      if (facts.codexSetting === "present") return plain("user-setting");
+      if (facts.codexSetting === "unknown") return plain("unverified");
+      return { argv: [tool, "-c", `developer_instructions=${tomlBasicString(MAIN_RULES)}`], rules };
+    case "agy":
+      return facts.agy ? { argv: [tool, "--add-dir", facts.agy.dir, "--agent", facts.agy.name], rules } : plain("unsupported");
+  }
+}
+
+/** 작업자 실행 배열 — 원래 도구 한 단어(사용자 추가 argv 0개 · Ryan 12-17). 시작문은 첫 입력으로 간다. 순수 함수. */
+export function planWorkerLaunch(tool: TermAgentTool): TermLaunch {
+  return { argv: [tool], rules: { role: "sub", channel: "first-input", version: TERM_RULES_VERSION } };
+}
+
+/**
+ * TOML 기본 문자열(큰따옴표) — 역슬래시·큰따옴표·제어 글자(C0·DEL)를 이스케이프한다. 셸 따옴표는 더하지 않는다(인자 배열로 넘긴다).
+ * 쓰는 이스케이프는 TOML 과 JSON 이 같은 뜻인 부분집합(\b \t \n \f \r \" \\ \uXXXX)뿐이다. 순수 함수.
+ */
+export function tomlBasicString(text: string): string {
+  return JSON.stringify(text).replace(/\u007f/g, "\\u007f");
+}

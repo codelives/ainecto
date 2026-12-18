@@ -1,9 +1,11 @@
 import { TermError } from "./errors";
 import { isUuid } from "./paths";
-import type { LineageEntry } from "./caller";
-import type { MailType } from "./mailbox";
+import type { LineageEntry, SessionRole } from "./caller";
+import type { DecideAction, MailType, Outcome } from "./mailbox";
 import { isAgentState, type AgentState } from "./programStatus";
 import type { CellStyle, ScreenCursor } from "./screen";
+import { TERM_AGENT_TOOLS, type TermAgentTool } from "./termRules";
+import type { Review } from "./workerAttempt";
 
 /**
  * 제어 소켓 프로토콜 — ★한 곳(설계 2-3·2-4). 양방향 모두 «JSON 한 줄»이다.
@@ -170,7 +172,49 @@ export type TermRequestBody =
   | { op: "via"; outer: string }
   /** 바깥 넘기기(새 바깥 → 옛 바깥의 자기 주소 · 설계 3-4) — 옛 바깥은 새 요청을 받지 않고, 처리 중인 것을 마친 뒤 답하고 임대를 놓고 끝난다. */
   | { op: "handover"; to: string }
-  | TermMailRequestBody;
+  | TermMailRequestBody
+  | TermWorkerRequestBody;
+
+/** 사람 전용 op(decide·review·--owner 조회)에 바깥이 붙이는 소유자 확인 결과(07 «5.1» 4) — OS 사용자·연결 상대 pid·생성 시각·제어 터미널. CLI 입력으로 받지 않는다. */
+export interface OwnerProof {
+  principal: string;
+  pid: number;
+  started: string;
+  terminal: string;
+}
+
+/** 작업자 조회(07 «4.2») — 요약·시도 한 건·열린 결정. ownerMain 은 사람의 외부 조회에만. */
+export type WorkerQuery =
+  | { kind: "summary"; ownerMain?: string }
+  | { kind: "attempt"; attemptId: string; ownerMain?: string }
+  | { kind: "decisions"; ownerMain?: string };
+
+/**
+ * 총괄의 직접 위임(term 우편함 07 · 설계 «4.2»). holder = CLI 가 같은 연결의 기능 묻기로 본 holder uuid. caller·owner 는 바깥이 덮어써 싣는다 —
+ * CLI 가 실은 값은 버린다. 모르는 칸·틀린 UUID·도구 밖 단어는 효과 전에 거절한다(자유 명령·환경·권한 모드·첫 입력 조각·화면 확인 번호를 받지 않는다).
+ */
+export type TermWorkerRequestBody =
+  | { op: "rules-new"; holder: string; name: string; cwd: string; tool: TermAgentTool; env: Record<string, string>; cols?: number; rows?: number;
+      project?: string; caller?: LineageEntry[]; deadline?: number }
+  | { op: "worker-start"; holder: string; parentInstance: string; taskId: string; name: string; tool: TermAgentTool; brief: string; cwd?: string;
+      project?: string; after?: string; cols?: number; rows?: number; caller?: LineageEntry[]; deadline?: number }
+  | { op: "worker-continue"; holder: string; taskId: string; attemptId: string; brief: string; caller?: LineageEntry[]; deadline?: number }
+  | { op: "worker-dispatch"; holder: string; attemptId: string; version: number; caller?: LineageEntry[]; deadline?: number }
+  | { op: "worker-status"; holder: string; query: WorkerQuery; caller?: LineageEntry[]; owner?: OwnerProof; deadline?: number }
+  | { op: "worker-question"; holder: string; to: string; seq: number; attemptId: string; body: string; caller?: LineageEntry[]; deadline?: number }
+  | { op: "worker-done"; holder: string; to: string; seq: number; attemptId: string; outcome: Outcome; body: string; caller?: LineageEntry[];
+      deadline?: number }
+  | { op: "worker-decide"; holder: string; parentInstance: string; mailId: string; action: DecideAction; caller?: LineageEntry[]; owner?: OwnerProof;
+      deadline?: number }
+  | { op: "worker-review"; holder: string; attemptId: string; decision: Review; caller?: LineageEntry[]; owner?: OwnerProof; deadline?: number };
+
+const WORKER_OPS: ReadonlySet<string> = new Set(["rules-new", "worker-start", "worker-continue", "worker-dispatch", "worker-status", "worker-question",
+  "worker-done", "worker-decide", "worker-review"]);
+
+/** 07 전용 요청인가 — 바깥이 호출자를 덮어쓰고 기한을 싣는 op(03 입력 라우팅 {@link isInputRequest} 와 따로). */
+export function isWorkerRequest(request: TermRequestBody): request is TermWorkerRequestBody {
+  return WORKER_OPS.has(request.op);
+}
 
 /**
  * 세션 우편함(term 우편함 04 · mailbox.ts) — 자기 우편함은 호출자 판정으로 정한다. ★caller 는 바깥이 운영체제에서 확인한 계보로 «덮어써서»
@@ -226,7 +270,7 @@ export const RETRY_CODE = "TERM_DAEMON_RETRY";
  * CLI 는 답을 기다리기 시작할 때, 바깥은 기한 없이 온 구 CLI 의 요청을 처음 받을 때 부른다.
  */
 export function stampDeadline<T extends TermRequestBody>(request: T, deadline: number): T {
-  return isInputRequest(request) && request.deadline === undefined ? { ...request, deadline } : request;
+  return (isInputRequest(request) || isWorkerRequest(request)) && request.deadline === undefined ? { ...request, deadline } : request;
 }
 
 /** 응답 기한을 싣는 입력 요청인가(send·key·submit·mail-action). */
@@ -394,6 +438,7 @@ export function parseClientMessage(line: string): TermClientMessage {
     case "set-size":
       return { id, op, name: stringField(record, "name"), cols: sizeField(record, "cols"), rows: sizeField(record, "rows"), ...optionalInstance(record) };
     default:
+      if (WORKER_OPS.has(op)) return { id, ...parseWorkerRequest(op, record) };
       throw new TermProtocolError(`Unknown op "${op}".`);
   }
 }
@@ -452,6 +497,10 @@ export interface ListedSession {
   agentState: AgentState;
   /** 묶인 세션의 소유자(05a) — 그 주체의 다리 범위·로컬 범위의 ls 에만 있다. 원격 목록에는 bound 표시로만 싣는다. */
   owner?: SessionOwner;
+  /** 역할(07) — 07 전 holder 는 칸 없음. 원격 목록에는 싣지 않는다. */
+  role?: SessionRole;
+  /** 살아 있는 총괄·작업자 관계의 총괄 주소(07) — 양 끝이 살아 있는 작업자 줄에만. */
+  parentInstance?: string;
   /** 묶인 세션의 미확인 우편 수(05c) — holder 가 묶인 줄에만 준다. 원격 목록에는 mailV1 을 쓸 때만 싣는다. */
   mailPending?: number;
 }
@@ -713,4 +762,103 @@ function optionalInstance(record: Record<string, unknown>): { instance?: string 
 
 function optionalSize(record: Record<string, unknown>, key: string): number | undefined {
   return record[key] === undefined ? undefined : sizeField(record, key);
+}
+
+/** 07 전용 요청 — 칸 목록 밖(모르는 칸)부터 거절하고 칸마다 좁힌다. 이름은 holder 가 assertSessionName 으로 한 번 더 본다. */
+function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWorkerRequestBody {
+  const known: Record<string, readonly string[]> = {
+    "rules-new": ["holder", "name", "cwd", "tool", "env", "cols", "rows", "project", "caller", "deadline"],
+    "worker-start": ["holder", "parentInstance", "taskId", "name", "tool", "brief", "cwd", "project", "after", "cols", "rows", "caller", "deadline"],
+    "worker-continue": ["holder", "taskId", "attemptId", "brief", "caller", "deadline"],
+    "worker-dispatch": ["holder", "attemptId", "version", "caller", "deadline"],
+    "worker-status": ["holder", "query", "caller", "owner", "deadline"],
+    "worker-question": ["holder", "to", "seq", "attemptId", "body", "caller", "deadline"],
+    "worker-done": ["holder", "to", "seq", "attemptId", "outcome", "body", "caller", "deadline"],
+    "worker-decide": ["holder", "parentInstance", "mailId", "action", "caller", "owner", "deadline"],
+    "worker-review": ["holder", "attemptId", "decision", "caller", "owner", "deadline"],
+  };
+  const allowed = known[op]!;
+  const unknown = Object.keys(record).filter((key) => key !== "id" && key !== "op" && !allowed.includes(key));
+  if (unknown.length > 0) throw new TermProtocolError(`"${op}" does not take ${unknown.map((key) => `"${key}"`).join(", ")}.`);
+  const common = { holder: uuidField(record, "holder"), ...callerField(record), ...optionalDeadline(record) };
+  const optional = <T>(key: string, read: (record: Record<string, unknown>, key: string) => T): Record<string, T> =>
+    record[key] === undefined ? {} : { [key]: read(record, key) };
+  switch (op) {
+    case "rules-new":
+      return { op, ...common, name: nonEmptyField(record, "name"), cwd: nonEmptyField(record, "cwd"), tool: toolField(record), env: stringMapField(record, "env"),
+        ...optional("cols", sizeField), ...optional("rows", sizeField), ...optional("project", projectField) };
+    case "worker-start":
+      return { op, ...common, parentInstance: uuidField(record, "parentInstance"), taskId: uuidField(record, "taskId"), name: nonEmptyField(record, "name"),
+        tool: toolField(record), brief: stringField(record, "brief"), ...optional("cwd", nonEmptyField), ...optional("project", projectField),
+        ...optional("after", uuidField), ...optional("cols", sizeField), ...optional("rows", sizeField) };
+    case "worker-continue":
+      return { op, ...common, taskId: uuidField(record, "taskId"), attemptId: uuidField(record, "attemptId"), brief: stringField(record, "brief") };
+    case "worker-dispatch":
+      return { op, ...common, attemptId: uuidField(record, "attemptId"), version: sizeField(record, "version") };
+    case "worker-status":
+      return { op, ...common, query: queryField(record.query), ...ownerProofField(record) };
+    case "worker-question":
+      return { op, ...common, to: uuidField(record, "to"), seq: sizeField(record, "seq"), attemptId: uuidField(record, "attemptId"), body: stringField(record, "body") };
+    case "worker-done": {
+      const outcome = record.outcome;
+      if (outcome !== "succeeded" && outcome !== "failed") throw new TermProtocolError(`"outcome" must be "succeeded" or "failed".`);
+      return { op, ...common, to: uuidField(record, "to"), seq: sizeField(record, "seq"), attemptId: uuidField(record, "attemptId"), outcome,
+        body: stringField(record, "body") };
+    }
+    case "worker-decide":
+      return { op, ...common, parentInstance: uuidField(record, "parentInstance"), mailId: uuidField(record, "mailId"), action: actionField(record.action),
+        ...ownerProofField(record) };
+    default: {
+      const decision = record.decision;
+      if (decision !== "accept" && decision !== "rework" && decision !== "close") throw new TermProtocolError(`"decision" must be "accept", "rework" or "close".`);
+      return { op: "worker-review", ...common, attemptId: uuidField(record, "attemptId"), decision, ...ownerProofField(record) };
+    }
+  }
+}
+
+function toolField(record: Record<string, unknown>): TermAgentTool {
+  const value = record.tool;
+  const tool = TERM_AGENT_TOOLS.find((item) => item === value);
+  if (tool === undefined) throw new TermProtocolError(`"tool" must be one of ${TERM_AGENT_TOOLS.join(", ")}.`);
+  return tool;
+}
+
+function exactKeys(record: Record<string, unknown>, keys: readonly string[], what: string): void {
+  const extra = Object.keys(record).filter((key) => !keys.includes(key));
+  if (extra.length > 0) throw new TermProtocolError(`${what} does not take ${extra.map((key) => `"${key}"`).join(", ")}.`);
+}
+
+function queryField(value: unknown): WorkerQuery {
+  const record = asRecord(value);
+  const owner = record.ownerMain === undefined ? {} : { ownerMain: uuidField(record, "ownerMain") };
+  if (record.kind === "summary" || record.kind === "decisions") {
+    exactKeys(record, ["kind", "ownerMain"], `"query"`);
+    return { kind: record.kind, ...owner };
+  }
+  if (record.kind === "attempt") {
+    exactKeys(record, ["kind", "attemptId", "ownerMain"], `"query"`);
+    return { kind: "attempt", attemptId: uuidField(record, "attemptId"), ...owner };
+  }
+  throw new TermProtocolError(`"query.kind" must be "summary", "attempt" or "decisions".`);
+}
+
+function actionField(value: unknown): DecideAction {
+  const record = asRecord(value);
+  if (record.kind === "dismiss") {
+    exactKeys(record, ["kind"], `"action"`);
+    return { kind: "dismiss" };
+  }
+  if (record.kind === "answer") {
+    exactKeys(record, ["kind", "body"], `"action"`);
+    return { kind: "answer", body: stringField(record, "body") };
+  }
+  throw new TermProtocolError(`"action.kind" must be "answer" (with "body") or "dismiss".`);
+}
+
+function ownerProofField(record: Record<string, unknown>): { owner?: OwnerProof } {
+  if (record.owner === undefined) return {};
+  const owner = asRecord(record.owner);
+  exactKeys(owner, ["principal", "pid", "started", "terminal"], `"owner"`);
+  return { owner: { principal: nonEmptyField(owner, "principal"), pid: sizeField(owner, "pid"), started: nonEmptyField(owner, "started"),
+    terminal: nonEmptyField(owner, "terminal") } };
 }
