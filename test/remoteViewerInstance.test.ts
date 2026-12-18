@@ -1,3 +1,4 @@
+import { TermAccess } from "../src/core/term/client";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -51,7 +52,7 @@ describe.skipIf(process.platform === "win32")("RemoteViewer — read 는 본 그
 
     const sealed: FrameBody[] = [];
     const viewer = new RemoteViewer({
-      paths, session: "a", channelId: "c1",
+      paths, access: new TermAccess(), session: "a", channelId: "c1",
       http: { call: async () => ({}) } as never,
       log: { write: () => undefined } as never,
       link: () => ({ linkId: "l1", generation: 1, frameMaxBytes: 1 << 20 }),

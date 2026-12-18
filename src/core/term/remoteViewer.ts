@@ -1,6 +1,6 @@
 import { sleep } from "../async/sleep";
 import { PcCallError } from "../http/pcHttp";
-import { openTermClient, type TermClient } from "./client";
+import { openTermClient, type TermAccess, type TermClient } from "./client";
 import type { DaemonLog } from "./daemonLog";
 import { TermError } from "./errors";
 import type { TermPaths } from "./paths";
@@ -41,6 +41,8 @@ export interface ScreenCheck {
 
 export interface ViewerDeps {
   paths: TermPaths;
+  /** 다리의 holder 접근 범위(05a) — 화면 연결도 같은 범위로 연다. */
+  access: TermAccess;
   session: string;
   /** 이 화면을 받는 채널(연결) — 채널마다 따로 봉인한다(§11-2 구독 = (연결, 세션)). */
   channelId: string;
@@ -119,7 +121,7 @@ export class RemoteViewer {
     const name = this.deps.session;
     let client: TermClient | undefined;
     try {
-      client = await openTermClient(this.deps.paths, { start: false });
+      client = await openTermClient(this.deps.paths, this.deps.access.connect());
     } catch (error) {
       this.daemonFailed("watch", error);
       return false;

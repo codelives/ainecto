@@ -24,6 +24,22 @@ export type SessionKind = "user" | "pc-bridge";
  */
 export const PC_SESSION_NAME = "ainecto-pc";
 
+/**
+ * 세션 소유자(term 우편함 05a · 설계 4.1) — 웹 다리가 연결한 서버·API 가 인증한 사용자·주체(사람이면 "person", 에이전트면 그 UUID)·이 PC.
+ * holder 가 웹 생성 때 한 번 적고 세션 수명 동안 바꾸지 않는다. 없으면 일반(미연결) 세션이다. ★다리만 등록할 수 있다(remote-link — holder 가 계보를 본다).
+ */
+export interface SessionOwner {
+  endpoint: string;
+  userId: string;
+  subject: string;
+  pcId: string;
+}
+
+/** 같은 소유자인가 — 네 칸이 모두 같을 때만(같은 사용자라도 다른 에이전트·PC·서버면 남이다). */
+export function sameOwner(a: SessionOwner, b: SessionOwner): boolean {
+  return a.endpoint === b.endpoint && a.userId === b.userId && a.subject === b.subject && a.pcId === b.pcId;
+}
+
 /** 끝 사유 — exited(스스로 끝남·데몬과 함께 끝남) · killed(사람이 세션을 지움). api 장부 end_reason 과 같은 두 값. */
 export type EndReason = "exited" | "killed";
 
@@ -43,6 +59,8 @@ export interface EndedRecord {
   signal?: string;
   /** 그 세션을 목록으로 받은 수신처(listed-to) — 그 수신처의 다리만 싣고 ACK 한다. 없으면 어느 서버도 본 적 없는 세션. */
   to?: string;
+  /** 묶인 세션의 소유자(05a) — 있으면 to 대신 이것으로 그 주체의 다리만 보고 ACK 한다. */
+  owner?: SessionOwner;
 }
 
 /**
@@ -115,6 +133,15 @@ export type TermRequestBody =
   | { op: "label"; name: string; label: string; instance?: string }
   /** 이 연결에 세션 목록 변화(생김·끝·label)를 {@code sessions} 이벤트로 알린다 — 원격 다리가 목록을 올릴 때를 안다. */
   | { op: "watch-sessions" }
+  /**
+   * 웹 다리의 연결 주체 등록(term 우편함 05a · 설계 4.1 4) — ★PC 연결(pc-bridge) 세션 안의 프로세스만: 바깥이 계보를 재어 caller 를 덮어쓰고
+   * holder 가 그 세션의 종류를 본다. 답 = {token} — 이 표로 연 연결(remote-join)만 이 소유자의 세션을 본다. 새 등록은 앞 표를 무효로 한다.
+   */
+  | { op: "remote-link"; owner: SessionOwner; linkId: string; caller?: LineageEntry[] }
+  /** 이 연결을 그 표의 다리 범위로(05a). 지금 표가 아니면 범위 없음과 같다(묶인 세션을 못 본다). 답 = {joined}. */
+  | { op: "remote-join"; token: string }
+  /** 이 연결을 로컬 명령 범위로(05a) — 묶인 세션도 본다. 다리는 쓰지 않는다. 답 = {joined}. */
+  | { op: "local-join" }
   /** Windows 만 — 데몬 증명. 답은 `{proof}`(ipc.ts helloProof). 클라이언트는 이 답을 확인하기 전에 다른 요청을 보내지 않는다. */
   | { op: "hello"; nonce: string }
   /**
@@ -270,7 +297,12 @@ export function parseClientMessage(line: string): TermClientMessage {
     case "detach":
     case "watch-sessions":
     case "caps":
+    case "local-join":
       return { id, op };
+    case "remote-link":
+      return { id, op, owner: ownerField(record.owner), linkId: nonEmptyField(record, "linkId"), ...callerField(record) };
+    case "remote-join":
+      return { id, op, token: nonEmptyField(record, "token") };
     case "kill-server":
       return record.holder === undefined ? { id, op } : { id, op, holder: uuidField(record, "holder") };
     case "retire":
@@ -398,6 +430,8 @@ export interface ListedSession {
   kind?: SessionKind;
   /** 앱 상태(OSC 7501 — programStatus.ts). 구 holder(칸 없음)·모르는 값은 "unknown". ★원격 목록(remoteSessions.wireSessions)에는 싣지 않는다. */
   agentState: AgentState;
+  /** 묶인 세션의 소유자(05a) — 그 주체의 다리 범위·로컬 범위의 ls 에만 있다. 원격 목록에는 bound 표시로만 싣는다. */
+  owner?: SessionOwner;
 }
 
 /** `ls` 응답 → 끝 기록. ★칸이 없으면 undefined(옛 데몬 — 끝 기록을 모름 · ended-ack 도 모른다). 모양이 틀린 줄은 뺀다. */
@@ -415,7 +449,8 @@ export function isEndedRecord(value: unknown): value is EndedRecord {
     && typeof record.endedAt === "string" && (record.reason === "exited" || record.reason === "killed")
     && (record.exitCode === undefined || Number.isInteger(record.exitCode))
     && (record.signal === undefined || typeof record.signal === "string")
-    && (record.to === undefined || typeof record.to === "string");
+    && (record.to === undefined || typeof record.to === "string")
+    && (record.owner === undefined || isOwner(record.owner));
 }
 
 /** `ls` 응답 → 세션 목록 — 모양이 맞지 않는 줄은 뺀다. agentState 는 여기 한 곳에서 정한다(없거나 모르는 값 → "unknown"). */
@@ -433,7 +468,7 @@ function isListedSession(value: unknown): value is Omit<ListedSession, "agentSta
   }
   const session = value as Record<string, unknown>;
   return typeof session.name === "string" && typeof session.pid === "number" && typeof session.cwd === "string"
-    && typeof session.cols === "number" && typeof session.rows === "number";
+    && typeof session.cols === "number" && typeof session.rows === "number" && (session.owner === undefined || isOwner(session.owner));
 }
 
 /** `set-size` 응답 → 적용된 크기. 모양이 틀리면 undefined. */
@@ -565,6 +600,26 @@ function mailTypeField(record: Record<string, unknown>, key: string): MailType {
   if (value !== "report" && value !== "question") {
     throw new TermProtocolError(`"${key}" must be "report" or "question".`);
   }
+  return value;
+}
+
+/** 소유자 모양 — 정확히 네 칸 · 빈 글 없음 · subject 는 "person" 또는 소문자 UUID. 순수 함수. */
+function isOwner(value: unknown): value is SessionOwner {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const owner = value as Record<string, unknown>;
+  const text = (key: string): boolean => typeof owner[key] === "string" && owner[key] !== "";
+  return Object.keys(owner).length === 4 && text("endpoint") && text("userId") && text("pcId")
+    && (owner.subject === "person" || (typeof owner.subject === "string" && isUuid(owner.subject)));
+}
+
+function ownerField(value: unknown): SessionOwner {
+  if (!isOwner(value)) throw new TermProtocolError(`"owner" must be {endpoint, userId, subject, pcId} with subject "person" or a lowercase UUID.`);
+  return { endpoint: value.endpoint, userId: value.userId, subject: value.subject, pcId: value.pcId };
+}
+
+function nonEmptyField(record: Record<string, unknown>, key: string): string {
+  const value = stringField(record, key);
+  if (value === "") throw new TermProtocolError(`"${key}" must not be empty.`);
   return value;
 }
 

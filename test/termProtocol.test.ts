@@ -1,4 +1,4 @@
-import { LineDecoder, listedSessions, parseClientMessage, stampDeadline, TermProtocolError } from "../src/core/term/protocol";
+import { isEndedRecord, LineDecoder, listedSessions, parseClientMessage, sameOwner, stampDeadline, TermProtocolError } from "../src/core/term/protocol";
 import { listing } from "../src/core/term/remoteSessions";
 
 describe("term line protocol", () => {
@@ -76,5 +76,29 @@ describe("term line protocol", () => {
     expect(() => parseClientMessage('{"op":"submit","id":"1","name":"s","parts":[1]}')).toThrow(TermProtocolError);
     expect(() => parseClientMessage('{"op":"submit","id":"1","name":"s"}')).toThrow(TermProtocolError);
     expect(stampDeadline({ op: "submit", name: "s", parts: [] }, 9)).toEqual({ op: "submit", name: "s", parts: [], deadline: 9 });
+  });
+
+  it("소유자(term 우편함 05a) — remote-link 는 정해진 네 칸(subject 는 person 또는 소문자 UUID) · join 두 가지 · 끝 기록의 owner 도 같은 모양", () => {
+    const owner = { endpoint: "https://ainecto.test", userId: "u", subject: "person", pcId: "p" };
+    expect(parseClientMessage(JSON.stringify({ op: "remote-link", id: "1", owner, linkId: "l" }))).toEqual({ op: "remote-link", id: "1", owner, linkId: "l" });
+    const agent = { ...owner, subject: "6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b" };
+    expect(parseClientMessage(JSON.stringify({ op: "remote-link", id: "1", owner: agent, linkId: "l" }))).toMatchObject({ owner: agent });
+    for (const bad of [{ ...owner, subject: "Person" }, { ...owner, subject: agent.subject.toUpperCase() }, { ...owner, userId: "" }, { ...owner, extra: 1 },
+      { endpoint: owner.endpoint, userId: "u", subject: "person" }, null, "person"]) {
+      expect(() => parseClientMessage(JSON.stringify({ op: "remote-link", id: "1", owner: bad, linkId: "l" }))).toThrow(TermProtocolError);
+    }
+    expect(() => parseClientMessage(JSON.stringify({ op: "remote-link", id: "1", owner, linkId: "" }))).toThrow(TermProtocolError);
+    expect(parseClientMessage('{"op":"remote-join","id":"1","token":"t"}')).toEqual({ op: "remote-join", id: "1", token: "t" });
+    expect(() => parseClientMessage('{"op":"remote-join","id":"1","token":""}')).toThrow(TermProtocolError);
+    expect(parseClientMessage('{"op":"local-join","id":"1"}')).toEqual({ op: "local-join", id: "1" });
+    // 바깥이 덮어쓰는 호출자 계보 — remote-link 에도 같은 칸
+    expect(parseClientMessage(JSON.stringify({ op: "remote-link", id: "1", owner, linkId: "l", caller: [{ pid: 1, started: "s" }] })))
+      .toMatchObject({ caller: [{ pid: 1, started: "s" }] });
+
+    const record = { instance: "i", name: "w", command: null, endedAt: "2026-12-18T00:00:00Z", reason: "killed" };
+    expect(isEndedRecord({ ...record, owner })).toBe(true);
+    expect(isEndedRecord({ ...record, owner: { ...owner, subject: "" } })).toBe(false);
+    expect(sameOwner(owner, { ...owner })).toBe(true);
+    for (const key of ["endpoint", "userId", "subject", "pcId"] as const) expect(sameOwner(owner, { ...owner, [key]: "x" })).toBe(false);
   });
 });

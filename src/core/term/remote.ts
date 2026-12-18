@@ -3,12 +3,13 @@ import type { TokenProvider } from "../auth/oauth";
 import { sleep } from "../async/sleep";
 import { createPcHttp, PcCallError, type PcHttp } from "../http/pcHttp";
 import { loadPcKeys } from "../pc/pcKeys";
-import { daemonCaps, openTermClient, resultUnknown, termRequest, type TermClient } from "./client";
+import { daemonCaps, openTermClient, resultUnknown, TermAccess, termRequest, type TermClient, type TermScope } from "./client";
 import { DaemonLog } from "./daemonLog";
 import { transcriptUserId } from "./e2e";
 import { TermError } from "./errors";
 import { isUuid, webSessionFolder, type TermPaths } from "./paths";
-import { appliedSize, listedEnded, listedSessions, RETRY_CODE, sessionInstance, type TermRequestBody } from "./protocol";
+import { appliedSize, listedEnded, listedSessions, RETRY_CODE, sessionInstance, type SessionOwner, type TermRequestBody } from "./protocol";
+import { relays } from "./holderTalk";
 import {
   answerCodeOf,
   ChannelBook,
@@ -91,6 +92,8 @@ export type RemoteLogRecord =
   | { event: "remote_call"; callId: string; op: string; bytes: number }
   | { event: "remote_call_response"; callId: string; op: string; ok: boolean; status?: number; code?: string; error?: string; ms: number;
       state?: string; reason?: string; remote?: string; commands?: number; version?: number }
+  /** 연결 주체(term 우편함 05a) — 이 링크로 holder 에 소유자를 등록했나 · 못 했으면 이유(종전대로 일반 세션만). 사용자 id 는 남기지 않는다. */
+  | { event: "remote_owner"; linkId: string; linked: boolean; subject?: "person" | "agent"; reason?: string; code?: string }
   /** 서버가 링크를 잊어(api 재시작) 같은 PC 로 다시 열었다. */
   | { event: "remote_reopened"; reason: string; previousLinkId: string; linkId: string; channelsDropped: number }
   /** 원격 상태가 바뀌었다(웹 끊기 등). */
@@ -206,6 +209,11 @@ export interface BridgeDeps {
   appHome: string;
   /** 새 기기 허용 요청의 등록 중계(pcPairRelay — requestId 로 연다). 없으면 pair-request 를 받지 않는다(시험·옛 조립). */
   pairRelay?: (requestId: string) => RequestRelay;
+  /**
+   * 이 다리가 기대하는 연결 주체(term 우편함 05a) — 같은 인증의 identity_get_self 로 읽은 사용자·에이전트(사람이면 null)와 서버 주소.
+   * open 답 principal 이 이것과 같을 때만 holder 에 소유자를 등록한다. 없으면(옛 서버·계정 모름) 등록하지 않는다.
+   */
+  owner?: OwnerExpectation;
   /** 끊으면 close 를 보내고 끝낸다. */
   signal: AbortSignal;
   print(line: string): void;
@@ -214,6 +222,12 @@ export interface BridgeDeps {
    * pc 연결의 자동 업그레이드가 «목표·한가»와 «웹에서 끔»(W07)을 여기서 본다(KAN-738 next.10). 다리는 이 칸을 해석하지 않고 넘기기만 한다.
    */
   onAnswer?: (answer: BridgeAnswer) => void;
+}
+
+export interface OwnerExpectation {
+  endpoint: string;
+  userId: string;
+  callerAgentUuid: string | null;
 }
 
 export interface RemoteResult {
@@ -227,6 +241,8 @@ interface Link extends ViewerLink {
   bodyMaxBytes?: number;
   /** 서버가 open 답 features 로 웹 사용자 제출(submitV1 — term 우편함 03)을 안다고 알렸나. 옛 서버면 false. */
   submitV1: boolean;
+  /** open 답의 principal(05a — 이 링크의 인증 주체) 원문. 옛 서버면 undefined. */
+  principal: unknown;
 }
 
 interface RemoteEnd extends RemoteResult {
@@ -260,14 +276,20 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
   if (deps.signal.aborted) onUserStop();
   deps.signal.addEventListener("abort", onUserStop, { once: true });
 
-  const control = new DaemonControl(deps.paths);
+  /** holder 접근 범위(05a) — 연결 주체를 등록하면 표가 생긴다. 다리의 모든 데몬 연결이 여기서 옵션을 받는다. */
+  const access = new TermAccess();
+  const control = new DaemonControl(deps.paths, access);
   let listWatch: TermClient | undefined;
   /** 지금 PC 연결(pc-bridge) 세션 이름 — 마지막 ls 의 것. 웹 명령이 그 세션을 겨누면 거절한다. */
   let bridges: readonly string[] = [];
   const list = async (): Promise<Listing | undefined> => {
-    const current = await currentListing(deps);
+    const current = await currentListing(deps, access);
     if (current) bridges = current.bridges;
     return current;
+  };
+  /** 이 링크의 주체로 holder 에 등록한다 — 등록되면 다음 목록부터 그 주체의 세션이 bound 로 올라간다(05a). */
+  const bindOwner = async (opened: Link): Promise<void> => {
+    access.scope = await linkScope(deps, opened);
   };
   try {
     await pruneAtStart(deps);
@@ -278,10 +300,11 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     if (ending) return { exitCode: ending.exitCode, reason: ending.reason };
     let link: Link;
     try {
-      link = await openLink(deps, 1, deps.remoteEnabled, first, undefined, undefined);
+      link = await openLink(deps, access, 1, deps.remoteEnabled, first, undefined, undefined);
     } catch (error) {
       return { exitCode: 1, reason: refused(error).reason };
     }
+    await bindOwner(link);
     /** 본문 상한 — open 답(bodyMaxBytes) 또는 413 의 maxBytes. 모르면 undefined(전부 싣는다). */
     let bodyMax = link.bodyMaxBytes;
     let remote = startState(deps.remoteEnabled);
@@ -327,10 +350,10 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         // 상한 안에 들어가는 앞쪽 끝 기록만 — 나머지는 책에 남아 다음 poll 에 이어서(리뷰 0.16.6 P1-1).
         const ended = current.ended.slice(0, endedThatFit(base, current.ended, bodyMax));
         if (key === uploaded && ended.length === 0) {
-          await settle(deps, current, []);   // 올릴 것 없는 끝 기록(PC 연결 세션·아무도 못 본 세션)만 지운다
+          await settle(deps, access, current, []);   // 올릴 것 없는 끝 기록(PC 연결 세션·아무도 못 본 세션)만 지운다
           return;
         }
-        await markListed(deps, current);
+        await markListed(deps, access, current);
         try {
           await deps.http.call("sessions", ended.length > 0 ? { ...base, ended } : base, { signal: stopper.signal });
         } catch (error) {
@@ -342,7 +365,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
           return;
         }
         uploaded = key;
-        await settle(deps, current, ended);
+        await settle(deps, access, current, ended);
         for (const { viewer } of viewers.values()) viewer.refresh();
       });
       return syncing;
@@ -355,7 +378,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     const watchSessions = async (): Promise<void> => {
       let client: TermClient | undefined;
       try {
-        client = await openTermClient(deps.paths, { start: false });
+        client = await openTermClient(deps.paths, access.connect());
       } catch (error) {
         daemonFailed(deps, "watch-sessions", undefined, error);
         return;
@@ -387,7 +410,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     };
     await watchSessions();
     // 서버가 기능을 알렸으면 곧바로 한 번 견준다 — 사용 의사를 다음 poll 까지 미루지 않는다(설계 «7 연동 순서» 3).
-    if (link.submitV1) void syncList();
+    if (link.submitV1 || access.scope) void syncList();
 
     /** 그 채널의 화면 루프를 모두 멈춘다. */
     const stopViewers = (channelId: string): void => {
@@ -432,7 +455,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     const viewerFor = (watch: Watch, size: { cols: number; rows: number }): RemoteViewer => {
       const key = viewerKey(watch);
       const viewer = new RemoteViewer({
-        paths: deps.paths, session: watch.session, channelId: watch.channelId, http: deps.http, log: deps.log, link: () => link, size,
+        paths: deps.paths, access, session: watch.session, channelId: watch.channelId, http: deps.http, log: deps.log, link: () => link, size,
         seal: (body) => book.seal(watch.channelId, { kind: "frame", session: watch.session }, { ...body }),
         executedThrough: () => book.executedThrough(watch.channelId),
         onGone: () => {
@@ -611,9 +634,11 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
           try {
             // 웹에서 끈 원격은 이 프로세스가 사는 동안 꺼진 채다(R2) — 서버가 잊었어도 다시 켜서 열지 않고, «웹에서 끔»을 실어 연다(W07).
             const enabled = deps.remoteEnabled && remote !== "off-by-web";
+            // ★옛 주체의 표로 새 링크의 목록을 만들지 않는다 — 범위 없이 연 목록으로 open 하고, 새 주체를 확인한 뒤 다시 등록한다(05a).
+            access.scope = undefined;
             const answered = await list();
             const current = answered ?? noListing(deps);
-            link = await openLink(deps, previous.generation + 1, enabled, current, stopper.signal, bodyMax, remote === "off-by-web");
+            link = await openLink(deps, access, previous.generation + 1, enabled, current, stopper.signal, bodyMax, remote === "off-by-web");
             bodyMax = link.bodyMaxBytes ?? bodyMax;
             if (enabled) remote = "on";
             uploaded = enabled && answered ? uploadKey(current.sessions, false) : undefined;
@@ -635,7 +660,8 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
           deps.log.write({ event: "remote_reopened", reason: REMOTE_NOT_FOUND, previousLinkId: previous.linkId, linkId: link.linkId,
             channelsDropped: dropped.length });
           deps.print("AiNecto lost the remote terminal (it may have restarted); opened it again.");
-          if (link.submitV1) void syncList();
+          await bindOwner(link);
+          if (link.submitV1 || access.scope) void syncList();
           continue;
         }
         if (!(error instanceof PcCallError) || !error.retryable) {
@@ -725,7 +751,7 @@ function startState(remoteEnabled: boolean): RemoteState {
  * (api 는 그때 목록은 안 올리고 끝 기록만 받는다). 끝 기록은 본문 상한 안의 앞쪽만 — 상한을 모르는 첫 open 이 413 이면 그 maxBytes 로
  * 한 번 나눠 다시 보낸다. 201 뒤에만 실은 것을 책에서 지운다.
  */
-async function openLink(deps: BridgeDeps, generation: number, remoteEnabled: boolean, current: Listing,
+async function openLink(deps: BridgeDeps, access: TermAccess, generation: number, remoteEnabled: boolean, current: Listing,
   signal: AbortSignal | undefined, bodyMax: number | undefined, offByWeb = false): Promise<Link> {
   const base = { pcId: deps.pcId, hostName: deps.hostName, cliVersion: deps.cliVersion, remoteEnabled,
     sessions: remoteEnabled ? current.sessions : [], e2e: E2E_VERSION };
@@ -754,7 +780,7 @@ async function openLink(deps: BridgeDeps, generation: number, remoteEnabled: boo
   };
   const fit = (max: number | undefined): WireEnded[] =>
     current.ended.slice(0, endedThatFit({ ...base, ...features }, current.ended, max));
-  if (remoteEnabled) await markListed(deps, current);
+  if (remoteEnabled) await markListed(deps, access, current);
   let sent = fit(bodyMax);
   let opened: Record<string, unknown>;
   try {
@@ -770,8 +796,8 @@ async function openLink(deps: BridgeDeps, generation: number, remoteEnabled: boo
     throw new TermError("TERM_REMOTE_BAD_RESPONSE", "AiNecto answered open without linkId, linkToken or limits.");
   }
   deps.http.useSessionToken(opened.linkToken);
-  await settle(deps, current, sent);
-  return { linkId: opened.linkId, generation, ...limits, submitV1: serverFeatures(opened.features).includes("submitV1") };
+  await settle(deps, access, current, sent);
+  return { linkId: opened.linkId, generation, ...limits, submitV1: serverFeatures(opened.features).includes("submitV1"), principal: opened.principal };
 }
 
 /** 답한 데몬이 없을 때 여는 목록 — 세션도 끝 기록도 모른다(known: false — 끝 기록은 다루지 않는다). */
@@ -783,8 +809,8 @@ function noListing(deps: BridgeDeps): Listing {
  * 지금 데몬의 세션 목록·끝 기록(ls 한 번 — PC 연결 세션은 뺌). ★답한 데몬이 없으면 undefined — «세션 0개»가 아니다
  * (설계 4절 규칙 2: 바깥이 잠깐 없음 ≠ 세션 0 — 다시 붙어 정상 목록을 받은 뒤에만 올린다).
  */
-async function currentListing(deps: BridgeDeps): Promise<Listing | undefined> {
-  const result = await termRequest(deps.paths, { op: "ls" }, { start: false });
+async function currentListing(deps: BridgeDeps, access: TermAccess): Promise<Listing | undefined> {
+  const result = await termRequest(deps.paths, { op: "ls" }, access.connect());
   return result.daemon ? listing(listedSessions(result.data), listedEnded(result.data), deps.destination) : undefined;
 }
 
@@ -792,30 +818,30 @@ async function currentListing(deps: BridgeDeps): Promise<Listing | undefined> {
  * 곧 이 수신처에 올릴 세션들을 데몬에 표시한다(listed-to) — 끝나면 그 끝 기록이 이 수신처의 것이 된다. ★보내기 «전에» 한다: 보낸 뒤면 그 사이
  * 끝난 세션의 기록에 수신처가 빠져 버려진다. 보내기가 실패해도 같은 수신처라 무해하다(다음에 그 수신처로 간다). 옛 데몬·계정 모름이면 하지 않는다.
  */
-async function markListed(deps: BridgeDeps, current: Listing): Promise<void> {
+async function markListed(deps: BridgeDeps, access: TermAccess, current: Listing): Promise<void> {
   const instances = current.sessions.flatMap((session) => (session.instance ? [session.instance] : []));
   if (!current.known || deps.destination === undefined || instances.length === 0) return;
   try {
-    await termRequest(deps.paths, { op: "listed-to", to: deps.destination, instances }, { start: false });
+    await termRequest(deps.paths, { op: "listed-to", to: deps.destination, instances }, access.connect());
   } catch (error) {
     daemonFailed(deps, "listed-to", undefined, error);
   }
 }
 
 /** 서버가 받은 끝 기록 + 올리지 않고 지울 것을 책에서 지운다(옛 데몬이면 하지 않는다). */
-async function settle(deps: BridgeDeps, current: Listing, sent: readonly WireEnded[]): Promise<void> {
+async function settle(deps: BridgeDeps, access: TermAccess, current: Listing, sent: readonly WireEnded[]): Promise<void> {
   if (!current.known) return;
-  await ackEnded(deps, [...sent.map((record) => record.instance), ...current.drop]);
+  await ackEnded(deps, access, [...sent.map((record) => record.instance), ...current.drop]);
 }
 
 /**
  * 끝 기록을 데몬 책에서 지운다 — 부르는 쪽(settle)이 옛 데몬을 거른다(모르는 op 에 연결을 끊는다).
  * 실패하면 한 줄 남기고 책 그대로 — 다음에 또 보내도 서버는 한 번으로 본다.
  */
-async function ackEnded(deps: BridgeDeps, ack: readonly string[]): Promise<void> {
+async function ackEnded(deps: BridgeDeps, access: TermAccess, ack: readonly string[]): Promise<void> {
   if (ack.length === 0) return;
   try {
-    const result = await termRequest(deps.paths, { op: "ended-ack", instances: [...ack] }, { start: false });
+    const result = await termRequest(deps.paths, { op: "ended-ack", instances: [...ack] }, access.connect());
     const acked = result.daemon && result.data && typeof result.data === "object" && "acked" in result.data && typeof result.data.acked === "number"
       ? result.data.acked : 0;
     deps.log.write({ event: "remote_ended_acked", instances: ack.length, acked });
@@ -885,7 +911,12 @@ function daemonFailed(deps: BridgeDeps, op: string, session: string | undefined,
 export class DaemonControl {
   private client: TermClient | undefined;
 
-  constructor(private readonly paths: TermPaths) {}
+  constructor(private readonly paths: TermPaths, private readonly access: TermAccess) {}
+
+  /** 따로 여는 연결(set-size·label)의 옵션 — 같은 범위(05a). */
+  connect(): ReturnType<TermAccess["connect"]> {
+    return this.access.connect();
+  }
 
   async request(body: TermRequestBody): Promise<unknown> {
     for (let retries = 0; ; ) {
@@ -904,7 +935,7 @@ export class DaemonControl {
 
   private async connected(): Promise<TermClient> {
     if (!this.client) {
-      const client = await openTermClient(this.paths, { start: false });
+      const client = await openTermClient(this.paths, this.access.connect());
       if (!client) throw new TermError("TERM_DAEMON_GONE", "No term daemon is running.");
       client.onClose(() => {
         if (this.client === client) this.client = undefined;
@@ -1234,7 +1265,7 @@ class CommandRunner {
         return { ...checked(await this.control.request({ op: "unlock", name: command.session, check: command.check, instance: command.instance })) };
       case "resize": {
         const result = await termRequest(this.deps.paths, { op: "set-size", name: command.session, cols: command.cols, rows: command.rows,
-          instance: command.instance }, { start: false });
+          instance: command.instance }, this.control.connect());
         if (!result.daemon) throw new TermError("TERM_DAEMON_GONE", "No term daemon is running.");
         const applied = appliedSize(result.data);
         if (!applied) throw new TermError("TERM_BAD_RESPONSE", "The term daemon answered set-size without cols and rows.");
@@ -1285,7 +1316,7 @@ class CommandRunner {
       }
       case "label": {
         const result = await termRequest(this.deps.paths, { op: "label", name: command.session, label: command.label, instance: command.instance },
-          { start: false });
+          this.control.connect());
         if (!result.daemon) throw new TermError("TERM_DAEMON_GONE", "No term daemon is running.");
         return checked(result.data);
       }
@@ -1356,6 +1387,47 @@ function serverLimits(value: unknown): { pollHoldSeconds: number; frameMaxBytes:
 }
 
 /** open 답의 features — 서버가 아는 기능 이름(글만). 칸이 없거나 모양이 틀리면 빈 목록(옛 서버). 순수 함수. */
+/**
+ * open 답 principal → 이 링크의 소유자(05a · 설계 4.1 2). 기대(같은 인증의 identity_get_self)와 사용자·에이전트(사람이면 null)·PC 가 모두 같을 때만.
+ * 하나라도 다르거나 모양이 틀리거나 기대가 없으면 undefined — 묶지 않는다(누락을 person 으로 채우지 않는다). 순수 함수.
+ */
+export function linkOwner(expected: OwnerExpectation | undefined, principal: unknown, pcId: string): SessionOwner | undefined {
+  if (!expected || !principal || typeof principal !== "object") return undefined;
+  const value = principal as Record<string, unknown>;
+  const agent = value.callerAgentUuid;
+  if (typeof value.userId !== "string" || value.userId !== expected.userId || value.pcId !== pcId) return undefined;
+  if (!(agent === null || (typeof agent === "string" && isUuid(agent))) || agent !== expected.callerAgentUuid) return undefined;
+  return { endpoint: expected.endpoint, userId: value.userId, subject: agent ?? "person", pcId };
+}
+
+/**
+ * 이 링크의 주체를 holder 에 등록한다(05a) — principal 이 기대와 같고 바깥·holder 가 모두 remote-link 를 알 때만. 결과 한 줄을 remote.log 에 남긴다.
+ * 등록하지 못하면 undefined(범위 없음 — 종전대로 일반 세션만 다룬다). ★holder 는 PC 연결 세션 안의 요청만 받는다(계보).
+ */
+async function linkScope(deps: BridgeDeps, link: Link): Promise<TermScope & { kind: "remote" } | undefined> {
+  const unbound = (why: { reason?: string; code?: string }): undefined => {
+    deps.log.write({ event: "remote_owner", linkId: link.linkId, linked: false, ...why });
+    return undefined;
+  };
+  if (link.principal === undefined) return unbound({ reason: "no principal" });
+  if (!deps.owner) return unbound({ reason: "account principal unknown" });
+  const owner = linkOwner(deps.owner, link.principal, deps.pcId);
+  if (!owner) return unbound({ reason: "principal mismatch" });
+  try {
+    const found = await daemonCaps(deps.paths);
+    if (!found.daemon || !found.caps || !relays(found.caps, "remote-link") || !relays(found.caps, "remote-join")) {
+      return unbound({ reason: "term daemon without remote owners" });
+    }
+    const result = await termRequest(deps.paths, { op: "remote-link", owner, linkId: link.linkId }, { start: false });
+    const token = result.daemon && result.data && typeof result.data === "object" && "token" in result.data ? result.data.token : undefined;
+    if (typeof token !== "string" || token === "") return unbound({ reason: "no token" });
+    deps.log.write({ event: "remote_owner", linkId: link.linkId, linked: true, subject: owner.subject === "person" ? "person" : "agent" });
+    return { kind: "remote", token };
+  } catch (error) {
+    return unbound({ code: errorCode(error), reason: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 function serverFeatures(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }

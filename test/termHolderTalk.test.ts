@@ -15,6 +15,7 @@ const SAMPLE: Record<string, unknown> = {
   project: "00000000-0000-4000-8000-000000000002", input: "none", kind: "user", instances: ["i"], to: "00000000-0000-4000-8000-000000000004", text: "x", paste: true,
   instance: "i", key: "Enter", scrollback: true, lines: 3, styles: true, holder: "00000000-0000-4000-8000-000000000003", label: "L", d: "eA==", deadline: 1_900_000_000_000, file: "/opt/ainecto/dist/term/compute.js",
   seq: 1, type: "report", body: "b", replyTo: "00000000-0000-4000-8000-000000000005", receipt: "r", parts: ["설명", "/tmp/a.png"], check: 1, caller: [{ pid: 4242, started: "Thu Dec 17 06:00:00 2026" }],
+  owner: { endpoint: "https://ainecto.test", userId: "u", subject: "person", pcId: "p" }, linkId: "l", token: "t",
 };
 
 describe("holder 말 — 기준 파일보다 줄지 않는다", () => {

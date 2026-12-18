@@ -1,4 +1,4 @@
-import { openTermClient, type TermClient } from "./client";
+import { LOCAL_SCOPE, openTermClient, type TermClient } from "./client";
 import { noSession, TermError } from "./errors";
 import { DAEMON_START_ATTEMPTS } from "./limits";
 import type { TermPaths } from "./paths";
@@ -47,7 +47,7 @@ export async function waitForMatch(
   const target = { name, ...(instance !== undefined ? { instance } : {}) };
   /** 붙어서 «바뀜» 알림을 건다. 데몬이 없으면 undefined. */
   const watch = async (): Promise<TermClient | undefined> => {
-    const client = await openTermClient(paths, { start: false });
+    const client = await openTermClient(paths, { start: false, scope: LOCAL_SCOPE });
     if (!client) return undefined;
     client.onEvent((event) => {
       if (event.event === "exit") {

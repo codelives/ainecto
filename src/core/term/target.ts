@@ -1,4 +1,4 @@
-import { termRequest } from "./client";
+import { LOCAL_SCOPE, termRequest } from "./client";
 import { noSession, TermError } from "./errors";
 import { isUuid, type TermPaths } from "./paths";
 import { listedSessions, type ListedSession } from "./protocol";
@@ -31,7 +31,7 @@ export function pickTarget(sessions: readonly ListedSession[], ref: string): Ses
 
 /** 지금 목록에서 `<uuid|이름>` 을 푼다. 데몬이 없으면 «세션 없음». */
 export async function lookupTarget(paths: TermPaths, ref: string): Promise<SessionTarget> {
-  const result = await termRequest(paths, { op: "ls" }, { start: false });
+  const result = await termRequest(paths, { op: "ls" }, { start: false, scope: LOCAL_SCOPE });
   if (!result.daemon) {
     throw noSession(ref);
   }

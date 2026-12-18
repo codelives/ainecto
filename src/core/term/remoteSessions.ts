@@ -20,6 +20,11 @@ export interface WireSession {
   instance?: string;
   /** 늘 "user" — pc-bridge 줄은 싣지 않는다(api SESSION_ITEM kind). */
   kind: "user";
+  /**
+   * 이 링크의 주체에 묶인 세션(term 우편함 05a · api sessions[].bound) — holder 가 그 다리 범위에서만 owner 를 붙여 준 줄. 소유자 자체는 싣지 않는다
+   * (api 가 링크의 인증 주체로 귀속한다). ★open 본문에는 없다 — 다리는 범위 없이 연 목록으로 open 한다.
+   */
+  bound?: true;
 }
 
 /** 서버 장부에 올리는 끝 기록(api ENDED_ITEM) — command 는 PC 안 판정용이라 싣지 않는다. */
@@ -31,6 +36,8 @@ export interface WireEnded {
   reason: EndedRecord["reason"];
   exitCode?: number;
   signal?: string;
+  /** 묶인 세션의 끝(05a · api ended[].bound) — 수신처 대신 소유자로 이 다리에 왔다. */
+  bound?: true;
 }
 
 /**
@@ -56,9 +63,10 @@ export function listing(listed: readonly ListedSession[], ended: readonly EndedR
   const records = destination === undefined ? [] : (ended ?? []);
   return {
     sessions: wireSessions(listed.filter(user)),
-    ended: records.filter((record) => user(record) && record.to === destination).map(wireEnded),
+    // 묶인 끝 기록(owner — holder 가 이 다리의 소유자 것만 준다)은 수신처 없이 이 다리의 것이다(05a).
+    ended: records.filter((record) => user(record) && (record.owner !== undefined || record.to === destination)).map(wireEnded),
     // PC 연결 세션의 끝(데몬은 원격의 뜻을 모른 채 둔다) · 아무 서버도 본 적 없는 세션의 끝 — 올릴 곳이 없다.
-    drop: records.filter((record) => !user(record) || record.to === undefined).map((record) => record.instance),
+    drop: records.filter((record) => !user(record) || (record.owner === undefined && record.to === undefined)).map((record) => record.instance),
     known: ended !== undefined,
     bridges: listed.filter((row) => !user(row)).map((row) => row.name),
   };
@@ -90,6 +98,7 @@ function wireEnded(record: EndedRecord): WireEnded {
     reason: record.reason,
     ...(record.exitCode !== undefined ? { exitCode: record.exitCode } : {}),
     ...(record.signal !== undefined ? { signal: record.signal } : {}),
+    ...(record.owner !== undefined ? { bound: true as const } : {}),
   };
 }
 
@@ -104,6 +113,7 @@ function wireSessions(listed: readonly ListedSession[]): WireSession[] {
       ...(session.lastOutputAt !== undefined ? { lastOutputAt: session.lastOutputAt } : {}),
       ...(session.instance !== undefined ? { instance: session.instance } : {}),
       kind: "user" as const,
+      ...(session.owner !== undefined ? { bound: true as const } : {}),
     }));
 }
 

@@ -49,6 +49,8 @@ export type DaemonLogRecord =
   | { event: "manifest_error"; message: string }
   | { event: "ended_book_error"; message: string }
   | { event: "ended_book_recovered"; records: number }
+  /** 웹 다리의 연결 주체 등록(term 우편함 05a) — 사용자 id 는 남기지 않고 주체 종류만. */
+  | { event: "remote_link"; conn: number; linkId: string; subject: "person" | "agent" }
   /** 클라이언트가 쓴다 — 주소에서 답한 쪽이 이 사용자의 데몬임을 증명하지 못했다(Windows, ipc.ts). 아무 요청도 보내지 않았다. */
   | { event: "ipc_impostor"; pid: number; message: string };
 

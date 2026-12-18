@@ -1,3 +1,4 @@
+import { TermAccess } from "../src/core/term/client";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -48,7 +49,7 @@ describe.skipIf(process.platform === "win32")("DaemonControl — RETRY 는 다�
 
   it("한 번 RETRY 면 다시 보내 답을 받는다", async () => {
     const fake = await fakeDaemon(1);
-    const control = new DaemonControl(termPaths(home));
+    const control = new DaemonControl(termPaths(home), new TermAccess());
     try {
       await expect(control.request({ op: "send", name: "a", text: "x", paste: false })).resolves.toEqual({ instance: "i" });
       expect(fake.requests()).toBe(2);
@@ -59,7 +60,7 @@ describe.skipIf(process.platform === "win32")("DaemonControl — RETRY 는 다�
 
   it("연달아 DAEMON_START_ATTEMPTS 번 RETRY 면 그 오류로 끝낸다(끝없이 돌지 않는다)", async () => {
     const fake = await fakeDaemon(Number.MAX_SAFE_INTEGER);
-    const control = new DaemonControl(termPaths(home));
+    const control = new DaemonControl(termPaths(home), new TermAccess());
     try {
       await expect(control.request({ op: "send", name: "a", text: "x", paste: false })).rejects.toMatchObject({ code: RETRY_CODE });
       expect(fake.requests()).toBe(DAEMON_START_ATTEMPTS);

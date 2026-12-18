@@ -1,6 +1,6 @@
 import { closeSync, writeSync } from "node:fs";
 import { resolve } from "node:path";
-import { daemonCaps, openTermClient, termRequest } from "../../core/term/client";
+import { daemonCaps, LOCAL_SCOPE, openTermClient, termRequest } from "../../core/term/client";
 import { installedComputeFile, runDaemon } from "../../core/term/daemon";
 import { runHolder, type DaemonReadiness } from "../../core/term/holder";
 import { DETACH_HINT, DetachKeyScanner } from "../../core/term/detachKey";
@@ -91,12 +91,12 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       // ★끌 holder 의 uuid 를 기능 묻기로 받아 싣는다(설계 3-4) — 옛 구조 데몬(첫 전환 전)은 칸 없이 그대로.
       const found = await daemonCaps(paths);
       const body: TermRequestBody = found.daemon && found.caps ? { op: "kill-server", holder: found.caps.holder } : { op: "kill-server" };
-      const result = found.daemon ? await termRequest(paths, body, { start: false }) : { daemon: false as const };
+      const result = found.daemon ? await termRequest(paths, body, { start: false, scope: LOCAL_SCOPE }) : { daemon: false as const };
       const data = result.daemon ? result.data : { killed: [] };
       return print(input, data, result.daemon ? "Stopped the term daemon and its sessions." : "No term daemon is running.");
     }
     case "restore": {
-      const result = await termRequest(paths, { op: "restore", env: stringEnv() }, { start: true });
+      const result = await termRequest(paths, { op: "restore", env: stringEnv() }, { start: true, scope: LOCAL_SCOPE });
       return print(input, result.daemon ? result.data : undefined, restoreSummary(result.daemon ? result.data : undefined));
     }
     case "attach":
@@ -132,7 +132,7 @@ async function newSession(paths: TermPaths, argv: string[], input: TermCommandIn
     ...(project ? { project } : {}),
     // 사람이 만드는 세션은 종류를 찍는다 — 이름·인자가 옛 판별식(ainecto-pc + pc run)에 걸려도 PC 연결로 보지 않는다(리뷰 0.16.6 P1-4). 옛 데몬은 버린다.
     kind: "user",
-  }, { start: true });
+  }, { start: true, scope: LOCAL_SCOPE });
   const data = result.daemon ? result.data : undefined;
   // ★0.15.4 앞의 데몬은 project 칸을 모르고 버린다(protocol.ts) — 세션은 꼬리표 없이 뜬다. 조용히 넘기지 않고 한 줄로 알린다.
   const dropped = project !== undefined && keptProject(data) !== project;
@@ -154,7 +154,7 @@ function projectFlag(value: string): string {
 
 async function listSessions(paths: TermPaths, argv: string[], input: TermCommandInput): Promise<number> {
   parseArgs(argv, {});
-  const result = await termRequest(paths, { op: "ls" }, { start: false });
+  const result = await termRequest(paths, { op: "ls" }, { start: false, scope: LOCAL_SCOPE });
   const data = result.daemon ? result.data : { sessions: [] };
   const sessions = listedSessions(data);
   const human = sessions.length === 0
@@ -212,7 +212,7 @@ async function attach(paths: TermPaths, ref: string, io: CliIO): Promise<number>
   }
   const target = await lookupTarget(paths, ref);
   const { name } = target;
-  const client = await openTermClient(paths, { start: false });
+  const client = await openTermClient(paths, { start: false, scope: LOCAL_SCOPE });
   if (!client) {
     throw noSession(name);
   }
@@ -316,7 +316,7 @@ async function residentCommand(paths: TermPaths, argv: string[],
 
 /** 세션이 있어야 하는 요청 — 데몬이 없으면 «그런 세션 없음». */
 async function onSession(paths: TermPaths, name: string, body: TermRequestBody): Promise<unknown> {
-  const result = await termRequest(paths, body, { start: false });
+  const result = await termRequest(paths, body, { start: false, scope: LOCAL_SCOPE });
   if (!result.daemon) {
     throw noSession(name);
   }

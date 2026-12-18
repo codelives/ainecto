@@ -2,11 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import { termRequest } from "../src/core/term/client";
+import { TermAccess, termRequest } from "../src/core/term/client";
 import { accountKey } from "../src/core/pc/pcSettings";
 import { termPaths } from "../src/core/term/paths";
 import { createPcNotifier } from "../src/core/pc/pcNotify";
-import { createRemoteHttp, openRemoteLog, pollItems, remoteStateOf, runRemoteBridge, submitOutcome, type BridgeDeps, type RemoteResult } from "../src/core/term/remote";
+import { createRemoteHttp, linkOwner, openRemoteLog, pollItems, remoteStateOf, runRemoteBridge, submitOutcome, type BridgeDeps, type RemoteResult } from "../src/core/term/remote";
 import { frameBudget, screenFrame } from "../src/core/term/remoteFrame";
 import type { CellStyle } from "../src/core/term/screen";
 import { CALL_TIMEOUT_MS, IMAGE_KEEP_MS, RETRY_MAX_MS, RETRY_MIN_MS, retryWait } from "../src/core/term/remoteLimits";
@@ -31,7 +31,7 @@ import {
   signBytes,
   verifyBytes,
 } from "../src/core/term/e2e";
-import { cli, daemonPids, holderPids, json, LONG, ok, pcBridgeSession, rig, screen, sessions, sleep, startOuterAt, until, useTermRig } from "./termRig";
+import { cli, daemonPids, holderPids, json, LONG, ok, pcBridgeSession, rig, ROOT, screen, sessions, sleep, startOuterAt, TSX, until, useTermRig } from "./termRig";
 
 const PROJECT = "0b9a8c7d-1111-4222-8333-444455556666";
 const USER_ID = "5b1f2c9e-0a7d-4e63-8f41-9c2d7b6a3e10";
@@ -141,6 +141,35 @@ describe("원격 다리 — 순수 함수", () => {
     expect(listing([], book, undefined)).toMatchObject({ ended: [], drop: [] });
   });
 
+  it("묶인 세션(term 우편함 05a) — holder 가 owner 를 붙인 줄·끝 기록만 bound:true · 묶인 끝 기록은 수신처(to) 없이도 올리고 지우지 않는다 · owner 는 싣지 않는다", () => {
+    const owner = { endpoint: "https://ainecto.test", userId: "u1", subject: "person", pcId: "p" };
+    const [w, x] = [randomUUID(), randomUUID()];
+    const got = listing([
+      { name: "w", pid: 1, clients: 0, cols: 80, rows: 24, cwd: "/", command: null, instance: w, kind: "user", agentState: "unknown", owner },
+      { name: "a", pid: 2, clients: 0, cols: 80, rows: 24, cwd: "/", command: null, instance: x, kind: "user", agentState: "unknown" },
+    ], [{ instance: w, name: "w", kind: "user", command: null, endedAt: "2026-12-18T00:00:00.000Z", reason: "killed", owner }], "srv#u1");
+    expect(got.sessions).toEqual([
+      { name: "w", cols: 80, rows: 24, instance: w, kind: "user", bound: true },
+      { name: "a", cols: 80, rows: 24, instance: x, kind: "user" },
+    ]);
+    expect(got.ended).toEqual([{ instance: w, name: "w", kind: "user", endedAt: "2026-12-18T00:00:00.000Z", reason: "killed", bound: true }]);
+    expect(got.drop).toEqual([]);
+  });
+
+  it("연결 주체(05a) — open 답 principal 이 기대(같은 인증의 identity_get_self)와 사용자·에이전트·PC 가 모두 같을 때만 소유자 · 하나라도 다르거나 없으면 묶지 않는다", () => {
+    const expected = { endpoint: "https://ainecto.test", userId: "u1", callerAgentUuid: null };
+    expect(linkOwner(expected, { userId: "u1", callerAgentUuid: null, pcId: PC_ID }, PC_ID))
+      .toEqual({ endpoint: "https://ainecto.test", userId: "u1", subject: "person", pcId: PC_ID });
+    const agent = "6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+    expect(linkOwner({ ...expected, callerAgentUuid: agent }, { userId: "u1", callerAgentUuid: agent, pcId: PC_ID }, PC_ID)).toMatchObject({ subject: agent });
+    for (const principal of [undefined, null, {}, { userId: "u2", callerAgentUuid: null, pcId: PC_ID }, { userId: "u1", callerAgentUuid: agent, pcId: PC_ID },
+      { userId: "u1", callerAgentUuid: null, pcId: "other" }, { userId: "u1", pcId: PC_ID }, { userId: "u1", callerAgentUuid: "", pcId: PC_ID }]) {
+      expect(linkOwner(expected, principal, PC_ID)).toBeUndefined();
+    }
+    expect(linkOwner({ ...expected, callerAgentUuid: agent }, { userId: "u1", callerAgentUuid: null, pcId: PC_ID }, PC_ID)).toBeUndefined();
+    expect(linkOwner(undefined, { userId: "u1", callerAgentUuid: null, pcId: PC_ID }, PC_ID)).toBeUndefined();
+  });
+
   it("본문 상한 안의 끝 기록 수 — 앞에서부터 들어가는 만큼 · 상한을 모르면 전부 · 하나도 안 들어가면 0", () => {
     const ended = Array.from({ length: 50 }, (_, i) => ({ instance: randomUUID(), name: `s${i}`, kind: "user" as const,
       endedAt: "2026-11-26T01:00:00.000Z", reason: "exited" as const, exitCode: 0 }));
@@ -191,7 +220,7 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
   const web = (options: { pin?: boolean; name?: string } = {}): Promise<FakeWeb> => FakeWeb.create(fake, ids(), options);
 
   function start(options: { remoteEnabled?: boolean; destination?: string; onAnswer?: BridgeDeps["onAnswer"]; trust?: boolean;
-    pairRelay?: BridgeDeps["pairRelay"] } = {})
+    pairRelay?: BridgeDeps["pairRelay"]; owner?: BridgeDeps["owner"] } = {})
     : { done: Promise<RemoteResult>; stop: AbortController; printed: string[]; notified: string[][] } {
     const paths = termPaths(rig.home);
     mkdirSync(paths.dir, { recursive: true, mode: 0o700 });   // 운영은 pcRemoteSetup 이 만든다
@@ -221,6 +250,7 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
       print: (line) => printed.push(line),
       ...(options.onAnswer ? { onAnswer: options.onAnswer } : {}),
       ...(options.pairRelay ? { pairRelay: options.pairRelay } : {}),
+      ...(options.owner ? { owner: options.owner } : {}),
     });
     return { done, stop, printed, notified };
   }
@@ -315,6 +345,73 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     blind.stop.abort();
     await blind.done;
   }, LONG);
+
+  it("연결 주체(05a) — 옛 API(principal 없음)면 등록하지 않고 · 새 API 여도 PC 연결 세션 밖의 다리는 holder 가 등록을 거절 → 종전대로(목록·끝 기록에 bound 없음) · 사유는 remote.log 에", async () => {
+    await ok("term", "new", "base", "--", "cat");
+    const owners = (): Array<Record<string, unknown>> => existsSync(termPaths(rig.home).remoteLog) ? remoteLog().filter((r) => r.event === "remote_owner") : [];
+    const old = start({ owner: { endpoint: fake.endpoint, userId: USER_ID, callerAgentUuid: null } });
+    await until(() => owners().length === 1, "owner decision (old api)");
+    expect(owners()[0]).toMatchObject({ linked: false, reason: "no principal" });
+    old.stop.abort();
+    await old.done;
+
+    fake.principal = { userId: USER_ID, callerAgentUuid: null, pcId: PC_ID };
+    const run = start({ owner: { endpoint: fake.endpoint, userId: USER_ID, callerAgentUuid: null } });
+    await until(() => owners().length === 2, "owner decision (new api)");
+    expect(owners()[1]).toMatchObject({ linked: false, code: "TERM_BAD_REQUEST" });
+    await until(() => fake.listedNames().includes("base"), "listed");
+    await ok("term", "kill", "base");
+    await until(() => fake.calls.some((call) => call.op === "sessions" && Array.isArray(call.body.ended)), "ended uploaded");
+    expect(fake.calls.map((call) => call.raw).join("\n")).not.toContain('"bound"');
+    run.stop.abort();
+    await run.done;
+   }, LONG);
+
+  it("연결 주체(05a) — PC 연결 세션 안의 다리는 principal 이 기대와 같으면 등록 → 그 주체의 세션만 bound 로 올린다 · 같은 PC 가 계정 B 로 다시 붙으면 A 의 세션은 B 의 open·목록·끝 기록에 0건", async () => {
+    const OTHER = "7c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+    const inBridge = (script: string, args: string[]): Promise<void> =>
+      pcBridgeSession([process.execPath, "--import", TSX, `--conditions=${rig.marker}`, join(ROOT, "test/fixtures", script), ...args]);
+    const bridgeGone = (): Promise<void> => until(async () => !(await sessions()).some((session) => session.name === "ainecto-pc"), "pc session gone");
+    const owners = (): Array<Record<string, unknown>> => existsSync(termPaths(rig.home).remoteLog) ? remoteLog().filter((r) => r.event === "remote_owner") : [];
+    await ok("term", "new", "a", "--", "cat");
+    // A 의 웹 세션 — A 주체로 등록한 표로 만든다(웹 생성과 같은 holder 경로)
+    const out = join(rig.home, "link.json");
+    await inBridge("remoteLink.ts", [out, JSON.stringify({ endpoint: fake.endpoint, userId: USER_ID, subject: "person", pcId: PC_ID }), "pre"]);
+    await until(() => existsSync(out), "linked");
+    await bridgeGone();
+    const { token } = JSON.parse(readFileSync(out, "utf8")) as { token: string };
+    const env = Object.fromEntries(Object.entries(rig.env).filter((e): e is [string, string] => typeof e[1] === "string"));
+    const made = await termRequest(termPaths(rig.home), { op: "new", name: "w", cwd: rig.home, command: ["cat"], env, kind: "user" },
+      { start: false, scope: { kind: "remote", token } });
+    const w = String((made as { data: { instance: string } }).data.instance);
+
+    fake.principal = { userId: USER_ID, callerAgentUuid: null, pcId: PC_ID };
+    await inBridge("bridgeAt.ts", [fake.endpoint, PC_ID, USER_ID, "null"]);
+    await until(() => fake.listed.some((row) => row.name === "w" && row.bound === true), "w listed bound");
+    expect(fake.calls.find((call) => call.op === "open")?.raw).not.toContain('"bound"');   // open 은 늘 옛 모양
+    expect(fake.listed.find((row) => row.name === "a")).not.toHaveProperty("bound");
+    expect(owners()).toEqual([expect.objectContaining({ linked: true, subject: "person" })]);
+    await ok("term", "kill", "ainecto-pc");
+    await bridgeGone();
+
+    // 계정 전환 — 같은 PC 의 다리가 B 로 다시 붙는다
+    fake.principal = { userId: OTHER, callerAgentUuid: null, pcId: PC_ID };
+    const before = fake.calls.length;
+    await inBridge("bridgeAt.ts", [fake.endpoint, PC_ID, OTHER, "null"]);
+    await until(() => owners().length === 2, "B linked");
+    expect(owners()[1]).toMatchObject({ linked: true });
+    await ok("term", "kill", "w");
+    await ok("term", "kill", "a");
+    await until(() => fake.calls.slice(before).some((call) => call.op === "sessions" && JSON.stringify(call.body.ended ?? []).includes(`"name":"a"`)),
+      "a ended uploaded to B");
+    const toB = fake.calls.slice(before).map((call) => call.raw).join("\n");
+    expect(toB).not.toContain(w);
+    expect(toB).not.toContain('"bound"');
+    // A 의 끝 기록은 책에 남는다(A 의 다리가 다시 붙으면 받는다)
+    const book = await termRequest(termPaths(rig.home), { op: "ls" }, { start: false, scope: { kind: "local" } });
+    expect(JSON.stringify((book as { data: unknown }).data)).toContain(w);
+    await ok("term", "kill", "ainecto-pc");
+   }, LONG);
 
   it("웹 만들기(봉인 create — 폴더 없으면 <앱 홈>/sessions/<opId>) → 봉인 답 ok + 새 인스턴스 · 준 폴더 그대로 · 같은 이름이면 바깥 TERM_SESSION_EXISTS · 사유는 봉인 detail 에만", async () => {
     await ok("term", "new", "base", "--", "cat");
@@ -668,7 +765,7 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     const log = openRemoteLog(paths);
     let gone: string | undefined;
     const viewer = new RemoteViewer({
-      paths, session: "gone-already", channelId: "c", log, size: { cols: 80, rows: 24 },
+      paths, access: new TermAccess(), session: "gone-already", channelId: "c", log, size: { cols: 80, rows: 24 },
       http: createRemoteHttp({ endpoint: fake.endpoint, tokenProvider: { getAccessToken: async () => "t", refreshAfterUnauthorized: async () => "t" }, log }),
       link: () => ({ linkId: "l", generation: 1, frameMaxBytes: 65536 }),
       seal: async () => ({ n: 0, c: "AA" }),

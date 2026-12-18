@@ -9,7 +9,7 @@ import { acquirePcBridgeLock } from "../../core/term/daemonLock";
 import { accountKey, loadPcSettings, pcSettingsPath } from "../../core/pc/pcSettings";
 import type { AccountSummary } from "../../core/setup/accountSummary";
 import { appHome, termPaths, type TermPaths } from "../../core/term/paths";
-import { createRemoteHttp, openRemoteLog, runRemoteBridge, type BridgeAnswer, type BridgeTrust, type RemoteLogRecord, type RemoteResult } from "../../core/term/remote";
+import { createRemoteHttp, openRemoteLog, runRemoteBridge, type BridgeAnswer, type BridgeTrust, type OwnerExpectation, type RemoteLogRecord, type RemoteResult } from "../../core/term/remote";
 import type { DaemonLog } from "../../core/term/daemonLog";
 import { CLI_VERSION, CLI_VERSION_LABEL } from "../../core/version";
 import { daemonCaps, spawnResident, type SpawnOutcome } from "../../core/term/client";
@@ -72,6 +72,8 @@ export interface PcRemoteSetup {
   remoteEnabled: boolean;
   /** E2E 신뢰(pc-keys.json 의 이 계정) — 계정을 못 읽으면 undefined. */
   trust: BridgeTrust | undefined;
+  /** 기대 연결 주체(05a) — 같은 인증으로 읽은 사용자·에이전트. 계정이나 에이전트 칸을 못 읽으면 undefined(묶지 않는다). */
+  owner: OwnerExpectation | undefined;
   /** 앱 홈 — 웹이 폴더를 비우고 만든 세션의 폴더가 그 아래에(paths.ts webSessionFolder). */
   appHome: string;
   env: Record<string, string>;
@@ -84,7 +86,7 @@ export interface PcRemoteSetup {
 export async function pcRemoteSetup(input: {
   endpoint: string;
   auth: TokenProvider;
-  account: () => Promise<Pick<AccountSummary, "userId">>;
+  account: () => Promise<Pick<AccountSummary, "userId" | "agent">>;
   io: CliIO;
   /** 시험만 바꾼다. */
   settingsPath?: string;
@@ -100,8 +102,9 @@ export async function pcRemoteSetup(input: {
   const log = openRemoteLog(paths);
   const settings = await loadPcSettings(input.settingsPath ?? pcSettingsPath(), hostName);
   let userId: string | undefined;
+  let agent: string | null | undefined;
   try {
-    userId = (await input.account()).userId;
+    ({ userId, agent } = await input.account());
   } catch (error) {
     // 계정을 못 읽으면 원격을 켜지 않는다(모르는 채 열지 않는다) — 이유는 remote.log 에.
     log.write({ event: "remote_stop", pid: process.pid, reason: `account unreadable: ${error instanceof Error ? error.message : String(error)}` });
@@ -118,6 +121,7 @@ export async function pcRemoteSetup(input: {
     trust: userId !== undefined
       ? { keysPath: input.keysPath ?? pcKeysPath(), accountKey: accountKey(input.endpoint, userId), userId }
       : undefined,
+    owner: userId !== undefined && agent !== undefined ? { endpoint: input.endpoint, userId, callerAgentUuid: agent } : undefined,
     appHome: input.appHome ?? appHome(),
     env: input.env ?? stringEnv(),
   };
@@ -174,6 +178,7 @@ export async function runPcRemote(setup: PcRemoteSetup, signal: AbortSignal,
         holdMs: PAIR_WAIT_MS }),
       // 끝 기록의 수신처 = 이 서버·계정(pc-keys 의 계정 열쇠와 같은 값) — 계정을 모르면 없음(끝 기록을 다루지 않는다).
       destination: setup.trust?.accountKey,
+      ...(setup.owner ? { owner: setup.owner } : {}),
       sessionEnv: setup.env,
       appHome: setup.appHome,
       signal,

@@ -14,6 +14,11 @@ export interface AccountSummary {
   /** 직무 표시명. 미설정이면 null. 서버가 칸을 안 주면(옛 서버) undefined. */
   jobTitle?: string | null;
   projectCount?: number;
+  /**
+   * 이 연결의 에이전트 UUID — 이름·자동 신원 없는 사람 연결이면 null(서버가 준 명시적 null). 옛 서버(칸 없음)·모양이 틀리면 undefined.
+   * ★누락을 null(사람)로 채우지 않는다 — 원격 다리가 open 답 principal 과 견주는 기대값이다(term 우편함 05a).
+   */
+  agent?: string | null;
   /** 못 읽은 이유 — 있으면 위 칸은 읽은 데까지만. */
   problem?: AccountProblem;
 }
@@ -31,6 +36,11 @@ export async function readAccount(client: McpRpcClient): Promise<AccountSummary>
     const self = unwrapMcpToolPayload(await client.toolsCall("identity_get_self", {})) as Record<string, unknown>;
     if (typeof self?.userId === "string") summary.userId = self.userId;
     if (typeof self?.displayName === "string") summary.displayName = self.displayName;
+    if (self && "agent" in self) {
+      const agent = self.agent as { agentUuid?: unknown } | null;
+      if (agent === null) summary.agent = null;
+      else if (agent && typeof agent.agentUuid === "string") summary.agent = agent.agentUuid;
+    }
     if ("jobProfile" in (self ?? {})) {
       const profile = self.jobProfile as { title?: unknown } | null;
       summary.jobTitle = profile && typeof profile.title === "string" ? profile.title : null;

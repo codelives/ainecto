@@ -119,6 +119,15 @@
       "parts",
       "instance",
       "deadline"
-    ]
+    ],
+    "remote-link": [
+      "owner",
+      "linkId",
+      "caller"
+    ],
+    "remote-join": [
+      "token"
+    ],
+    "local-join": []
   }
 }

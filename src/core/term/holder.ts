@@ -19,7 +19,9 @@ import {
   parseClientMessage,
   PC_SESSION_NAME,
   RETRY_CODE,
+  sameOwner,
   type EndedRecord,
+  type SessionOwner,
   type EndReason,
   type TermClientMessage,
   type TermEvent,
@@ -195,6 +197,11 @@ class Holder {
   private shuttingDown = false;
   private stopping = false;
   private lease: Lease | undefined;
+  /**
+   * 웹 다리의 연결 주체(term 우편함 05a) — PC 연결 세션 안에서 등록한 것 하나. 표(token)로 연 연결만 이 소유자의 세션을 본다.
+   * 새 등록은 앞 표를 무효로 한다(계정·에이전트가 바뀌면 다리가 새 주체로 다시 등록한다). holder 메모리만이다.
+   */
+  private remoteLink: { owner: SessionOwner; token: string } | undefined;
   /** 임대 세대 — 임대를 줄 때마다 하나 늘린다. 입력은 받은 때의 세대가 쓰는 때까지 그대로일 때만 쓴다. */
   private leaseGeneration = 0;
   private manifestWrite: Promise<void> = Promise.resolve();
@@ -484,14 +491,18 @@ class Holder {
           ...(request.project !== undefined ? { project: request.project } : {}),
           ...(request.input !== undefined ? { input: request.input } : {}),
           kind: request.kind ?? "user" };
-        const session = await this.startSession(entry, request.env, request.cols, request.rows);
+        // 웹 다리 범위의 생성은 그 다리 소유자의 세션 · 로컬 명령·범위 없는 생성은 일반 세션(05a).
+        const viewer = this.viewer(connection);
+        const session = await this.startSession(entry, request.env, request.cols, request.rows, viewer === "all" ? undefined : viewer);
         this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), { ...entry, instance: session.instance }]);
         return { data: session.info() };
       }
       case "ls":
-        return { data: { sessions: [...this.sessions.values()].map((session) => session.info()), ended: this.ended } };
+        return { data: { sessions: [...this.sessions.values()].filter((session) => this.visible(connection, session.owner)).map((session) => session.info()),
+          ended: this.ended.filter((record) => this.visible(connection, record.owner)) } };
       case "listed-to": {
-        const wanted = new Set(request.instances);
+        // 묶인 세션은 수신처가 아니라 소유자로 끝 기록이 간다 — 수신처를 적지 않는다(05a).
+        const wanted = new Set(request.instances.filter((instance) => !this.owned(instance)));
         let marked = 0;
         for (const session of this.sessions.values()) {
           if (!wanted.has(session.instance)) continue;
@@ -505,33 +516,35 @@ class Holder {
       }
       case "ended-ack": {
         const before = this.ended.length;
-        if (this.endedUnread) for (const instance of request.instances) this.endedAcked.add(instance);
-        this.updateEnded((book) => withoutAcked(book, request.instances));
+        // 이 연결이 못 보는 끝 기록(남의 묶인 세션)은 지우지 않는다(05a).
+        const instances = request.instances.filter((instance) => this.visible(connection, this.ended.find((record) => record.instance === instance)?.owner));
+        if (this.endedUnread) for (const instance of instances) this.endedAcked.add(instance);
+        this.updateEnded((book) => withoutAcked(book, instances));
         return { data: { acked: before - this.ended.length } };
       }
       case "send": {
-        const session = this.session(request.name, request.instance);
+        const session = this.session(connection, request.name, request.instance);
         await session.send(request.text, request.paste, this.origin(connection, request.deadline, request.check));
         return { data: { name: request.name, instance: session.instance, sent: request.text.length } };
       }
       case "key": {
-        const session = this.session(request.name, request.instance);
+        const session = this.session(connection, request.name, request.instance);
         await session.key(request.key, this.origin(connection, request.deadline, request.check));
         return { data: { name: request.name, instance: session.instance, key: request.key } };
       }
       case "submit": {
-        const session = this.session(request.name, request.instance);
+        const session = this.session(connection, request.name, request.instance);
         await session.submit(request.parts, this.origin(connection, request.deadline, request.check));
         return { data: { name: request.name, instance: session.instance, parts: request.parts.length } };
       }
       case "unlock": {
-        const session = this.session(request.name, request.instance);
+        const session = this.session(connection, request.name, request.instance);
         session.confirmCheck(request.check);
         return { data: { name: request.name, instance: session.instance, check: session.screenCheck() } };
       }
       case "read": {
         // ★화면과 인스턴스 id 는 같은 세션 객체에서(§14-6 4) — 웹은 이 값으로 다음 명령을 겨눈다.
-        const session = this.session(request.name, request.instance);
+        const session = this.session(connection, request.name, request.instance);
         const range = { scrollback: request.scrollback, lines: request.lines };
         if (request.styles) {
           const screen = await session.readStyled(range, connection);
@@ -541,7 +554,7 @@ class Holder {
         return { data: { name: request.name, instance: session.instance, lines, modes: await session.modes() } };
       }
       case "kill": {
-        const session = this.session(request.name, request.instance);
+        const session = this.session(connection, request.name, request.instance);
         this.sessions.delete(request.name);
         // ★표에서 먼저 뺀다 — 뒤따르는 PTY 끝(sessionEnded)은 current 가 아니라 두 번째 기록을 만들지 않는다.
         this.recordEnd(session, "killed");
@@ -573,7 +586,7 @@ class Holder {
       case "restore":
         return { data: await this.restore(request.env) };
       case "attach": {
-        const session = this.session(request.name, request.instance);
+        const session = this.session(connection, request.name, request.instance);
         connection.attachedTo = session;
         this.log.write({ event: "attach", conn: connection.id, name: session.name });
         return { data: { name: session.name }, after: () => session.attach(connection, request.cols, request.rows) };
@@ -588,20 +601,20 @@ class Holder {
         return { data: { name: session.name, reset: Buffer.from(session.detach(connection), "utf8").toString("base64") } };
       }
       case "watch":
-        this.session(request.name, request.instance).watch(connection);
+        this.session(connection, request.name, request.instance).watch(connection);
         return { data: { name: request.name } };
       case "watch-sessions":
         this.listWatchers.add(connection);
         return { data: { watching: "sessions" } };
       case "label": {
-        const session = this.session(request.name, request.instance);
+        const session = this.session(connection, request.name, request.instance);
         session.label = request.label;
         this.updateManifest((entries) => entries.map((item) => item.instance === session.instance ? { ...item, label: request.label } : item));
         this.notifySessions();
         return { data: { name: request.name, instance: session.instance, label: request.label } };
       }
       case "set-size": {
-        const session = this.session(request.name, request.instance);
+        const session = this.session(connection, request.name, request.instance);
         session.resizeTo(request.cols, request.rows);
         const { cols, rows } = session.info();
         return { data: { name: request.name, instance: session.instance, cols, rows } };
@@ -613,12 +626,36 @@ class Holder {
       }
       case "mail-send": {
         const session = await this.mailCaller(request.caller);
-        const recipient = [...this.sessions.values()].find((candidate) => candidate.instance === request.to);
+        // ★둘 다 일반이거나 같은 소유자일 때만 받는 세션이 있다 — 한쪽만 묶였거나 소유자가 다르면 «받을 세션 없음»(번호 소모·저장 0 · 05a).
+        const recipient = [...this.sessions.values()].find((candidate) => candidate.instance === request.to
+          && (candidate.owner === undefined ? session.owner === undefined : session.owner !== undefined && sameOwner(candidate.owner, session.owner)));
         return { data: session.mailbox.send(recipient?.mailbox, { to: request.to, seq: request.seq, type: request.type, body: request.body,
           ...(request.replyTo !== undefined ? { replyTo: request.replyTo } : {}) }) };
       }
       case "mail-check":
         return { data: (await this.mailCaller(request.caller)).mailbox.check() };
+      // 소유자와 접근 경계(term 우편함 05a) — 연결 주체 등록은 PC 연결 세션 안에서만(계보는 바깥이 재어 덮어쓴 것).
+      case "remote-link": {
+        let bridge: TermSession;
+        try {
+          bridge = await this.mailCaller(request.caller);
+        } catch (error) {
+          throw new TermError("TERM_BAD_REQUEST", `Only the PC connection can link remote owners: ${errorMessage(error)}`);
+        }
+        if (bridge.info().kind !== "pc-bridge") throw new TermError("TERM_BAD_REQUEST", "Only the PC connection session can link remote owners.");
+        const token = randomUUID();
+        this.remoteLink = { owner: request.owner, token };
+        connection.scope = { token };
+        this.log.write({ event: "remote_link", conn: connection.id, linkId: request.linkId, subject: request.owner.subject === "person" ? "person" : "agent" });
+        this.notifySessions();
+        return { data: { token } };
+      }
+      case "remote-join":
+        connection.scope = { token: request.token };
+        return { data: { joined: this.remoteLink?.token === request.token } };
+      case "local-join":
+        connection.scope = "local";
+        return { data: { joined: true } };
       case "mail-ack":
         return { data: (await this.mailCaller(request.caller)).mailbox.ack(request.receipt) };
     }
@@ -670,9 +707,10 @@ class Holder {
    * 이름으로 세션을 찾는 한 곳. instance 를 주면 ★지금 그 이름의 세션이 그 인스턴스일 때만 — 같은 이름으로 다시 만든 세션이면
    * SESSION_REPLACED(설계 terminal-e2e §13-1·§14-6 4). 원격 명령의 인스턴스 검사는 다리가 아니라 명령을 적용하는 여기서 한다.
    */
-  private session(name: string, instance?: string): TermSession {
+  private session(connection: HolderConnection, name: string, instance?: string): TermSession {
     const session = this.sessions.get(name);
-    if (!session) {
+    // ★이 연결의 범위가 못 보는 세션(남의 묶인 세션)은 없는 세션과 같다 — 이름·화면·입력·끝내기 모두 여기 한 곳을 지난다(05a).
+    if (!session || !this.visible(connection, session.owner)) {
       throw new TermError("TERM_NO_SESSION", `No session named "${name}".`);
     }
     if (instance !== undefined && session.instance !== instance) {
@@ -681,11 +719,31 @@ class Holder {
     return session;
   }
 
+  /** 이 연결이 보는 소유자 — "all"(로컬 명령) · 등록된 다리의 소유자 · undefined(범위 없음: 구판 CLI·구판 다리 — 일반 세션만). */
+  private viewer(connection: HolderConnection): SessionOwner | "all" | undefined {
+    const scope = connection.scope;
+    if (scope === "local") return "all";
+    return scope !== undefined && this.remoteLink?.token === scope.token ? this.remoteLink.owner : undefined;
+  }
+
+  /** 소유자가 그것인 세션·끝 기록을 이 연결이 보는가 — 일반(owner 없음)은 누구나, 묶인 것은 로컬 명령과 같은 소유자의 다리만. */
+  private visible(connection: HolderConnection, owner: SessionOwner | undefined): boolean {
+    if (owner === undefined) return true;
+    const viewer = this.viewer(connection);
+    return viewer === "all" || (viewer !== undefined && sameOwner(viewer, owner));
+  }
+
+  /** 이 instance 가 묶인 세션(살아 있거나 끝 기록)인가 — listed-to 가 묶인 것에 수신처를 적지 않게. */
+  private owned(instance: string): boolean {
+    return [...this.sessions.values()].some((session) => session.instance === instance && session.owner !== undefined)
+      || this.ended.some((record) => record.instance === instance && record.owner !== undefined);
+  }
+
   /**
    * 세션을 띄우는 곳은 여기 하나(new·restore). ★이름은 첫 await «전에» 확보한다 — 검사와 등록 사이에 같은 이름의
    * 다른 요청이 끼어 PTY 를 둘 띄우지 못하게(리뷰 #81 T1). 실패하면 확보를 푼다.
    */
-  private async startSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number): Promise<TermSession> {
+  private async startSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number, owner?: SessionOwner): Promise<TermSession> {
     if (this.sessions.has(entry.name) || this.starting.has(entry.name)) {
       throw new TermError("TERM_SESSION_EXISTS",
         `A session named "${entry.name}" already exists. Open it with \`ainecto term attach ${entry.name}\`, or choose another name.`);
@@ -702,6 +760,8 @@ class Holder {
         (ended, exitCode, signal) => this.sessionEnded(ended, exitCode, signal),
         computing,
       );
+      // 소유자는 등록 «전에» — 목록에 일반 세션으로 잠깐이라도 보이지 않게(05a). 요청을 받은 링크의 소유자다.
+      session.owner = owner;
       this.sessions.set(entry.name, session);
       void this.processStart(session, session.info().pid);
       this.notifySessions();
@@ -777,6 +837,7 @@ class Holder {
       reason,
       ...(signal ? { signal: String(signal) } : exitCode !== undefined ? { exitCode } : {}),
       ...(session.listedTo !== undefined ? { to: session.listedTo } : {}),
+      ...(session.owner !== undefined ? { owner: session.owner } : {}),
     };
     this.updateEnded((book) => withEnded(book, record));
   }
@@ -849,6 +910,8 @@ class HolderConnection implements SessionSink {
   attachedTo: TermSession | undefined;
   /** 이 연결을 낸 바깥(lease·via) — 그 바깥이 임대를 쥔 동안만 요청을 적용한다. */
   outer: string | undefined;
+  /** 접근 범위(05a) — "local"(로컬 명령) · 다리 표 · 없음(일반 세션만). 연결마다 한 번 정한다(join). */
+  scope: "local" | { token: string } | undefined;
   private readonly decoder = new LineDecoder();
 
   constructor(

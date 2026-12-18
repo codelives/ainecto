@@ -193,13 +193,37 @@ export class TermClient {
 export interface TermConnectOptions {
   start: boolean;
   resetFails?: true;
+  /** holder 접근 범위(term 우편함 05a) — 붙은 직후 한 번 건다. 없으면 범위 없음(일반 세션만 — 구판 CLI 와 같다). */
+  scope?: TermScope;
+}
+
+/**
+ * holder 접근 범위(term 우편함 05a · 설계 4.3) — local = 로컬 `term` 명령(묶인 세션도 본다) · remote = 웹 다리(remote-link 가 준 표의 소유자 세션만 더).
+ * ★다리는 local 을 쓰지 않는다. 범위가 없는 연결은 묶인 세션을 못 본다.
+ */
+export type TermScope = { kind: "local" } | { kind: "remote"; token: string };
+
+/** 로컬 `term` 명령의 연결 — 한 곳에서 정한다. */
+export const LOCAL_SCOPE: TermScope = { kind: "local" };
+
+/**
+ * 웹 다리의 holder 접근 — remote-link 가 준 표 하나를 다리의 모든 연결(목록·명령·화면·알림)이 여기서 받는다(05a). 표가 없으면 범위 없음.
+ * 링크를 다시 열 때는 먼저 비운다(옛 주체의 표로 새 링크의 목록을 만들지 않게).
+ */
+export class TermAccess {
+  scope: Extract<TermScope, { kind: "remote" }> | undefined;
+
+  connect(): TermConnectOptions {
+    return { start: false, ...(this.scope ? { scope: this.scope } : {}) };
+  }
 }
 
 export async function openTermClient(paths: TermPaths, options: TermConnectOptions): Promise<TermClient | undefined> {
   let start = options.start;
   for (let started = 0; ; started += 1) {
     try {
-      return await TermClient.connect(paths);
+      const client = await TermClient.connect(paths);
+      return options.scope ? await joined(paths, client, options.scope) : client;
     } catch (error) {
       const ipcCode = error instanceof TermError ? error.code : undefined;
       if (ipcCode !== IMPOSTOR_CODE && ipcCode !== NO_ADDRESS_CODE
@@ -227,6 +251,26 @@ export async function openTermClient(paths: TermPaths, options: TermConnectOptio
     if (readiness.status === "error") {
       throw new TermError("TERM_DAEMON_START", `The term daemon did not start: ${readiness.message}`);
     }
+  }
+}
+
+/**
+ * 붙은 연결에 범위를 건다. ★05a 전 데몬은 모르는 op 에 연결을 끊거나(TERM_DAEMON_GONE) 거절로 답한다 — 그 뒤의 holder 에는 묶인 세션이 생길 수
+ * 없으니 범위 없이 쓴다(끊겼으면 다시 붙는다 · 새 op 를 다시 보내지 않는다).
+ */
+async function joined(paths: TermPaths, client: TermClient, scope: TermScope): Promise<TermClient> {
+  try {
+    await client.request(scope.kind === "local" ? { op: "local-join" } : { op: "remote-join", token: scope.token });
+    return client;
+  } catch (error) {
+    // RETRY(바깥 교체 중)·무응답(멈춘 데몬)은 범위 문제가 아니다 — 그대로 올린다(무응답을 두 번 기다리지 않게).
+    if (!(error instanceof TermError) || error.code === RETRY_CODE || error.code === "TERM_DAEMON_NO_RESPONSE") {
+      client.close();
+      throw error;
+    }
+    if (error.code !== "TERM_DAEMON_GONE") return client;
+    client.close();
+    return await TermClient.connect(paths);
   }
 }
 
@@ -260,11 +304,13 @@ export async function termRequest(
   options: TermConnectOptions,
 ): Promise<{ daemon: true; data: unknown } | { daemon: false }> {
   for (let retries = 0; ; ) {
-    const client = await openTermClient(paths, options);
-    if (!client) {
-      return { daemon: false };
-    }
+    let client: TermClient | undefined;
     try {
+      // 범위 걸기(join)도 RETRY 를 받을 수 있다 — 같은 고리에서 다시(05a).
+      client = await openTermClient(paths, options);
+      if (!client) {
+        return { daemon: false };
+      }
       return { daemon: true, data: await client.request(body) };
     } catch (error) {
       if (error instanceof TermError && error.code === RETRY_CODE) {
@@ -277,7 +323,7 @@ export async function termRequest(
       }
       throw error;
     } finally {
-      client.close();
+      client?.close();
     }
   }
 }

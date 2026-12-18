@@ -47,6 +47,8 @@ export class FakeRemoteServer {
   refuseFields: string[] = [];
   /** open 답의 features(서버가 아는 기능 — term 우편함 03 submitV1). undefined 면 칸 없음(옛 서버). */
   features: string[] | undefined;
+  /** open 답의 principal(term 우편함 05a — 이 링크의 인증 주체). undefined 면 칸 없음(옛 서버). */
+  principal: Record<string, unknown> | undefined;
   /** PC 가 마지막으로 올린 sessions 본문의 submitV1 칸(사용 의사). */
   submitV1: unknown;
   /** npm 꼬리표(계약 1절) — 있으면 OPEN poll 응답에 cli 칸으로. */
@@ -154,7 +156,7 @@ export class FakeRemoteServer {
         this.submitV1 = undefined;
         reply(201, { linkId: this.linkId, linkToken: this.linkToken,
           limits: { pollHoldSeconds: 1, frameMaxBytes: 1024 * 1024, bodyMaxBytes: this.bodyMaxBytes },
-          ...(this.features ? { features: this.features } : {}) });
+          ...(this.features ? { features: this.features } : {}), ...(this.principal ? { principal: this.principal } : {}) });
         return;
       case "sessions":
         if (this.hangSessions > 0) {

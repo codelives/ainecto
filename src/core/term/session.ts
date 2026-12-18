@@ -11,7 +11,7 @@ import { TermError } from "./errors";
 import { InputQueue, type UserInput } from "./inputQueue";
 import { Mailbox } from "./mailbox";
 import { ProgramStatus, type AgentState } from "./programStatus";
-import type { SessionKind, TermEvent } from "./protocol";
+import type { SessionKind, SessionOwner, TermEvent } from "./protocol";
 import { QueryFilter, type BoundaryEvent } from "./queryFilter";
 import { FULL_TERMINAL_RESET, trackScreenFlags, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
 
@@ -81,6 +81,8 @@ export interface SessionInfo {
   kind?: SessionKind;
   /** 앱 상태(OSC 7501 보고만 — programStatus.ts). 보고가 없으면 "unknown". */
   agentState: AgentState;
+  /** 묶인 세션의 소유자(05a) — 보여 줄지는 holder 가 연결의 범위로 정한다. */
+  owner?: SessionOwner;
 }
 
 interface AttachState {
@@ -140,6 +142,11 @@ export class TermSession {
   readonly mailbox: Mailbox;
   /** 이 세션을 목록으로 받은 수신처(daemon listed-to) — 끝 기록에 옮긴다. 마지막으로 받은 곳 하나(두 계정에 번갈아 보였으면 나중 것). */
   listedTo: string | undefined;
+  /**
+   * 소유자(term 우편함 05a) — 웹 다리 범위의 생성이 등록 «전에» 한 번 적는다(holder.startSession). 없으면 일반 세션. 매니페스트에는 없다 —
+   * restore 한 세션은 새 인스턴스의 일반 세션이다(설계 4.2).
+   */
+  owner: SessionOwner | undefined;
 
   private constructor(
     readonly spec: SessionSpec,
@@ -198,6 +205,7 @@ export class TermSession {
       ...(this.lastOutputAt !== undefined ? { lastOutputAt: this.lastOutputAt } : {}),
       ...(this.spec.kind !== undefined ? { kind: this.spec.kind } : {}),
       agentState: this.status.agentState(),
+      ...(this.owner !== undefined ? { owner: this.owner } : {}),
     };
   }
 

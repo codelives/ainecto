@@ -10,7 +10,7 @@ import { acquireOuterStartLock } from "./daemonLock";
 import { DaemonLog } from "./daemonLog";
 import { errorCode, errorMessage, inputExpired, TermError } from "./errors";
 import { NO_LEASE_CODE, requestMeta, type DaemonReadiness } from "./holder";
-import { holderCaps, newerVersion, type HolderCaps, type OuterCaps } from "./holderTalk";
+import { HOLDER_TALK, holderCaps, newerVersion, type HolderCaps, type OuterCaps } from "./holderTalk";
 import {
   afterListen,
   connectAddress,
@@ -37,6 +37,7 @@ import {
   stampDeadline,
   type TermMailRequestBody,
   type TermRequest,
+  type TermRequestBody,
   type TermResponse,
 } from "./protocol";
 
@@ -307,7 +308,7 @@ class Outer {
   /** CLI 의 기능 묻기 답 — 이 바깥 + holder(설계 G4: 판·구조는 살아 있는 상대에게). */
   caps(): OuterCaps {
     return { outer: this.uuid, version: this.version, holder: this.holder.holder, holderVersion: this.holder.version, holderPid: this.holder.pid,
-      talk: this.holder.talk };
+      talk: this.holder.talk, outerTalk: HOLDER_TALK as Record<string, string[]> };
   }
 
   helloProof(nonce: string): string {
@@ -533,28 +534,43 @@ class CliLink {
       case "handover":
         void this.outer.handOver(this, request, startedAt);
         return true;
-      default: {
+      case "local-join":
+      case "remote-join":
+        // 범위를 모르는 holder(05a 전) — 묶인 세션이 없으니 범위 없이 전부다. 보내지 않고 답한다(구 holder 는 모르는 op 에 연결을 끊는다).
+        if (this.outer.holder.talk[request.op] === undefined) {
+          this.reply(request, { id: request.id, ok: true, data: { joined: false } }, startedAt);
+          return true;
+        }
+        break;
+      case "remote-link":
+        if (this.outer.holder.talk[request.op] === undefined) {
+          fail("TERM_BAD_REQUEST", "The running term holder is older than remote owners; the PC connection stays unbound.");
+          return true;
+        }
+        this.forwardWithCaller(request, startedAt);
+        return true;
+      default:
         if (isMailRequest(request)) {
           this.forwardMail(request, startedAt);
           return true;
         }
-        if (request.op === "unlock" && this.outer.holder.talk.unlock === undefined) {
-          fail("TERM_SUBMIT_UNSUPPORTED", "The running term holder is older than the web screen check; nothing was changed.");
-          return true;
-        }
-        if (request.op === "submit" && this.outer.holder.talk.submit === undefined) {
-          // 구 holder 는 모르는 op 에 연결을 끊는다 — 보내지 않고 거절한다(미실행 확정 · term 우편함 03).
-          fail("TERM_SUBMIT_UNSUPPORTED", "The running term holder is older than web submits; nothing was sent. Send it as typed text instead.");
-          return true;
-        }
-        this.pending.set(request.id, { op: request.op, startedAt });
-        this.outer.began();
-        // 입력 요청은 응답 기한을 싣고 간다 — 구 CLI(칸 없음)면 처음 받은 지금부터.
-        const stamped = stampDeadline(request, startedAt + DAEMON_RESPONSE_TIMEOUT_MS);
-        this.forward(stamped === request ? line : encodeLine(stamped).trimEnd(), stamped);
-        return true;
-      }
+        break;
     }
+    if (request.op === "unlock" && this.outer.holder.talk.unlock === undefined) {
+      fail("TERM_SUBMIT_UNSUPPORTED", "The running term holder is older than the web screen check; nothing was changed.");
+      return true;
+    }
+    if (request.op === "submit" && this.outer.holder.talk.submit === undefined) {
+      // 구 holder 는 모르는 op 에 연결을 끊는다 — 보내지 않고 거절한다(미실행 확정 · term 우편함 03).
+      fail("TERM_SUBMIT_UNSUPPORTED", "The running term holder is older than web submits; nothing was sent. Send it as typed text instead.");
+      return true;
+    }
+    this.pending.set(request.id, { op: request.op, startedAt });
+    this.outer.began();
+    // 입력 요청은 응답 기한을 싣고 간다 — 구 CLI(칸 없음)면 처음 받은 지금부터.
+    const stamped = stampDeadline(request, startedAt + DAEMON_RESPONSE_TIMEOUT_MS);
+    this.forward(stamped === request ? line : encodeLine(stamped).trimEnd(), stamped);
+    return true;
   }
 
   /**
@@ -568,6 +584,14 @@ class CliLink {
       startedAt);
       return;
     }
+    this.forwardWithCaller(request, startedAt);
+  }
+
+  /**
+   * 호출자 계보를 덮어써 보낸다 — 우편(04)과 다리 주체 등록(remote-link · 05a)이 같은 길. CLI 가 실은 caller 는 버리고, 확인하지 못하면
+   * 보내지 않고 거절한다.
+   */
+  private forwardWithCaller(request: (TermMailRequestBody | Extract<TermRequestBody, { op: "remote-link" }>) & { id: string }, startedAt: number): void {
     this.pending.set(request.id, { op: request.op, startedAt });
     this.outer.began();
     // 연결 상대가 살아 있을 때 바로 잰다 — 결과는 줄의 차례가 왔을 때 쓴다(거절도 값으로 받아 둔다: 처리되지 않은 거절이 바깥을 죽이지 않게).

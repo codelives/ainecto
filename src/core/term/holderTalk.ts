@@ -36,6 +36,10 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   submit: ["name", "parts", "instance", "deadline", "check"],
   /** 웹 «확인 후 직접 입력»(재확인 P0-1) — 원격 다리는 submit 과 이 op 를 모두 아는 holder 에만 submitV1 을 알린다. */
   unlock: ["name", "check", "instance"],
+  /** 소유자와 접근 경계(term 우편함 05a) — 이 op 가 없는 holder 에는 다리가 연결 주체를 등록하지 않는다(묶인 세션 없음 = 범위 없이 전부). */
+  "remote-link": ["owner", "linkId", "caller"],
+  "remote-join": ["token"],
+  "local-join": [],
   /** attach 흐름 줄(id 없음). */
   in: ["d"],
   resize: ["cols", "rows"],
@@ -95,6 +99,15 @@ export interface OuterCaps {
   holderVersion: string;
   holderPid: number;
   talk: Record<string, string[]>;
+  /**
+   * 바깥 자신이 읽는 말(이 판의 {@link HOLDER_TALK}) — 바깥은 모르는 op 줄에 연결을 끊는다. 칸이 없으면 05a 전 바깥(새 op 를 보내지 않는다).
+   */
+  outerTalk?: Record<string, string[]>;
+}
+
+/** 바깥과 holder 가 둘 다 이 op 를 아는가 — 새 op 를 보내기 전에 본다(판 번호로 짐작하지 않는다). 순수 함수. */
+export function relays(caps: OuterCaps, op: string): boolean {
+  return caps.talk[op] !== undefined && caps.outerTalk?.[op] !== undefined;
 }
 
 /** caps 답 → 바깥 기능. 모양이 틀리면 undefined. 순수 함수. */
@@ -103,10 +116,12 @@ export function outerCaps(data: unknown): OuterCaps | undefined {
   const value = data as Record<string, unknown>;
   const talk = value.talk;
   const talkOk = !!talk && typeof talk === "object" && !Array.isArray(talk);
+  const outerTalk = value.outerTalk;
+  const outerTalkOk = !!outerTalk && typeof outerTalk === "object" && !Array.isArray(outerTalk);
   return typeof value.outer === "string" && typeof value.version === "string" && typeof value.holder === "string"
     && typeof value.holderVersion === "string" && typeof value.holderPid === "number" && talkOk
     ? { outer: value.outer, version: value.version, holder: value.holder, holderVersion: value.holderVersion, holderPid: value.holderPid,
-      talk: talk as Record<string, string[]> }
+      talk: talk as Record<string, string[]>, ...(outerTalkOk ? { outerTalk: outerTalk as Record<string, string[]> } : {}) }
     : undefined;
 }
 
