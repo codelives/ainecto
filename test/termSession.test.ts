@@ -1,9 +1,13 @@
+import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import headless from "@xterm/headless";
 import type { TermEvent } from "../src/core/term/protocol";
+import { encodeAgentData, foregroundOf } from "../src/core/term/agentPaste";
+import { pasteBytes } from "../src/core/term/keys";
 import { Mailbox } from "../src/core/term/mailbox";
+import { foregroundChain, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
 import { TermSession, type SessionSink } from "../src/core/term/session";
 
 /** 세션 하나를 데몬 없이 직접 — 진짜 PTY + 헤드리스 화면 + 직렬화(설계 2-2·2-3). */
@@ -138,31 +142,6 @@ describe("TermSession (real PTY)", () => {
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
 
-  it("입력 실행자(term 우편함 02) — 시스템 항목은 붙은 화면이 있으면 보류하고, 뗀 뒤 루트 idle·빈 입력칸에서 한 번만 쓴다", async () => {
-    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-system-"));
-    const out = join(dir, "got");
-    const rule = "─".repeat(20);
-    const script = [
-      "stty raw -echo", `printf '\\033[2J\\033[H%s\\r\\n❯ \\r\\n%s\\033[2;3H\\033]7501;state=idle\\007' '${rule}' '${rule}'`,
-      `head -c 4 > '${out}'`, "sleep 30",
-    ].join("; ");
-    const session = await TermSession.start(
-      { name: "system", cwd: dir, command: ["/bin/sh", "-c", script], env: ENV, createdAt: new Date().toISOString() },
-      () => undefined,
-    );
-    await until(() => session.info().agentState === "idle", "idle report");
-    const sink = new RecordingSink();
-    session.attach(sink, 80, 24);
-    session.offerSystemInput("MAIL");
-    await new Promise((done) => setTimeout(done, 1_000));
-    expect(await readFile(out, "utf8").catch(() => "")).toBe("");
-
-    session.detach(sink);
-    await until(async () => (await readFile(out, "utf8").catch(() => "")).length === 4, "system input");
-    expect(await readFile(out, "utf8")).toBe("MAIL");
-    session.kill();
-    await rm(dir, { recursive: true, force: true });
-  }, 30_000);
   it("kill(P0-3) — 수락한 순간 미실행 입력을 거절하고 우편함을 닫는다: 끝 콜백이 늦어도(HUP 무시) 화면을 기다리던 send·key 를 뒤늦게 쓰지 않는다", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-kill-"));
     const out = join(dir, "got");
@@ -362,4 +341,219 @@ describe("TermSession (real PTY)", () => {
     }
     await rm(dir, { recursive: true, force: true });
   }, 60_000);
+});
+
+/**
+ * 우편 넣기(term 우편함 05b · 설계 05 «5.3·5.4»·«8 시험 계획» 전송·전경·대화상자·미확정 줄) — 진짜 PTY 에 가짜 전경 관찰을 끼운다.
+ * PTY 의 /bin/sh 가 «에이전트»다(상태 보고는 스크립트의 printf). 전경은 시험이 정한다 — 본문이 파일에 닿기 전/후로 바꿔 두 쓰기 직전을 각각 재현한다.
+ * 실기 전경(tcgetpgrp) 관찰은 launch.foregroundChain 을 셸 PTY 의 sleep 으로 따로 본다(맨 아래).
+ */
+describe("TermSession — 우편 넣기(05b)", () => {
+  const BODY = "한글 <<<가짜 시작 >>>가짜 끝\r\n줄 \x1b[31m색 \x1b[201~붙여넣기 끝 \u202e방향";
+  const LINE = encodeAgentData({ kind: "report", trusted: false, data: { body: BODY } });
+  const PASTE = pasteBytes(LINE, true);
+  const PASTE_BYTES = Buffer.byteLength(PASTE, "utf8");
+  const IDLE = "printf '\\033]7501;state=idle\\007'";
+
+  type Front = "agent" | "shell" | "exit" | "background" | "pid-reuse" | "exe-swap" | "probe-failed";
+  /** 가짜 전경 — 우두머리 신원을 바꿔 여섯 상황을 만든다. PTY 자식(pid)이 에이전트. */
+  function probeOf(pid: number, front: Front): ForegroundProbe {
+    const row = (extra: Partial<TtyProcess>): TtyProcess => ({ pid, ppid: 1, pgid: pid, tpgid: pid, started: "T0", exe: "agent", ...extra });
+    const child = (extra: Partial<TtyProcess>): TtyProcess => row({ pid: pid + 1, ppid: pid, pgid: pid + 1, tpgid: pid + 1, ...extra });
+    switch (front) {
+      case "agent": return { ok: true, pty: row({}), chain: [row({})] };
+      case "shell": return { ok: true, pty: row({ tpgid: pid + 1 }), chain: [child({ exe: "sh" }), row({ tpgid: pid + 1 })] };
+      case "exit": return { ok: true, pty: row({ tpgid: pid + 1 }), chain: [] };
+      case "background": return { ok: true, pty: row({ tpgid: pid + 1 }), chain: [child({ exe: "vim" }), row({ tpgid: pid + 1 })] };
+      case "pid-reuse": return { ok: true, pty: row({ started: "T1" }), chain: [row({ started: "T1" })] };
+      case "exe-swap": return { ok: true, pty: row({ exe: "other" }), chain: [row({ exe: "other" })] };
+      case "probe-failed": return { ok: false, reason: "ps failed" };
+    }
+  }
+
+  /**
+   * 세션 하나 — script 를 PTY 에서 돌리고 out 에 받은 바이트를 남긴다. front = 전경(armed: 시험이 넣기를 요청했나 · written: 본문이 파일에 닿았나).
+   * 상태 보고 때(요청 전)는 늘 에이전트가 전경이다.
+   */
+  async function agentSession(dir: string, name: string, script: string, front: (at: { armed: boolean; written: boolean }) => Front = () => "agent") {
+    let armed = false;
+    const out = join(dir, name);
+    const written = (): boolean => {
+      try {
+        return readFileSync(out).length > 0;
+      } catch {
+        return false;
+      }
+    };
+    const session = await TermSession.start(
+      { name, cwd: dir, command: ["/bin/sh", "-c", script.replaceAll("OUT", `'${out}'`)], env: ENV, createdAt: new Date().toISOString() },
+      () => undefined, undefined, async (pid) => probeOf(pid, armed ? front({ armed, written: written() }) : "agent"),
+    );
+    const sender = new Mailbox("00000000-0000-4000-8000-0000000000bb", true);
+    let seq = 0;
+    const mail = (body: string): void => {
+      seq += 1;
+      sender.send(session.mailbox, { to: session.instance, seq, type: "report", body });
+    };
+    const got = async (): Promise<string> => await readFile(out, "utf8").catch(() => "");
+    const insert = (opId: string) => (armed = true) && session.insertMail({ revision: session.mailbox.status().revision, checkNo: session.screenCheck().no, opId }, ORIGIN);
+    return { session, out, mail, got, insert };
+  }
+
+  it("전송 — 사람 요청 전 0회 · 첫 한 건만 구분자로 감싼 한 줄을 bracketed paste · 반영 대기 뒤 Enter 한 번 · 읽음은 그대로 · 같은 판본 두 번째 쓰기 0", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-agent-send-"));
+    const a = await agentSession(dir, "send", `stty raw -echo; ${IDLE}; cat > OUT`);
+    await until(() => a.session.info().agentState === "idle", "idle report");
+    a.mail(BODY);
+    a.mail("둘째");
+    a.mail("셋째");
+    await sleep(400);
+    expect(await a.got(), "도착만으로는 쓰지 않는다").toBe("");
+    const before = a.session.mailbox.check();
+
+    const done = a.insert("op-1");
+    const twin = a.insert("op-1");
+    const other = a.insert("op-2");
+    await until(async () => Buffer.byteLength(await a.got(), "utf8") >= PASTE_BYTES, "pasted line");
+    expect(await a.got(), "Enter 는 반영 대기 뒤").toBe(PASTE);
+    expect(await done).toEqual({ result: "submitted" });
+    expect(await twin).toMatchObject({ result: "stale" });
+    expect(await other).toMatchObject({ result: "stale" });
+    await until(async () => (await a.got()) === `${PASTE}\r`, "enter once");
+    const text = await a.got();
+    expect(text.startsWith("\x1b[200~<<<")).toBe(true);
+    expect(text.split("\x1b[201~")).toHaveLength(2);
+    expect(JSON.parse(text.slice("\x1b[200~<<<".length, -">>>\x1b[201~\r".length))).toEqual({ kind: "report", trusted: false, data: { body: BODY } });
+    expect(a.session.mailbox.check(), "넣기는 읽음을 바꾸지 않는다").toEqual(before);
+    expect(a.session.mailbox.status().pending).toBe(3);
+
+    // 같은 opId·다른 요청·추가 도착 뒤에도 같은 판본은 다시 넣지 않는다.
+    expect(await a.insert("op-1")).toMatchObject({ result: "stale", code: "inserted" });
+    a.mail("넷째");
+    expect(await a.insert("op-3")).toMatchObject({ result: "stale", code: "inserted" });
+    // 판이 다르거나 화면 확인 번호가 다르면 stale.
+    expect(await a.session.insertMail({ revision: 0, checkNo: a.session.screenCheck().no, opId: "op-4" }, ORIGIN)).toMatchObject({ result: "stale" });
+    expect(await a.session.insertMail({ revision: a.session.mailbox.status().revision, checkNo: 99, opId: "op-5" }, ORIGIN)).toMatchObject({ result: "stale" });
+    await sleep(400);
+    expect(await a.got()).toBe(`${PASTE}\r`);
+    // ack 로 첫 건이 사라지면 다음 글을 넣는다.
+    if ("empty" in before) throw new Error("expected mail");
+    a.session.mailbox.ack(before.receipt);
+    expect(await a.insert("op-6")).toEqual({ result: "submitted" });
+    a.session.kill();
+    await rm(dir, { recursive: true, force: true });
+  }, 30_000);
+
+  it("전경 — 셸 복귀·종료·백그라운드·PID 재사용·실행 파일 교체·관찰 실패: 본문 전이면 0바이트(not-sent·새 잠금 없음) · 본문 뒤면 Enter 0회와 partial 잠금", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-agent-front-"));
+    const fronts: Front[] = ["shell", "exit", "background", "pid-reuse", "exe-swap", "probe-failed"];
+    const runs = await Promise.all(fronts.flatMap((front) => [
+      agentSession(dir, `${front}-body`, `stty raw -echo; ${IDLE}; cat > OUT`, () => front).then((rig) => ({ rig, front, at: "body" as const })),
+      agentSession(dir, `${front}-enter`, `stty raw -echo; ${IDLE}; cat > OUT`, ({ written }) => (written ? front : "agent")).then((rig) => ({ rig, front, at: "enter" as const })),
+    ]));
+    for (const { rig } of runs) await until(() => rig.session.info().agentState === "idle", "idle report");
+    // 보고 때 전경(에이전트)을 고정한 뒤 — 본문 전 케이스는 이미 전경이 바뀌어 있다.
+    const results = await Promise.all(runs.map(async ({ rig }) => {
+      rig.mail(BODY);
+      return await rig.insert("op");
+    }));
+    await sleep(500);
+    for (const [index, { rig, front, at }] of runs.entries()) {
+      const label = `${front} before ${at}`;
+      if (at === "body") {
+        expect(results[index], label).toMatchObject({ result: "not-sent", code: "TERM_AGENT_NOT_FRONT" });
+        expect(await rig.got(), label).toBe("");
+        expect(rig.session.screenCheck().needed, label).toBe(false);
+        // 실행권을 놓았다 — 원인이 사라지면 다시 넣을 수 있다(자동 재시도는 없다).
+        expect(rig.session.mailbox.snapshot().droppable, label).toBe(1);
+      } else {
+        expect(results[index], label).toMatchObject({ result: "partial" });
+        expect(await rig.got(), label).toBe(PASTE);
+        expect(rig.session.screenCheck().needed, label).toBe(true);
+        // 해제만으로 재입력 0회 · 같은 판본은 다시 넣지 않는다.
+        rig.session.confirmCheck(rig.session.screenCheck().no);
+        expect(await rig.insert("op-again"), label).toMatchObject({ result: "stale", code: "inserted" });
+      }
+      rig.session.kill();
+    }
+    await sleep(300);
+    for (const { rig, at } of runs) expect(await rig.got()).toBe(at === "body" ? "" : PASTE);
+    await rm(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it("대화상자 — blocked(하위 id)·미보고·error·clear 는 본문 전 0바이트 · 본문 뒤 blocked·잠깐 blocked·error·clear·리셋이면 Enter 0회와 partial · 정상 working 은 넣는다", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-agent-dialog-"));
+    const osc = (body: string): string => `printf '\\033]7501;${body}\\007'`;
+    const before: Record<string, string> = {
+      blocked: `${IDLE}; ${osc("state=blocked:id=startup")}`,
+      silent: "true",
+      error: osc("state=error"),
+      clear: `${IDLE}; ${osc("state=clear")}`,
+    };
+    const after: Record<string, string> = {
+      blocked: osc("state=blocked:kind=permission"),
+      blink: `${osc("state=blocked:id=q")}; ${osc("state=clear:id=q")}`,
+      error: osc("state=error"),
+      clear: osc("state=clear"),
+      reset: "printf '\\033c'",
+    };
+    const runs = await Promise.all([
+      ...Object.entries(before).map(async ([name, setup]) =>
+        ({ name: `before-${name}`, rig: await agentSession(dir, `before-${name}`, `stty raw -echo; ${setup}; cat > OUT`), want: "not-sent" })),
+      ...Object.entries(after).map(async ([name, change]) =>
+        ({ name: `after-${name}`, rig: await agentSession(dir, `after-${name}`, `stty raw -echo; ${IDLE}; head -c ${PASTE_BYTES} > OUT; ${change}; cat >> OUT`), want: "partial" })),
+      { name: "working", rig: await agentSession(dir, "working", `stty raw -echo; ${osc("state=working")}; cat > OUT`), want: "submitted" },
+    ]);
+    await sleep(800);
+    const results = await Promise.all(runs.map(async ({ rig }) => {
+      rig.mail(BODY);
+      return await rig.insert("op");
+    }));
+    await sleep(500);
+    for (const [index, { name, rig, want }] of runs.entries()) {
+      expect(results[index], name).toMatchObject({ result: want });
+      expect(await rig.got(), name).toBe(want === "not-sent" ? "" : want === "partial" ? PASTE : `${PASTE}\r`);
+      expect(rig.session.screenCheck().needed, name).toBe(want === "partial");
+      rig.session.kill();
+    }
+    await rm(dir, { recursive: true, force: true });
+  }, 60_000);
+});
+
+/**
+ * 실기 전경 관찰(05b) — 가짜 PTY 시험과 따로, 셸 PTY 에서 무해한 sleep 으로 OS 의 전경 그룹을 읽는다(launch.foregroundChain · Linux 는 같은 코드가 /proc 를 읽는다).
+ * 셸 → sleep 이 전경 → 끝나면 셸 · 백그라운드 sleep 은 전경이 아니다. Windows 는 확인 수단이 없어 «확인 불가»여야 한다.
+ */
+describe.skipIf(process.platform === "win32")("TermSession — 실기 전경 관찰(05b)", () => {
+  it("셸이 전경 → 전경 sleep 이 우두머리(계보는 셸에서) → 끝나면 다시 셸 · 백그라운드 sleep 은 전경이 아니다", async () => {
+    const session = await TermSession.start(
+      { name: "front", cwd: await realpath(tmpdir()), command: ["/bin/sh"], env: ENV, createdAt: new Date().toISOString() }, () => undefined);
+    const pid = session.info().pid;
+    const front = async () => foregroundOf(await foregroundChain(pid, 10_000), pid);
+    await sleep(500);
+    expect(await front()).toMatchObject({ ok: true, id: { pid } });
+
+    await session.send("sleep 2", false, ORIGIN);
+    await session.key("enter", ORIGIN);
+    let during: Awaited<ReturnType<typeof front>> | undefined;
+    await until(async () => {
+      during = await front();
+      return during.ok && during.id.pid !== pid;
+    }, "sleep in front");
+    expect(during).toMatchObject({ ok: true, id: { exe: expect.stringMatching(/sleep$/) } });
+    await until(async () => {
+      const after = await front();
+      return after.ok && after.id.pid === pid;
+    }, "shell back in front");
+
+    await session.send("sleep 5 &", false, ORIGIN);
+    await session.key("enter", ORIGIN);
+    await sleep(500);
+    expect(await front(), "백그라운드 sleep 은 전경이 아니다").toMatchObject({ ok: true, id: { pid } });
+    session.kill();
+  }, 30_000);
+
+  it("Windows 처럼 수단이 없는 플랫폼은 확인 불가", async () => {
+    expect(await foregroundChain(process.pid, 10_000, "win32")).toMatchObject({ ok: false });
+  });
 });

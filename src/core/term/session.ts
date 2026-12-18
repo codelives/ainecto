@@ -5,11 +5,14 @@ import headless from "@xterm/headless";
 import type { SerializeAddon } from "@xterm/addon-serialize";
 import type { Terminal } from "@xterm/headless";
 import type { IPty } from "node-pty";
-import { defaultShellCommand, planLaunch } from "../os/launch";
+import { defaultShellCommand, foregroundChain, planLaunch, type ForegroundProbe } from "../os/launch";
+import { evaluateAgentInput, foregroundOf, encodeAgentData, type Sight } from "./agentPaste";
 import { compute as builtInCompute, type ComputeModule, type ComputeView, type ScreenModes } from "./compute";
-import { TermError } from "./errors";
+import { errorCode, TermError } from "./errors";
 import { InputQueue, type UserInput } from "./inputQueue";
-import { Mailbox } from "./mailbox";
+import { pasteBytes } from "./keys";
+import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
+import { Mailbox, type InsertResult } from "./mailbox";
 import { ProgramStatus, type AgentState } from "./programStatus";
 import type { SessionKind, SessionOwner, TermEvent } from "./protocol";
 import { QueryFilter, type BoundaryEvent } from "./queryFilter";
@@ -58,6 +61,20 @@ const BUILT_IN_COMPUTE: SessionCompute = {
 
 /** 사용자 입력의 출처 — holder 의 연결 하나 · «아직 그 연결의 임대 세대인가»(입력 실행자가 쓰기 직전에 본다) · 남은 응답 기한. */
 export type InputOrigin = Pick<UserInput, "source" | "valid" | "remaining" | "checkNo">;
+
+/** 세션 PTY 의 전경을 OS 에서 읽는 곳(launch.foregroundChain) — 시험은 가짜를 넘긴다. */
+export type ForegroundReader = (ptyPid: number) => Promise<ForegroundProbe>;
+const OS_FOREGROUND: ForegroundReader = (ptyPid) => foregroundChain(ptyPid, DAEMON_RESPONSE_TIMEOUT_MS);
+
+/** 사람의 «지금 넣기» 한 번(term 우편함 05b) — 본 우편함 판·화면 확인 번호, 한 번만 쓰는 요청 id. */
+export interface MailInsertRequest {
+  revision: number;
+  checkNo: number;
+  opId: string;
+}
+
+/** 넣기 결과 — stale 은 요청이 낡음(판·번호가 다름·다른 요청이 넣는 중·이미 넣은 판본). code = 거절·실패 사유(TermError 코드 또는 claim 사유). */
+export type MailInsertOutcome = { result: InsertResult | "stale"; code?: string };
 
 /** 세션의 출력·이벤트를 받는 쪽(연결 하나). */
 export interface SessionSink {
@@ -118,11 +135,17 @@ export class TermSession {
   /** 앱 상태 — 세션 경계가 끝낸 시퀀스만 본다. */
   private readonly status = new ProgramStatus();
   /**
-   * 입력 실행자(inputQueue.ts) — send·key·attach raw·시스템 항목의 PTY 쓰기 순서를 여기 한 곳이 정한다.
+   * 입력 실행자(inputQueue.ts) — send·key·attach raw·제출·에이전트 넣기의 PTY 쓰기 순서를 여기 한 곳이 정한다.
    * ★PTY 에 쓰는 곳은 {@link writePty} 하나 — 이 실행자와 터미널 응답(질의 답)만 부른다.
    */
-  private readonly queue = new InputQueue({ settled: () => this.settled(), failed: (what, error) => this.computing.failed(what, error),
-    checkChanged: () => this.notifyWatchers() });
+  private readonly queue = new InputQueue({ settled: () => this.settled(), checkChanged: () => this.notifyWatchers() });
+  /**
+   * 마지막 상태 보고 때 본 전경(term 우편함 05b) — 보고한 «그 도구»의 신원. 상태 기록이 바뀔 때마다 새로 보고, 보고가 없으면 비운다.
+   * 넣기는 지금 전경이 이것과 같아야 한다(셸 복귀·다른 도구·PID 재사용·exec 교체는 다르다). 우편을 받는 세션만 본다.
+   */
+  private reporter: Promise<Sight> | undefined;
+  /** 차단·상태 상실을 본 횟수 — 넣기가 확인을 시작한 때·본문을 쓴 때의 값과 다르면 그 사이 한 번이라도 봤다(지금 풀렸어도 거절). */
+  private trouble = 0;
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
   private readonly headlessAnswers: boolean[] = [];
   private exited = false;
@@ -155,13 +178,14 @@ export class TermSession {
     private readonly serializer: SerializeAddon,
     private readonly flags: ScreenFlags,
     private readonly computing: SessionCompute,
+    private readonly foreground: ForegroundReader,
   ) {
-    this.mailbox = new Mailbox(this.instance, spec.kind !== "pc-bridge" && spec.input !== "none");
+    this.mailbox = new Mailbox(this.instance, spec.kind !== "pc-bridge" && spec.input !== "none", () => this.notifyWatchers());
   }
 
-  /** `computing` — 계산 모듈을 고르는 쪽(holder). 없으면 묶여 온 모듈. */
+  /** `computing` — 계산 모듈을 고르는 쪽(holder). 없으면 묶여 온 모듈. `foreground` — 전경을 읽는 곳(없으면 OS). */
   static async start(spec: SessionSpec, onExit: (session: TermSession, exitCode: number, signal: number) => void,
-    computing: SessionCompute = BUILT_IN_COMPUTE): Promise<TermSession> {
+    computing: SessionCompute = BUILT_IN_COMPUTE, foreground: ForegroundReader = OS_FOREGROUND): Promise<TermSession> {
     const ptyModule = await loadNodePty();
     // ★원래 명령(spec.command)은 그대로 둔다 — 매니페스트·ls·runningPcs 판정이 그것을 본다. PTY 에는 실행 계획의 표현만 넘긴다.
     const plan = planLaunch(spec.command ?? defaultShellCommand(spec.env), spec.env, undefined, undefined, spec.input ?? "terminal");
@@ -174,7 +198,7 @@ export class TermSession {
     const serializer = new serializeAddon.SerializeAddon();
     screen.loadAddon(serializer);
     const flags = trackScreenFlags(screen);
-    const session = new TermSession(spec, pty, screen, serializer, flags, computing);
+    const session = new TermSession(spec, pty, screen, serializer, flags, computing, foreground);
     session.label = spec.label;
     screen.onData((answer) => session.answerQuery(answer));
     pty.onData((data) => session.handleOutput(data));
@@ -249,7 +273,7 @@ export class TermSession {
    * 그대로 판정돼야(대체 화면·대화상자 등 판정 불가면 partial). 붙여넣기 표시가 원문과 같은지는 보지 않는다. 보고 없는 셸은 보지 않는다.
    */
   submit(parts: readonly string[], origin: InputOrigin): Promise<void> {
-    const enter = (): void => this.writePty(this.compute().key(this.view(), "enter")!);
+    const enter = (): void => this.writeEnter();
     const bytes = parts.reduce((sum, part) => sum + Buffer.byteLength(part, "utf8"), 0);
     if (parts.length === 0) {
       return this.queue.submit({ ...origin, bytes, settle: true, submit: true, check: () => this.submitReady(false), write: enter });
@@ -293,11 +317,71 @@ export class TermSession {
   }
 
   /**
-   * 시스템 항목(우편 표시) 한 줄을 둔다 — 있던 것은 바꾸고, undefined 면 치운다. 붙은 화면 0 · 앱 상태 idle/done(어느 id 든 blocked 면 아님) ·
-   * 빈 입력칸 · 직접 입력 보호가 풀렸을 때만 반영 대기 뒤 한 번 쓴다(입력 실행자). Enter 는 붙이지 않는다.
+   * 에이전트에 자료 한 줄(term 우편함 05b · 설계 05 «5.4» — 05 우편·07 첫 입력 공통). 같은 큐의 한 항목에서 감싼 본문을 bracketed paste 로 한 번 쓰고,
+   * 반영 대기 뒤 Enter 를 따로 한 번 쓴다. 두 쓰기 직전마다 같은 두 확인(agentPaste.evaluateAgentInput) — 전경 관찰을 기다린 뒤 최신 상태로 동기 판정.
+   * 본문 전 거절은 미실행(0바이트·새 잠금 없음), Enter 전 거절은 partial, 쓰기가 던지면 unknown — 둘 다 화면 확인 잠금(입력 실행자). 재시도·지우기는 없다.
+   * `hold` — 호출자의 실행권: check 는 본문 직전에 던질 수 있고(대상이 사라짐), written 은 본문 쓰기에 들어서는 순간 한 번.
    */
-  offerSystemInput(text: string | undefined): void {
-    this.queue.offer(text === undefined ? undefined : { ready: () => this.systemReady(), write: () => this.writePty(text) });
+  submitAgentInput(line: string, origin: InputOrigin, hold?: { check(): void; written(): void }): Promise<void> {
+    const body = pasteBytes(line, true);
+    let sight: { reporter: Sight | undefined; now: Sight } | undefined;
+    let since = this.trouble;
+    const look = async (): Promise<void> => {
+      const reporter = await this.reporter;
+      sight = { reporter, now: foregroundOf(await this.foreground(this.pty.pid), this.pty.pid) };
+    };
+    const verify = (): void => {
+      if (!sight) throw new TermError("TERM_AGENT_NOT_FRONT", "the program in front was not checked; nothing more was typed.");
+      const verdict = evaluateAgentInput({ ...sight, ...(this.spec.command === null ? { shellRoot: this.pty.pid } : {}),
+        state: this.status.agentState(), lost: this.status.lost(), troubled: this.trouble !== since, ended: this.exited });
+      if (!verdict.ok) throw new TermError(verdict.code, `${verdict.why}; nothing more was typed.`);
+    };
+    return this.queue.submit({
+      ...origin,
+      bytes: Buffer.byteLength(body, "utf8"),
+      settle: true,
+      submit: true,
+      inspect: async () => {
+        since = this.trouble;
+        await look();
+      },
+      check: () => {
+        hold?.check();
+        verify();
+      },
+      write: () => {
+        hold?.written();
+        since = this.trouble;
+        this.writePty(body);
+      },
+      enter: { inspect: look, check: verify, write: () => this.writeEnter() },
+    });
+  }
+
+  /**
+   * 사람의 «지금 넣기» 한 번(term 우편함 05b · 설계 05 «5.1·5.4») — 맨 앞 미확인 우편 한 건만. 판·화면 확인 번호가 지금과 다르거나 실행권을 못 받으면 stale(쓰기 0).
+   * 넣기는 읽음을 바꾸지 않는다(수령표는 세션이 check·ack). 우편 본문·붙여넣기 바이트는 돌려주지 않는다.
+   */
+  async insertMail(request: MailInsertRequest, origin: Pick<UserInput, "source" | "valid" | "remaining">): Promise<MailInsertOutcome> {
+    if (request.checkNo !== this.queue.screenCheck().no) return { result: "stale", code: "check" };
+    const claimed = this.mailbox.claim(request.revision, request.opId);
+    if (!claimed.ok) return { result: "stale", code: claimed.reason };
+    const { mailId } = claimed;
+    let result: InsertResult = "submitted";
+    let code: string | undefined;
+    try {
+      await this.submitAgentInput(encodeAgentData(claimed.value), { ...origin, checkNo: request.checkNo }, {
+        check: () => {
+          if (!this.mailbox.holds(mailId, request.opId)) throw new TermError("TERM_MAIL_GONE", "the mail was read or dropped before it was typed; nothing was sent.");
+        },
+        written: () => this.mailbox.markWritten(mailId, request.opId),
+      });
+    } catch (error) {
+      code = errorCode(error);
+      result = code === "TERM_SUBMIT_PARTIAL" ? "partial" : code === "TERM_SUBMIT_UNKNOWN" ? "unknown" : "not-sent";
+    }
+    this.mailbox.finish(mailId, request.opId, result);
+    return code === undefined ? { result } : { result, code };
   }
 
   /** 지금까지 받은 출력을 모두 그린 뒤의 글자. watch 중인 쪽이 읽으면 다음 알림을 다시 켠다. */
@@ -326,7 +410,6 @@ export class TermSession {
   attach(sink: SessionSink, cols: number, rows: number): void {
     const state: AttachState = { pending: [], cols, rows, filter: this.boundary.forkForNewReader() };
     this.attached.set(sink, state);
-    this.queue.invalidate();
     this.takeSize(sink, state);
     this.writeScreen("", false, () => {
       sink.send({ event: "screen", d: Buffer.from(this.serializer.serialize(), "utf8").toString("base64") });
@@ -343,7 +426,6 @@ export class TermSession {
     if (this.sizeOwner === sink) {
       this.sizeOwner = undefined;
     }
-    this.queue.invalidate();
     return this.resetSequence();
   }
 
@@ -396,7 +478,6 @@ export class TermSession {
     if (this.sizeOwner === sink) {
       this.sizeOwner = undefined;
     }
-    this.queue.invalidate();
   }
 
   /** SIGHUP — tmux kill-session 과 같다. ★수락한 순간 입력과 우편함을 닫는다(끝 콜백을 기다리지 않는다). 끝나면 onExit 이 부른다. */
@@ -419,7 +500,6 @@ export class TermSession {
     }
     this.pty.resize(cols, rows);
     this.screen.resize(cols, rows);
-    this.queue.invalidate();
   }
 
   private handleOutput(data: string): void {
@@ -442,17 +522,19 @@ export class TermSession {
   /**
    * 세션 경계가 끝낸 시퀀스 — 앱 상태 질의면 그 자리에서 한 번 답한다. 출력 덩어리를 헤드리스·붙은 화면에 흘리기 «전»에 동기로 불리므로
    * 같은 덩어리 뒤의 DA 질의에 대한 답(헤드리스·주인 화면)보다 먼저 PTY 에 들어간다.
+   * 기록이 바뀌면(05b) 차단·상실을 세고, 보고하는 앱이 있으면 그때의 전경을 새로 본다(같은 보고의 반복은 바뀜이 아니다).
    */
   private observeBoundary(event: BoundaryEvent): void {
-    const before = `${this.status.rootState()}/${this.status.agentState()}`;
+    const revision = this.status.revision();
     const reply = this.status.observe(event);
     if (reply !== undefined) {
       this.writePty(reply);
     }
-    // 상태가 바뀔 때만 실행자에 알린다 — 같은 보고의 반복은 새 턴이 아니다.
-    if (`${this.status.rootState()}/${this.status.agentState()}` !== before) {
-      this.queue.observe(this.status.rootState());
-    }
+    if (this.status.revision() === revision || !this.mailbox.accepting) return;
+    const state = this.status.agentState();
+    if (state === "blocked" || state === "error" || state === "unknown" || this.status.lost()) this.trouble += 1;
+    this.reporter = this.status.reporting() ? this.foreground(this.pty.pid).then((probe) => foregroundOf(probe, this.pty.pid),
+      (error: unknown) => ({ ok: false as const, reason: errorCode(error) })) : undefined;
   }
 
   /** 헤드리스 화면의 질의 응답 — 지금 그리는 덩어리를 흘릴 때 주인이 없었으면 PTY 로 돌려준다. */
@@ -460,6 +542,11 @@ export class TermSession {
     if (this.headlessAnswers[0] === true) {
       this.writePty(answer);
     }
+  }
+
+  /** 지금 모드의 Enter 한 번(제출·에이전트 넣기의 둘째 쓰기). */
+  private writeEnter(): void {
+    this.writePty(this.compute().key(this.view(), "enter")!);
   }
 
   /** PTY 에 쓰는 곳은 여기 하나 — 입력 실행자와 터미널 응답만 부른다. */
@@ -494,12 +581,6 @@ export class TermSession {
     if (prompt === "unknown") {
       throw new TermError("TERM_SUBMIT_UNVERIFIED", "The app's input box could not be found on the screen; type on the screen directly. Nothing was sent.");
     }
-  }
-
-  /** 시스템 항목을 지금 써도 되나 — 화면을 다 그린 뒤 실행자가 동기로 본다. */
-  private systemReady(): boolean {
-    const state = this.status.agentState();
-    return !this.exited && this.attached.size === 0 && (state === "idle" || state === "done") && this.compute().prompt(this.view()) === "blank";
   }
 
   /** 헤드리스 화면에 쓰는 곳은 여기 하나 — 덩어리마다 «헤드리스가 답하나»를 같은 순서로 줄 세운다. */

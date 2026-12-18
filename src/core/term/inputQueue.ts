@@ -1,6 +1,5 @@
 import { inputCancelled, inputExpired, screenCheck, submitPartial, submitUnknown, TermError } from "./errors";
 import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_QUEUE_MAX_BYTES, INPUT_QUEUE_MAX_ITEMS, INPUT_REFLECT_WAIT_MS } from "./limits";
-import type { AgentState } from "./programStatus";
 
 /**
  * 세션 입력 실행자(term 우편함 02) — 한 세션의 PTY 쓰기 순서를 여기 한 곳이 정한다.
@@ -9,11 +8,7 @@ import type { AgentState } from "./programStatus";
  *
  * - 사용자 입력(send·key·attach raw)은 holder 가 받은 순서 그대로(FIFO) 한 건씩 쓴다. ★첫 await «전»에 줄에 선다 — 도착 순서가 곧 쓰기 순서.
  *   한 건 = 한 조각 — 건 사이 바이트를 합치거나 쪼개지 않는다. raw 는 줄이 비었으면 그 자리에서 쓴다(직접 키에 타이머 없음).
- * - 시스템 항목(우편 표시)은 낮은 우선순위로 한 개만 — 사용자 줄이 비고, 실행 중인 건이 없고, 직접 입력 보호가 풀렸을 때만 준비한다.
- *   준비 = 화면을 다 그린 뒤 검사 → 반영 대기 → 다시 다 그린 뒤 검사 → (await 없이) 쓰기. 그 사이 사람 입력·크기 변경·상태 변화가 한 번이라도 있으면 취소.
- *   오래 기다려도 승격하지 않는다. 다시 검사하는 때는 사건(도착·상태 전환·사용자 줄 소진·invalidate·새 항목)뿐 — 같은 상태에서 되풀이하지 않는다.
- * - 직접 입력 보호: 사용자 입력을 실제로 쓰면 «작성 중일 수 있다»로 본다. 그 뒤 새 루트 working 진입 → 그 루트의 done/idle 을 순서대로 봐야 푼다.
- *   쓰기 전부터 하던 작업의 끝·시간 경과로는 풀지 않는다.
+ * - 도착만으로 쓰는 자동 항목은 없다. 우편 본문(05)·작업자 첫 입력(07)도 사람 요청 한 건으로 이 줄에 선다(아래 «에이전트 넣기»).
  * - 수명(입력 큐 설계 «3.4 수명·상한»): 사용자 입력은 입력원(연결 하나)·유효성(임대 세대)·마감을 지닌다. 마감은 보낸 CLI 가 정한 응답 기한의
  *   남은 시간(없으면 데몬 응답 기한 전체)을 받은 때부터 단조 시계로 잰다 — 이미 지났으면 받지 않는다.
  *   쓰기 직전에 마감·유효성을 다시 보고, 입력원이 끊기면 그 미실행분만 거절한다. 세션 끝은 화면을 기다리던 건까지 바로 거절한다.
@@ -30,7 +25,9 @@ import type { AgentState } from "./programStatus";
  *   (원격 다리는 번호 없는 구형 웹 입력을 0 으로 싣는다 — 번호가 한 번이라도 바뀐 인스턴스에서는 쓰지 않는다.)
  * - 본문이 있는 제출은 직전 사용자 쓰기의 반영 대기가 끝난 뒤에 검사·본문을 쓴다 — 방금 친 직접 키가 화면에 오기 전의 입력칸을 빈칸으로 보지 않게
  *   (입력 큐 설계 «4» 4).
- * 실제 PTY 쓰기와 조건(붙은 화면·앱 상태·입력칸)은 세션이 넘긴다 — 이 파일은 순서·취소·보호만 안다.
+ * - 에이전트 넣기(term 우편함 05b · 설계 05 «5.4 실행자 접점»): 두 쓰기 직전의 비동기 관찰(inspect)을 큐가 같은 항목을 쥔 채 기다린다.
+ *   관찰이 끝나면 취소·종료를 다시 보고, 다음 양보 없이 동기 check → write. 본문 전 관찰 실패는 미실행, Enter 전 실패는 partial.
+ * 실제 PTY 쓰기와 조건(전경·앱 상태·입력칸)은 세션이 넘긴다 — 이 파일은 순서·취소·잠금만 안다.
  */
 
 /** 사용자 입력 한 건. */
@@ -45,6 +42,8 @@ export interface UserInput {
   valid(): boolean;
   /** 응답 기한까지 남은 ms(보낸 CLI 가 정한 기한 − 지금). 없으면(attach raw · 기한 없는 구 바깥) 데몬 응답 기한 전체. 0 이하면 받지 않는다. */
   remaining?: number;
+  /** check 직전에 기다리는 관찰(에이전트 넣기 — 전경 확인). 그동안 이 건이 줄을 쥔다. 던지면 쓰지 않고 그 오류로 거절한다(미실행 확정). */
+  inspect?(): Promise<void>;
   /** 쓰기 직전에 본다(동기) — 던지면 쓰지 않고 그 오류로 거절한다(미실행 확정). */
   check?(): void;
   /** 보낸 사람이 키를 누른 순간 본 확인 번호(웹 — term 우편함 03). 지금 번호와 다르면 쓰지 않는다. 없으면(로컬·CLI·구형 웹) 보지 않는다. */
@@ -57,24 +56,14 @@ export interface UserInput {
   write(): void;
   /**
    * 본문 뒤 Enter(웹 사용자 제출 — term 우편함 03). 있으면 write() 를 쓴 때부터 반영 대기 → 다 그린 뒤 check → write 까지 한 건이다.
-   * check 가 던지면 Enter 를 쓰지 않는다(partial).
+   * inspect(있으면)·check 가 던지면 Enter 를 쓰지 않는다(partial).
    */
-  enter?: { check(): void; write(): void };
-}
-
-/** 시스템 항목 한 개(우편 표시). */
-export interface SystemInput {
-  /** 지금 써도 되나 — 화면을 다 그린 뒤 동기로 본다(붙은 화면·앱 상태·입력칸 같은 이 큐 밖의 조건). */
-  ready(): boolean;
-  /** PTY 에 쓴다(동기) — 마지막 검사와 이 호출 사이에 await 가 없다. */
-  write(): void;
+  enter?: { inspect?(): Promise<void>; check(): void; write(): void };
 }
 
 export interface InputQueueHost {
   /** 지금까지 받은 출력을 헤드리스 화면이 다 그릴 때까지. */
   settled(): Promise<void>;
-  /** 시스템 항목의 검사·쓰기가 던졌다 — 돌려줄 요청이 없으니 남긴다(항목은 버린다). */
-  failed(what: string, error: unknown): void;
   /** 화면 확인 상태·번호가 바뀌었다 — 화면을 보는 쪽(웹 frame)에 새 번호를 알린다. */
   checkChanged?(): void;
 }
@@ -89,9 +78,6 @@ interface Pending {
   reject: (error: unknown) => void;
 }
 
-/** 직접 입력 보호 — clear(풀림) · working(새 루트 working 을 기다림) · end(그 루트의 done/idle 을 기다림). */
-type Guard = "clear" | "working" | "end";
-
 export class InputQueue {
   private readonly user: Pending[] = [];
   private queuedBytes = 0;
@@ -99,10 +85,6 @@ export class InputQueue {
   private running: Pending | undefined;
   /** 닫힌 입력원 — 답이 없는 흐름에서 한 조각을 못 썼거나 연결이 끊겼다. 이후 그 입력원의 제출은 거절한다. */
   private readonly closedSources = new WeakSet<object>();
-  private guard: Guard = "clear";
-  private system: SystemInput | undefined;
-  /** 진행 중인 준비 — 취소하면 undefined 로 바꾸고, 준비 쪽은 자기 표가 아직 이것인지 매 await 뒤에 본다. */
-  private preparing: { timer?: NodeJS.Timeout } | undefined;
   private closed = false;
   /** 화면 확인 번호 — 확인 상태에 들어가고 나올 때마다 오른다. */
   private checkNo = 0;
@@ -140,8 +122,6 @@ export class InputQueue {
       this.drain();
       return Promise.reject(full);
     }
-    // ★입력이 «도착»하면 준비를 바로 취소한다 — 실제 쓰기 때 보호를 다시 건다.
-    this.cancelPrepare();
     return new Promise<void>((resolve, reject) => {
       this.user.push({ input, deadline: performance.now() + remaining, resolve, reject });
       this.queuedBytes += input.bytes;
@@ -173,32 +153,9 @@ export class InputQueue {
     this.drain();
   }
 
-  /** 시스템 항목을 둔다(있던 것은 바꾼다 — 새 우편이 오면 묶음이 바뀐다). undefined 면 치운다. 준비 중이었으면 처음부터. */
-  offer(item: SystemInput | undefined): void {
-    if (this.closed) return;
-    this.system = item;
-    this.cancelPrepare();
-    this.wake();
-  }
-
-  /** 앱 상태가 바뀌었다(루트 상태 — 바뀔 때만 부른다). 보호를 한 단계 진행하고, 준비 중이었으면 처음부터 다시 본다. */
-  observe(root: AgentState): void {
-    if (this.guard === "working" && root === "working") this.guard = "end";
-    else if (this.guard === "end" && (root === "done" || root === "idle")) this.guard = "clear";
-    this.invalidate();
-  }
-
-  /** 화면 조건이 바뀌었다(크기 변경·붙음·뗌·중간 차단) — 준비를 취소하고 처음부터 다시 본다. */
-  invalidate(): void {
-    this.cancelPrepare();
-    this.wake();
-  }
-
-  /** 세션 끝(kill 수락·PTY 끝 — 여러 번 불러도 같다) — 화면을 기다리던 건까지 미실행 사용자 입력은 쓰지 않고 바로 거절, 시스템 항목은 버린다. */
+  /** 세션 끝(kill 수락·PTY 끝 — 여러 번 불러도 같다) — 화면을 기다리던 건까지 미실행 사용자 입력은 쓰지 않고 바로 거절한다. */
   close(): void {
     this.closed = true;
-    this.cancelPrepare();
-    this.system = undefined;
     const running = this.running;
     this.running = undefined;
     if (running?.enterTimer !== undefined) {
@@ -214,10 +171,7 @@ export class InputQueue {
   private drain(): void {
     while (this.running === undefined && !this.closed) {
       const next = this.user.shift();
-      if (!next) {
-        this.wake();
-        return;
-      }
+      if (!next) return;
       this.queuedBytes -= next.input.bytes;
       if (!next.input.settle) {
         this.writeUser(next);
@@ -234,6 +188,17 @@ export class InputQueue {
           if (this.running !== next) return;
           await this.host.settled();
           if (this.running !== next) return;
+        }
+        // 에이전트 넣기 — 관찰을 이 건이 줄을 쥔 채 기다린다. 실패는 미실행(쓰기 0).
+        if (next.input.inspect) {
+          const seen = await next.input.inspect().then(() => undefined, (error: unknown) => ({ error }));
+          if (this.running !== next) return;
+          if (seen) {
+            this.running = undefined;
+            this.fail(next, seen.error);
+            this.drain();
+            return;
+          }
         }
         this.running = undefined;
         this.writeUser(next);
@@ -295,7 +260,6 @@ export class InputQueue {
       this.fail(pending, error);
       return;
     }
-    this.guard = "working";
     const enter = pending.input.enter;
     const submitted = pending.input.submit === true || enter !== undefined;
     try {
@@ -314,10 +278,14 @@ export class InputQueue {
     // 본문을 썼다 — Enter 까지 이 건이 줄을 쥔다(drain 은 running 이 비어야 다음 건을 쓴다).
     this.running = pending;
     pending.enterTimer = setTimeout(() => {
-      void this.host.settled().then(() => {
+      void this.host.settled().then(async () => {
         if (this.running !== pending) return;   // 그 사이 세션 끝 — close 가 partial 로 거절했다
+        // Enter 직전 관찰(에이전트 넣기) — 실패면 아래 check 실패와 같이 partial.
+        const seen = enter.inspect ? await enter.inspect().then(() => undefined, (error: unknown) => ({ error })) : undefined;
+        if (this.running !== pending) return;
         this.running = undefined;
         try {
+          if (seen) throw seen.error;
           enter.check();
         } catch (error) {
           pending.reject(submitPartial(error instanceof Error ? error.message : String(error)));
@@ -362,43 +330,6 @@ export class InputQueue {
       this.queuedBytes -= pending.input.bytes;
       pending.reject(inputCancelled(why));
     }
-  }
-
-  private wake(): void {
-    if (this.closed || this.system === undefined || this.preparing || this.running !== undefined || this.user.length > 0 || this.guard !== "clear") return;
-    const ticket: { timer?: NodeJS.Timeout } = {};
-    this.preparing = ticket;
-    this.prepare(ticket).catch((error: unknown) => {
-      if (this.preparing === ticket) this.preparing = undefined;
-      this.system = undefined;
-      this.host.failed("system input", error);
-    });
-  }
-
-  private async prepare(ticket: { timer?: NodeJS.Timeout }): Promise<void> {
-    const current = () => this.preparing === ticket;
-    await this.host.settled();
-    if (!current()) return;
-    if (!this.system?.ready()) {
-      this.preparing = undefined;
-      return;
-    }
-    await new Promise<void>((resolve) => {
-      ticket.timer = setTimeout(resolve, INPUT_REFLECT_WAIT_MS);
-    });
-    if (!current()) return;
-    await this.host.settled();
-    if (!current()) return;
-    this.preparing = undefined;
-    const item = this.system;
-    if (!item?.ready()) return;
-    this.system = undefined;
-    item.write();
-  }
-
-  private cancelPrepare(): void {
-    if (this.preparing?.timer !== undefined) clearTimeout(this.preparing.timer);
-    this.preparing = undefined;
   }
 }
 

@@ -38,7 +38,7 @@ export const INPUT_QUEUE_MAX_ITEMS = 64;
 export const INPUT_QUEUE_MAX_BYTES = 256 * 1024;
 
 /**
- * 반영 대기 — 시스템 항목(우편 표시)을 쓰기 전 화면이 따라올 시간. 한 값을 입력 큐와 표시 뒤 확인이 함께 쓴다
+ * 반영 대기 — 본문을 쓴 뒤 Enter 전에 화면이 따라올 시간(웹 제출·에이전트 넣기). 입력 큐의 한 값
  * (Ryan 승인 2026-12-17 · 같은 설계 «12 상수» 반영 대기 300ms). ★앱이 받았다는 확인이 아니다.
  */
 export const INPUT_REFLECT_WAIT_MS = 300;

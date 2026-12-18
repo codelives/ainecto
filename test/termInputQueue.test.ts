@@ -1,8 +1,8 @@
-import { InputQueue, type SystemInput } from "../src/core/term/inputQueue";
+import { InputQueue } from "../src/core/term/inputQueue";
 import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_QUEUE_MAX_BYTES, INPUT_QUEUE_MAX_ITEMS, INPUT_REFLECT_WAIT_MS } from "../src/core/term/limits";
 
 /**
- * 세션 입력 실행자(term 우편함 02) — 설계 «11 시험 상황표»의 ‘직접 입력’·‘초안’·‘경합’ 줄을 사용자 경로와 가짜 시스템 항목으로.
+ * 세션 입력 실행자(term 우편함 02) — 설계 «11 시험 상황표»의 ‘직접 입력’·‘경합’ 줄을 사용자 경로로.
  * 화면 반영(settled)은 시험이 손으로 풀고, 반영 대기는 가짜 시계로 넘긴다.
  */
 function rig() {
@@ -10,9 +10,6 @@ function rig() {
   const waiting: (() => void)[] = [];
   const queue = new InputQueue({
     settled: () => new Promise<void>((resolve) => waiting.push(resolve)),
-    failed: (_what, error) => {
-      throw error;
-    },
   });
   /** 밀린 settled 를 모두 풀고 이어지는 마이크로태스크까지 돈다. */
   const settle = async () => {
@@ -26,23 +23,7 @@ function rig() {
   const anyone = {};
   const user = (text: string, settleFirst = true, source: object = anyone, valid: () => boolean = () => true) =>
     queue.submit({ bytes: Buffer.byteLength(text), settle: settleFirst, source, valid, write: () => writes.push(text) });
-  const system = (text: string, ready: () => boolean = () => true): SystemInput & { checks: number } => {
-    const item = {
-      checks: 0,
-      ready: () => {
-        item.checks += 1;
-        return ready();
-      },
-      write: () => writes.push(`[sys:${text}]`),
-    };
-    return item;
-  };
-  /** 앞서 끝난 새 루트 턴 — 직접 입력 보호를 푼다. */
-  const turn = () => {
-    queue.observe("working");
-    queue.observe("done");
-  };
-  return { queue, writes, settle, user, system, turn };
+  return { queue, writes, settle, user };
 }
 
 describe("term input queue (우편함 02)", () => {
@@ -85,100 +66,9 @@ describe("term input queue (우편함 02)", () => {
     expect(big.writes).toHaveLength(2);
   });
 
-  it("직접 입력 보호 — 쓰기 뒤 새 루트 working→done 전에는 시스템을 준비하지 않고, 진행 중이던 작업의 끝으로는 풀지 않는다", async () => {
-    const { queue, writes, settle, user, system } = rig();
-    queue.observe("working");
-    void user("draft");
-    const item = system("mail");
-    queue.offer(item);
-    queue.observe("done"); // 쓰기 전부터 하던 작업의 끝 — 새 턴이 아니다.
-    await settle();
-    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS * 2);
-    await settle();
-    expect(item.checks).toBe(0);
-    expect(writes).toEqual(["draft"]);
-
-    queue.observe("working");
-    queue.observe("idle");
-    await settle();
-    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
-    await settle();
-    expect(writes).toEqual(["draft", "[sys:mail]"]);
-  });
-
-  it("초안 — 입력칸이 빈칸이 아니면 쓰지 않고, 같은 상태에서 다시 검사하지 않는다", async () => {
-    const { queue, writes, settle, system } = rig();
-    const item = system("mail", () => false);
-    queue.offer(item);
-    await settle();
-    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS * 10);
-    await settle();
-    expect(writes).toEqual([]);
-    expect(item.checks).toBe(1);
-  });
-
-  it("경합 — 준비 중 사용자 키가 오면 준비를 취소하고 사람 입력을 먼저 쓴다(그 뒤엔 새 턴까지 보류)", async () => {
-    const { queue, writes, settle, user, system, turn } = rig();
-    queue.offer(system("mail"));
-    await settle();
-    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS - 1);
-    void user("k", false);
-    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS * 2);
-    await settle();
-    expect(writes).toEqual(["k"]);
-
-    turn();
-    await settle();
-    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
-    await settle();
-    expect(writes).toEqual(["k", "[sys:mail]"]);
-  });
-
-  it("경합 — 크기 변경(invalidate)·중간 차단은 준비를 취소하고 처음부터 300ms 를 다시 기다린다", async () => {
-    const { queue, writes, settle, system } = rig();
-    queue.offer(system("mail"));
-    await settle();
-    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS - 1);
-    queue.invalidate();
-    await settle();
-    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS - 1);
-    await settle();
-    expect(writes).toEqual([]);
-    await vi.advanceTimersByTimeAsync(1);
-    await settle();
-    expect(writes).toEqual(["[sys:mail]"]);
-  });
-
-  it("경합 — 준비 중 새 우편이 오면 묶음을 바꿔 다시 준비하고 최신 한 건만 한 번 쓴다", async () => {
-    const { queue, writes, settle, system } = rig();
-    queue.offer(system("2건"));
-    await settle();
-    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS - 1);
-    queue.offer(system("3건"));
-    await settle();
-    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS * 3);
-    await settle();
-    expect(writes).toEqual(["[sys:3건]"]);
-  });
-
-  it("경합 — 사용자 글과 Enter 가 따로 와도(구 웹 이미지 제출) 그 사이에 시스템 표시가 들어가지 않는다", async () => {
-    const { queue, writes, settle, user, system, turn } = rig();
-    turn();
-    void user("본문");
-    queue.offer(system("mail"));
-    await settle();
-    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
-    void user("enter");
-    await settle();
-    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS * 2);
-    await settle();
-    expect(writes).toEqual(["본문", "enter"]);
-  });
-
-  it("세션 끝 — 대기 중 입력은 쓰지 않고 거절, 시스템 항목도 버린다", async () => {
-    const { queue, writes, settle, user, system } = rig();
+  it("세션 끝 — 대기 중 입력은 쓰지 않고 거절한다", async () => {
+    const { queue, writes, settle, user } = rig();
     const pending = user("late");
-    queue.offer(system("mail"));
     const queued = user("queued", false);
     queue.close();
     await expect(queued).rejects.toMatchObject({ code: "TERM_SESSION_ENDED" });
@@ -461,5 +351,134 @@ describe("term input queue — 사용자 제출 한 건(우편함 03)", () => {
     await r.settle();
     await done;
     expect(r.writes).toEqual(["본문", "⏎"]);
+  });
+});
+
+/**
+ * 에이전트 넣기 한 건(term 우편함 05b · 설계 05 «5.4 실행자 접점») — 두 쓰기 직전의 비동기 관찰(inspect)을 큐가 같은 항목을 쥔 채 기다린다.
+ * 관찰이 끝나면 다음 양보 없이 check → write. 관찰 실패는 본문 전이면 미실행(0바이트·새 잠금 없음), 본문 뒤면 partial(Enter 0·잠금).
+ */
+describe("term input queue — 에이전트 넣기 한 건(우편함 05b)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** 손으로 푸는 관찰 — resolve/reject 를 시험이 쥔다. */
+  function gate() {
+    const calls: { resolve: () => void; reject: (error: unknown) => void }[] = [];
+    const inspect = () => new Promise<void>((resolve, reject) => calls.push({ resolve, reject }));
+    return { calls, inspect };
+  }
+
+  function agentOf(r: ReturnType<typeof rig>, body: string, body$: ReturnType<typeof gate>, enter$: ReturnType<typeof gate>, checks: string[] = []) {
+    return r.queue.submit({
+      bytes: Buffer.byteLength(body), settle: true, submit: true, source: {}, valid: () => true,
+      inspect: body$.inspect,
+      check: () => checks.push("body"),
+      write: () => r.writes.push(body),
+      enter: { inspect: enter$.inspect, check: () => checks.push("enter"), write: () => r.writes.push("⏎") },
+    });
+  }
+
+  it("관찰을 기다리는 동안 항목을 쥔다 — 그 사이 온 날것 키는 Enter 뒤 · 관찰이 끝나면 곧바로 check → write · 본문·Enter 각 한 번", async () => {
+    const r = rig();
+    const [body$, enter$] = [gate(), gate()];
+    const checks: string[] = [];
+    const done = agentOf(r, "<<<{}>>>", body$, enter$, checks);
+    await r.settle();
+    expect(body$.calls).toHaveLength(1);
+    const raw = r.user("x", false, {});
+    await r.settle();
+    expect(r.writes).toEqual([]);
+    body$.calls[0]!.resolve();
+    await r.settle();
+    expect(checks).toEqual(["body"]);
+    expect(r.writes).toEqual(["<<<{}>>>"]);
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
+    await r.settle();
+    expect(enter$.calls).toHaveLength(1);
+    expect(r.writes, "Enter 관찰 전에는 Enter 0").toEqual(["<<<{}>>>"]);
+    enter$.calls[0]!.resolve();
+    await r.settle();
+    await done;
+    await raw;
+    expect(checks).toEqual(["body", "enter"]);
+    expect(r.writes).toEqual(["<<<{}>>>", "⏎", "x"]);
+  });
+
+  it("본문 전 관찰 실패 → 미실행(0바이트) · 새 잠금 없음 · 뒤의 입력은 그대로", async () => {
+    const r = rig();
+    const [body$, enter$] = [gate(), gate()];
+    const done = agentOf(r, "본문", body$, enter$);
+    const next = r.user("k", true, {});
+    await r.settle();
+    body$.calls[0]!.reject(new Error("not in front"));
+    await expect(done).rejects.toThrow("not in front");
+    await r.settle();
+    await next;
+    expect(r.writes).toEqual(["k"]);
+    expect(r.queue.screenCheck()).toEqual({ no: 0, needed: false });
+  });
+
+  it("Enter 전 관찰 실패 → TERM_SUBMIT_PARTIAL(Enter 0) · 화면 확인 잠금 · 기다리던 입력은 미실행 거절", async () => {
+    const r = rig();
+    const [body$, enter$] = [gate(), gate()];
+    const done = agentOf(r, "본문", body$, enter$);
+    await r.settle();
+    body$.calls[0]!.resolve();
+    await r.settle();
+    const waiting = r.user("⏎(B)", true, {});
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
+    await r.settle();
+    enter$.calls[0]!.reject(new Error("shell in front"));
+    await expect(done).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
+    await expect(waiting).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    expect(r.writes).toEqual(["본문"]);
+    expect(r.queue.screenCheck()).toEqual({ no: 1, needed: true });
+  });
+
+  it("관찰 중 세션 끝 — 본문 전이면 TERM_SESSION_ENDED(0바이트) · 본문 뒤면 TERM_SUBMIT_PARTIAL · 늦게 풀린 관찰은 아무것도 쓰지 않는다", async () => {
+    const before = rig();
+    const [b1, e1] = [gate(), gate()];
+    const cut = agentOf(before, "본문", b1, e1);
+    await before.settle();
+    before.queue.close();
+    b1.calls[0]!.resolve();
+    await before.settle();
+    await expect(cut).rejects.toMatchObject({ code: "TERM_SESSION_ENDED" });
+    expect(before.writes).toEqual([]);
+
+    const after = rig();
+    const [b2, e2] = [gate(), gate()];
+    const half = agentOf(after, "본문", b2, e2);
+    await after.settle();
+    b2.calls[0]!.resolve();
+    await after.settle();
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
+    await after.settle();
+    after.queue.close();
+    e2.calls[0]!.resolve();
+    await after.settle();
+    await expect(half).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
+    expect(after.writes).toEqual(["본문"]);
+  });
+
+  it("관찰 중 보낸 연결이 끊김 — 본문 전이면 미실행 · 본문 뒤면 끝까지(받은 한 건은 원래 인스턴스에서)", async () => {
+    const r = rig();
+    const source = {};
+    const [body$, enter$] = [gate(), gate()];
+    const done = r.queue.submit({
+      bytes: 1, settle: true, submit: true, source, valid: () => true, inspect: body$.inspect, write: () => r.writes.push("본문"),
+      enter: { inspect: enter$.inspect, check: () => undefined, write: () => r.writes.push("⏎") },
+    });
+    await r.settle();
+    r.queue.cancel(source);
+    body$.calls[0]!.resolve();
+    await r.settle();
+    await expect(done).rejects.toMatchObject({ code: "TERM_INPUT_CANCELLED" });
+    expect(r.writes).toEqual([]);
   });
 });
