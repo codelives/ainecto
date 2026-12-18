@@ -556,6 +556,12 @@ function parseGlobalArgs(argv: string[]): GlobalArgs {
       result.positionals.push(...argv.slice(index));
       break;
     }
+    // ★term 의 하위 명령은 자기 옵션을 스스로 읽는다(splitArgs) — `term rules show --role main`·`term mail dispatch --version 3` 의
+    //   --role·--version 을 여기서 먹으면 사용법 오류이거나 CLI 판만 찍힌다(0.21.0 실물 확인). term 뒤에서 전역이 읽는 것은 --json·--help 뿐.
+    if (result.positionals[0] === "term" && arg !== "--json" && arg !== "--help" && arg !== "-h") {
+      result.positionals.push(arg);
+      continue;
+    }
     if (arg === "--env") {
       result.env = assertEnv(requireValue(arg, argv[++index]));
     } else if (arg === "--endpoint") {
