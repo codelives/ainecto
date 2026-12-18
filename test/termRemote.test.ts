@@ -13,6 +13,8 @@ import { CALL_TIMEOUT_MS, IMAGE_KEEP_MS, RETRY_MAX_MS, RETRY_MIN_MS, retryWait }
 import { endedThatFit, listing } from "../src/core/term/remoteSessions";
 import { RemoteViewer } from "../src/core/term/remoteViewer";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
+import { pasteBytes } from "../src/core/term/keys";
+import { AUTO_MODE, CLAUDE_PROMPT, claudeIdle } from "./fixtures/fullScreenPrompts";
 import { FakeWeb, WebChannel, type Crud, type OpenedFrame } from "./support/fakeWeb";
 import { loadPcKeys } from "../src/core/pc/pcKeys";
 import type { RequestRelay } from "../src/core/pc/pcPairRelay";
@@ -615,6 +617,48 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     await until(() => tab.closedReason() !== undefined, "old web input refused");
     await sleep(300);
     expect(readFileSync(out, "utf8"), "번호 없는 구형 입력은 쓰지 않는다").toBe("abcdz");
+    run.stop.abort();
+    await run.done;
+  }, LONG);
+
+  it("전체 화면 입력란(0.21.1 웹 보내기 03) — Claude 대체 화면의 빈 입력란이면 웹 제출 written(본문+Enter) · 빈 제출은 not-sent(Enter 0) · 승인 메뉴가 보이면 not-sent(0바이트)", async () => {
+    const paste = pasteBytes("BODY", true);
+    const screen = (name: string, text: string): string => {
+      const path = join(rig.home, `${name}.screen`);
+      writeFileSync(path, text);
+      return path;
+    };
+    const idle = "printf '\\033]7501;state=idle\\007'";
+    const outA = join(rig.home, "got-full");
+    const outB = join(rig.home, "got-menu");
+    const blank = screen("blank", claudeIdle(AUTO_MODE));
+    const draft = screen("draft", claudeIdle(AUTO_MODE, {}, `${CLAUDE_PROMPT}BODY`, 6));
+    const menu = screen("menu", claudeIdle(AUTO_MODE, { 14: "❯ 1. Yes", 15: "  2. No", 17: "Esc to cancel · Tab to amend" }));
+    await ok("term", "new", "a", "--", "/bin/sh", "-c",
+      `stty raw -echo; cat '${blank}'; ${idle}; head -c ${Buffer.byteLength(paste)} > '${outA}'; cat '${draft}'; cat >> '${outA}'`);
+    await ok("term", "new", "b", "--", "/bin/sh", "-c", `stty raw -echo; cat '${menu}'; ${idle}; cat > '${outB}'`);
+    fake.features = ["submitV1"];
+    const browser = await web();
+    const run = start();
+    await until(() => fake.submitV1 === true, "submitV1 in sessions");
+    const channel = await browser.connect();
+    channel.watch("a", "b");
+    const a = await frameWhere(channel, "a", (frame) => frame.check !== undefined && lines(frame.text).some((line) => line.includes("auto mode on")), "frame a");
+    const b = await frameWhere(channel, "b", (frame) => frame.check !== undefined && lines(frame.text).some((line) => line.includes("auto mode on")), "frame b");
+    const sent = await channel.submit("a", a.instance, ["BODY"], { check: a.check!.no });
+    await until(async () => (await channel.answer(sent)) !== undefined, "submit answer");
+    expect((await channel.answer(sent))?.sealed).toMatchObject({ kind: "submit", ok: true, result: { outcome: "written" } });
+    await until(() => readFileSync(outA, "utf8") === `${paste}\r`, "body and one Enter");
+    const empty = await channel.submit("a", a.instance, [], { check: a.check!.no });
+    await until(async () => (await channel.answer(empty)) !== undefined, "empty answer");
+    expect((await channel.answer(empty))?.sealed).toMatchObject({ kind: "submit", ok: false, result: { outcome: "not-sent" } });
+    const refused = await channel.submit("b", b.instance, ["BODY"], { check: b.check!.no });
+    await until(async () => (await channel.answer(refused)) !== undefined, "menu answer");
+    expect((await channel.answer(refused))?.sealed).toMatchObject({ kind: "submit", ok: false, result: { outcome: "not-sent" } });
+    await sleep(300);
+    expect(readFileSync(outA, "utf8"), "빈 제출은 Enter 를 쓰지 않았다").toBe(`${paste}\r`);
+    expect(existsSync(outB) ? readFileSync(outB, "utf8") : "", "승인 메뉴 화면에는 0바이트").toBe("");
+    expect(channel.closedReason()).toBeUndefined();
     run.stop.abort();
     await run.done;
   }, LONG);

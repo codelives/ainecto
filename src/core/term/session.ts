@@ -19,7 +19,7 @@ import type { SessionRole } from "./caller";
 import type { SessionKind, SessionOwner, TermEvent } from "./protocol";
 import type { TermRulesInfo } from "./termRules";
 import { QueryFilter, type BoundaryEvent } from "./queryFilter";
-import { FULL_TERMINAL_RESET, trackScreenFlags, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
+import { FULL_TERMINAL_RESET, trackScreenFlags, type PromptState, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
 
 /**
  * 세션 안 환경변수 — 에이전트가 «내가 누구인가»를 안다(설계 1-1 `identify` 행). 이름은 세션 수명 동안 바뀌지 않으므로
@@ -327,7 +327,7 @@ export class TermSession {
 
   /**
    * 웹 사용자 제출 한 건(term 우편함 03) — 조각마다 지금 모드의 붙여넣기 규칙을 적용해 한 번에 쓰고, 본문을 쓴 때부터 반영 대기 뒤 Enter 를 따로 쓴다.
-   * 그 사이 다른 입력은 끼지 않는다(입력 실행자). 조각이 없으면 Enter 한 번. ★로컬에 붙은 화면이 있으면 쓰기 전에 거절 · 어느 id 든 blocked 면
+   * 그 사이 다른 입력은 끼지 않는다(입력 실행자). 조각이 없으면 보고 없는 일반 화면 셸에만 Enter 한 번(0.21.1). ★로컬에 붙은 화면이 있으면 쓰기 전에 거절 · 어느 id 든 blocked 면
    * 지연 Enter 가 붙는 제출은 본문 전에 거절하고, 본문 뒤 Enter 직전에 다시 봐서 붙음·차단이면 Enter 를 쓰지 않는다(partial).
    * ★상태를 보고하는 앱이면 입력칸도 본다(입력 큐 설계 «4» 4·5) — 본문 전에는 빈칸이어야(직접 친 초안·판정 불가면 미실행), 본문 뒤에는 입력칸이
    * 그대로 판정돼야(대체 화면·대화상자 등 판정 불가면 partial). 붙여넣기 표시가 원문과 같은지는 보지 않는다. 보고 없는 셸은 보지 않는다.
@@ -336,7 +336,7 @@ export class TermSession {
     const enter = (): void => this.writeEnter();
     const bytes = parts.reduce((sum, part) => sum + Buffer.byteLength(part, "utf8"), 0);
     if (parts.length === 0) {
-      return this.queue.submit({ ...origin, bytes, settle: true, submit: true, check: () => this.submitReady(false), write: enter });
+      return this.queue.submit({ ...origin, bytes, settle: true, submit: true, check: () => this.emptySubmitReady(), write: enter });
     }
     /** 본문을 쓴 때의 상태 판본·화면 크기 — Enter 직전에 같아야 한다(그 사이 일시 차단·오류·앱 전환·셸 복귀·리셋·크기 변경이면 partial). */
     let written: string | undefined;
@@ -357,7 +357,7 @@ export class TermSession {
           if (shape() !== written) {
             throw new TermError("TERM_SUBMIT_CHANGED", "the app state or screen changed after the text was typed");
           }
-          if (this.status.reporting() && this.compute().prompt(this.view()) === "unknown") {
+          if (this.status.reporting() && this.promptState() === "unknown") {
             throw new TermError("TERM_SUBMIT_CHANGED", "the app's input box is no longer on the screen after the text was typed");
           }
         },
@@ -708,13 +708,30 @@ export class TermSession {
       throw new TermError("TERM_SUBMIT_UNVERIFIED", "The app state on this session could not be confirmed (it was reset); type on the screen directly. Nothing was sent.");
     }
     if (!this.status.reporting()) return;
-    const prompt = this.compute().prompt(this.view());
+    const prompt = this.promptState();
     if (prompt === "draft") {
       throw new TermError("TERM_SUBMIT_DRAFT", "The app's input box already has text typed into it; finish or clear it on the screen first. Nothing was sent.");
     }
     if (prompt === "unknown") {
-      throw new TermError("TERM_SUBMIT_UNVERIFIED", "The app's input box could not be found on the screen; type on the screen directly. Nothing was sent.");
+      throw noInputBox();
     }
+  }
+
+  /**
+   * 빈 제출(Enter 한 번)을 지금 써도 되나(0.21.1 · 설계 «6» 4) — 상태를 보고하는 앱·상태를 잃은 앱·대체 화면에는 쓰지 않는다
+   * (승인 메뉴에 Enter 가 들어가는 것을 막는다 — 사람이 화면을 보고 누르는 직접 키는 그대로). 보고 없는 일반 화면 셸만 기존대로 Enter 한 번.
+   */
+  private emptySubmitReady(): void {
+    this.submitReady(false);
+    if (this.status.reporting() || this.status.lost() || this.compute().modes(this.view()).altScreen) {
+      throw noInputBox();
+    }
+  }
+
+  /** 입력칸 판정 — 새 판독(대체 화면의 Claude·Codex 입력란까지)이 없는 옛 계산 모듈이면 옛 판독(대체 화면은 판정 불가)으로 닫는다. */
+  private promptState(): PromptState {
+    const module = this.compute();
+    return typeof module.inspectPrompt === "function" ? module.inspectPrompt(this.view()) : module.prompt(this.view());
   }
 
   /** 헤드리스 화면에 쓰는 곳은 여기 하나 — 덩어리마다 «헤드리스가 답하나»를 같은 순서로 줄 세운다. */
@@ -798,3 +815,7 @@ async function loadNodePty(): Promise<typeof import("node-pty")> {
   }
 }
 
+/** 입력칸을 확인하지 못한 웹 제출의 거절(본문 전 0바이트) — 빈 제출 거절도 같은 안내를 쓴다. */
+function noInputBox(): TermError {
+  return new TermError("TERM_SUBMIT_UNVERIFIED", "The app's input box could not be found on the screen; type on the screen directly. Nothing was sent.");
+}

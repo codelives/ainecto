@@ -1,6 +1,7 @@
 import type { Terminal } from "@xterm/headless";
 import { CLI_VERSION_LABEL } from "../version";
 import { keyBytes, pasteBytes } from "./keys";
+import { fullScreenPromptState } from "./promptBox";
 import {
   clickCell, lineHash, mouseEncoding, promptState, screenLines, screenView, styledScreen, terminalResetSequence,
   type PromptState, type ReadRange, type ScreenFlags, type StyledScreen,
@@ -51,6 +52,8 @@ export interface ComputeCheck {
   paste?: { text: string; bytes: string };
   reset?: string;
   prompt?: PromptState;
+  /** {@link ComputeModule.inspectPrompt} 의 기댓값 — 그 함수가 없는 모듈이면 이 시험은 떨어진다. */
+  inspect?: PromptState;
 }
 
 export interface ComputeModule {
@@ -70,6 +73,11 @@ export interface ComputeModule {
   reset(view: ComputeView): string;
   /** 입력칸 판정(우편함 02) — 빈칸만 시스템 표시(inputQueue)의 후보. */
   prompt(view: ComputeView): PromptState;
+  /**
+   * 입력칸 판정(0.21.1 웹 보내기 03) — 일반 화면은 {@link prompt} 와 같은 규칙, 대체 화면은 Claude·Codex 가 그린 입력란만 판독(promptBox.ts).
+   * ★{@link prompt} 는 대체 화면에서 계속 판정 불가다(옛 holder 호환). 옛 모듈에는 이 함수가 없다 — holder 는 그때 {@link prompt} 로 닫는다.
+   */
+  inspectPrompt?(view: ComputeView): PromptState;
   checks: readonly ComputeCheck[];
 }
 
@@ -110,6 +118,10 @@ export const compute: ComputeModule = {
   reset: (view) => terminalResetSequence(view.terminal.modes, alternate(view)),
   prompt: (view) => promptState(
     styledScreen(view.terminal.buffer.active, view.terminal.rows, { scrollback: false }, view.flags.cursorVisible), alternate(view)),
+  inspectPrompt: (view) => {
+    const screen = styledScreen(view.terminal.buffer.active, view.terminal.rows, { scrollback: false }, view.flags.cursorVisible);
+    return alternate(view) ? fullScreenPromptState(screen, view.terminal.cols, view.terminal.rows) : promptState(screen, false);
+  },
   checks: [
     {
       name: "plain shell screen",
@@ -143,6 +155,24 @@ export const compute: ComputeModule = {
       rows: 6,
       output: `${"─".repeat(30)}\r\n❯ \x1b[38;5;240mTry "fix"\x1b[0m\r\n${"─".repeat(30)}\x1b[2;8H`,
       prompt: "draft",
+    },
+    {
+      // 0.21.1 — 대체 화면의 Claude 빈 입력란(화살표+NBSP · 상태 줄 · 모드 줄)은 새 판독만 빈칸, 옛 판독은 그대로 판정 불가.
+      name: "full-screen prompt box (blank)",
+      cols: 40,
+      rows: 6,
+      output: `\x1b[?1049h\x1b[2;1H${"─".repeat(40)}\r\n❯\u00a0\r\n${"─".repeat(40)}\r\nstatus\r\n⏵⏵ auto mode on (shift+tab to cycle)\x1b[3;3H`,
+      prompt: "unknown",
+      inspect: "blank",
+    },
+    {
+      // 승인 선택지가 위에 겹치면 뒤에 정상 입력란이 남아 있어도 판정 불가(P0).
+      name: "full-screen prompt box under a menu",
+      cols: 40,
+      rows: 6,
+      output: `\x1b[?1049h\x1b[1;1H❯ 1. Yes\r\n${"─".repeat(40)}\r\n❯\u00a0\r\n${"─".repeat(40)}\r\nstatus\r\n⏵⏵ auto mode on (shift+tab to cycle)\x1b[3;3H`,
+      prompt: "unknown",
+      inspect: "unknown",
     },
     {
       name: "full-screen app (cursor keys · bracketed paste · alternate)",
