@@ -1,6 +1,6 @@
 import { AGENT_PASTE_CLOSE, AGENT_PASTE_OPEN, encodeAgentData, evaluateAgentInput, foregroundOf, type AgentInputFacts, type Sight } from "../src/core/term/agentPaste";
 import { pasteBytes } from "../src/core/term/keys";
-import { walkForeground, parseDarwinProcesses, parseLinuxStat, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
+import { parseDarwinProcesses, parseLinuxStat, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
 
 /**
  * 에이전트 넣기(term 우편함 05b · 설계 _workspace/design/ainecto-term-mail-05-impl-design.md «5.2·5.3») — 순수 함수만.
@@ -10,14 +10,18 @@ import { walkForeground, parseDarwinProcesses, parseLinuxStat, type ForegroundPr
 /** 이 세션의 PTY 자식(셸이든 도구든 holder 가 띄운 것). */
 const PTY = 100;
 const proc = (pid: number, extra: Partial<TtyProcess> = {}): TtyProcess =>
-  ({ pid, ppid: PTY, pgid: pid, tpgid: pid, started: "Fri Dec 18 01:00:00 2026", exe: "claude", ...extra });
-/** 셸(PTY 자식) 아래 에이전트 200 이 전경. */
-const agentInFront = (agent: TtyProcess = proc(200, { tpgid: 200 })): ForegroundProbe =>
-  ({ ok: true, pty: proc(PTY, { ppid: 1, tpgid: agent.tpgid, exe: "zsh" }), chain: [agent, proc(PTY, { ppid: 1, tpgid: agent.tpgid, exe: "zsh" })] });
-const AGENT = foregroundOf(agentInFront(), PTY);
+  ({ pid, ppid: PTY, pgid: pid, tpgid: 200, started: "Fri Dec 18 01:00:00 2026", startedBy: 0, exe: "claude", ...extra });
+const shellRow = (tpgid = 200): TtyProcess => proc(PTY, { ppid: 1, tpgid, exe: "zsh" });
+/** 셸(PTY 자식) 아래 전경 그룹 200 — 기본은 에이전트 200 하나. 구성원을 바꿔 상황을 만든다. */
+const probeOf = (members: TtyProcess[] = [proc(200)], tpgid = 200): ForegroundProbe => ({ ok: true, rows: [shellRow(tpgid), ...members] });
+const front = (probe: ForegroundProbe): Sight => foregroundOf(probe, PTY);
+/** 루트 보고가 새로 시작된 시각 — 기본 구성원은 그보다 앞서 시작했다(startedBy 0). */
+const REPORTED = 10_000;
+const reportedBy = (sight: Sight): AgentInputFacts["identity"] => ({ reportedAt: REPORTED, sight });
+const AGENT = front(probeOf());
 
 const facts = (extra: Partial<AgentInputFacts> = {}): AgentInputFacts =>
-  ({ reporter: AGENT, now: AGENT, state: "idle", lost: false, troubled: false, ended: false, ...extra });
+  ({ identity: { reportedAt: REPORTED, sight: AGENT }, now: AGENT, state: "idle", lost: false, troubled: false, ended: false, ...extra });
 
 describe("한 줄 만들기(05b 전송)", () => {
   const hostile = "한글 <<<끝>>> 줄\r\n바꿈 \x1b[31m색 \x1b[201~가짜 끝 \u202e방향\u2066 \x7f\x9b";
@@ -45,59 +49,76 @@ describe("한 줄 만들기(05b 전송)", () => {
   });
 });
 
-describe("전경 관찰(OS 표 → 전경 그룹의 우두머리)", () => {
+describe("전경 관찰(OS 표 → 이 PTY 의 전경 그룹 구성원)", () => {
   it("macOS ps 줄 — pid·ppid·pgid·tpgid·생성 시각(5칸)·실행 이름(공백 포함)", () => {
     const table = parseDarwinProcesses([
       "  100     1   100   200 Fri Dec 18 01:00:00 2026     -zsh",
       "  200   100   200   200 Fri Dec 18 01:00:05 2026     /Applications/My App/agent",
       "garbage",
     ].join("\n"));
-    expect(table.get(200)).toEqual({ pid: 200, ppid: 100, pgid: 200, tpgid: 200, started: "Fri Dec 18 01:00:05 2026", exe: "/Applications/My App/agent" });
+    expect(table.get(200)).toEqual({ pid: 200, ppid: 100, pgid: 200, tpgid: 200, started: "Fri Dec 18 01:00:05 2026",
+      startedBy: Date.UTC(2026, 11, 18, 1, 0, 6), exe: "/Applications/My App/agent" });
     expect(table.size).toBe(2);
   });
 
   it("Linux /proc/<pid>/stat — 괄호 안 공백·괄호를 건너 pgrp·tpgid·시작 틱을 읽는다", () => {
     const stat = "200 (a) (b c) S 100 200 100 34816 200 4194304 1 2 3 4 5 6 7 8 20 0 1 0 98765 1 2";
-    expect(parseLinuxStat(stat, "/usr/bin/agent")).toEqual({ pid: 200, ppid: 100, pgid: 200, tpgid: 200, started: "98765", exe: "/usr/bin/agent" });
+    expect(parseLinuxStat(stat, "/usr/bin/agent")).toEqual({ pid: 200, ppid: 100, pgid: 200, tpgid: 200, started: "98765",
+      startedBy: Number.POSITIVE_INFINITY, exe: "/usr/bin/agent" });
+    // 부팅 1000초 + 98765틱/100 → 시작은 1987.65초 무렵 — 부팅 시각의 초 해상도까지 늦춰 상한 1988.66초.
+    expect(parseLinuxStat(stat, "/x", { bootSeconds: 1000, ticksPerSecond: 100 })?.startedBy).toBe(1_988_660);
     expect(parseLinuxStat("nonsense", "/x")).toBeUndefined();
   });
 
-  it("PTY 자식의 tpgid → 그 그룹 우두머리부터 PTY 자식까지 계보", async () => {
-    const rows = new Map([[PTY, proc(PTY, { ppid: 1, tpgid: 300 })], [300, proc(300, { ppid: 200, tpgid: 300 })], [200, proc(200, { tpgid: 300 })]]);
-    const probe = await walkForeground(async (pid) => rows.get(pid), PTY);
-    expect(probe).toMatchObject({ ok: true, chain: [{ pid: 300 }, { pid: 200 }, { pid: PTY }] });
-    expect(await walkForeground(async () => undefined, PTY)).toMatchObject({ ok: false });
+  it("PTY 자식의 tpgid 그룹 구성원 전부(pid 순) — 포장 아래 자식까지", () => {
+    const sight = front(probeOf([proc(201, { ppid: 200, pgid: 200, exe: "agent" }), proc(200, { exe: "sh" }), proc(300, { pgid: 300 })]));
+    expect(sight).toEqual({ ok: true, group: { group: 200, members: [
+      { pid: 200, started: "Fri Dec 18 01:00:00 2026", startedBy: 0, exe: "sh" }, { pid: 201, started: "Fri Dec 18 01:00:00 2026", startedBy: 0, exe: "agent" }] } });
   });
 
-  it("우두머리가 없음·다른 터미널·계보가 PTY 자식에 닿지 않음은 관찰 실패", () => {
-    expect(AGENT).toEqual({ ok: true, id: { pid: 200, started: "Fri Dec 18 01:00:00 2026", exe: "claude" } });
-    const pty = proc(PTY, { ppid: 1, tpgid: 200 });
-    expect(foregroundOf({ ok: true, pty, chain: [] }, PTY).ok).toBe(false);
-    expect(foregroundOf({ ok: true, pty, chain: [proc(200, { tpgid: 999 }), pty] }, PTY).ok).toBe(false);
-    expect(foregroundOf({ ok: true, pty, chain: [proc(200, { pgid: 1 }), pty] }, PTY).ok).toBe(false);
-    expect(foregroundOf({ ok: true, pty, chain: [proc(200, { ppid: 7 }), proc(7, { ppid: 1 })] }, PTY).ok).toBe(false);
-    expect(foregroundOf({ ok: false, reason: "ps failed" }, PTY)).toEqual({ ok: false, reason: "ps failed" });
+  it("구성원 없음·다른 터미널·실행 파일 못 읽음·계보가 PTY 자식에 닿지 않음·세션 프로세스 없음은 관찰 실패", () => {
+    expect(front(probeOf([])).ok).toBe(false);
+    expect(front(probeOf([proc(200, { tpgid: 999 })])).ok).toBe(false);
+    expect(front(probeOf([proc(200, { exe: "" })])).ok).toBe(false);
+    expect(front(probeOf([proc(200, { ppid: 7 }), proc(7, { ppid: 1, pgid: 7 })])).ok).toBe(false);
+    expect(front({ ok: true, rows: [proc(200)] }).ok).toBe(false);
+    expect(front({ ok: false, reason: "ps failed" })).toEqual({ ok: false, reason: "ps failed" });
   });
 });
 
 describe("넣기 직전 두 확인(05b) — 전경 에이전트인가 · 권한 확인을 기다리지 않는가", () => {
-  const front = (probe: ForegroundProbe): Sight => foregroundOf(probe, PTY);
-  const shell = front({ ok: true, pty: proc(PTY, { ppid: 1, exe: "zsh", tpgid: PTY }), chain: [proc(PTY, { ppid: 1, exe: "zsh", tpgid: PTY })] });
+  const shellInFront = front(probeOf([], PTY));
+  /** 포장(sh -c) 200 아래 에이전트 201 — 같은 그룹. */
+  const wrapped = front(probeOf([proc(200, { exe: "sh" }), proc(201, { ppid: 200, pgid: 200, exe: "agent" })]));
 
-  it("보고한 그 프로세스가 전경이고 상태가 idle·working·done 이면 통과 — working 은 거절 사유가 아니다", () => {
+  it("기록한 구성원이 모두 같은 전경 그룹에 있고 상태가 idle·working·done 이면 통과 — working 은 거절 사유가 아니다 · 늘어난 자식은 괜찮다", () => {
     for (const state of ["idle", "working", "done"] as const) expect(evaluateAgentInput(facts({ state }))).toEqual({ ok: true });
+    expect(evaluateAgentInput(facts({ now: front(probeOf([proc(200), proc(202, { ppid: 200, pgid: 200, exe: "mcp" })])) }))).toEqual({ ok: true });
+    expect(evaluateAgentInput(facts({ identity: reportedBy(wrapped), now: wrapped }))).toEqual({ ok: true });
+    expect(evaluateAgentInput(facts({ now: front(probeOf([proc(200, { startedBy: 10_900 })])), identity: reportedBy(front(probeOf([proc(200, { startedBy: 10_900 })]))) })),
+      "직접 띄운 빠른 에이전트(우두머리)는 보고와 같은 초에 시작해도 된다").toEqual({ ok: true });
   });
 
   it.each<[string, Partial<AgentInputFacts>, string]>([
-    ["셸 복귀(보고 뒤 셸이 전경)", { now: shell }, "TERM_AGENT_NOT_FRONT"],
-    ["셸로 연 세션의 셸 자체가 전경(남은 done)", { reporter: shell, now: shell, state: "done", shellRoot: PTY }, "TERM_AGENT_NOT_FRONT"],
-    ["종료(우두머리 없음)", { now: front({ ok: true, pty: proc(PTY, { ppid: 1, tpgid: 200 }), chain: [] }) }, "TERM_AGENT_NOT_FRONT"],
-    ["백그라운드(다른 그룹이 전경)", { now: front(agentInFront(proc(300, { tpgid: 300, exe: "vim" }))) }, "TERM_AGENT_NOT_FRONT"],
-    ["PID 재사용(생성 시각 다름)", { now: front(agentInFront(proc(200, { started: "Fri Dec 18 02:00:00 2026" }))) }, "TERM_AGENT_NOT_FRONT"],
-    ["실행 파일 교체(exec)", { now: front(agentInFront(proc(200, { exe: "other" }))) }, "TERM_AGENT_NOT_FRONT"],
+    ["셸 복귀(보고 뒤 셸이 전경)", { now: shellInFront }, "TERM_AGENT_NOT_FRONT"],
+    ["셸로 연 세션의 셸이 든 그룹이 신원(남은 done)", { identity: reportedBy(shellInFront), now: shellInFront, state: "done", shellRoot: PTY }, "TERM_AGENT_NOT_FRONT"],
+    ["셸로 연 세션 — 보고 때 셸이 전경이었다", { identity: reportedBy(front(probeOf([proc(PTY, { ppid: 1, pgid: 200, exe: "zsh" })]))), shellRoot: PTY }, "TERM_SUBMIT_UNVERIFIED"],
+    ["포장 아래 보고한 에이전트가 끝나고 같은 그룹의 다른 프로그램(cat)", { identity: reportedBy(wrapped),
+      now: front(probeOf([proc(200, { exe: "sh" }), proc(203, { ppid: 200, pgid: 200, exe: "cat" })])) }, "TERM_AGENT_NOT_FRONT"],
+    ["포장만 남은 그룹을 신원으로 본 뒤 보고 뒤에 시작한 cat 이 들어옴", { identity: reportedBy(front(probeOf([proc(200, { exe: "sh" })]))),
+      now: front(probeOf([proc(200, { exe: "sh" }), proc(203, { ppid: 200, pgid: 200, exe: "cat", startedBy: 10_500 })])) }, "TERM_AGENT_NOT_FRONT"],
+    ["보고와 같은 초(해상도 안 애매함)에 시작한 비우두머리 구성원 — 고정 때 이미 있었어도", { identity: reportedBy(front(probeOf([proc(200, { exe: "sh" }),
+      proc(203, { ppid: 200, pgid: 200, exe: "cat", startedBy: 10_900 })]))),
+      now: front(probeOf([proc(200, { exe: "sh" }), proc(203, { ppid: 200, pgid: 200, exe: "cat", startedBy: 10_900 })])) }, "TERM_AGENT_NOT_FRONT"],
+    ["시작 시각을 모름(Linux 시계 못 읽음 → Infinity)", { now: front(probeOf([proc(200), proc(202, { ppid: 200, pgid: 200, startedBy: Number.POSITIVE_INFINITY })])) },
+      "TERM_AGENT_NOT_FRONT"],
+    ["종료(구성원 없음)", { now: front(probeOf([])) }, "TERM_AGENT_NOT_FRONT"],
+    ["백그라운드(다른 그룹이 전경)", { now: front(probeOf([proc(300, { pgid: 300, tpgid: 300, exe: "vim" })], 300)) }, "TERM_AGENT_NOT_FRONT"],
+    ["PID 재사용(생성 시각 다름)", { now: front(probeOf([proc(200, { started: "Fri Dec 18 02:00:00 2026" })])) }, "TERM_AGENT_NOT_FRONT"],
+    ["실행 파일 교체(exec)", { now: front(probeOf([proc(200, { exe: "other" })])) }, "TERM_AGENT_NOT_FRONT"],
     ["관찰 실패", { now: { ok: false, reason: "ps failed" } }, "TERM_AGENT_NOT_FRONT"],
-    ["보고 때 전경을 못 봄", { reporter: { ok: false, reason: "ps failed" } }, "TERM_SUBMIT_UNVERIFIED"],
-    ["최초 미보고", { reporter: undefined, state: "unknown" }, "TERM_SUBMIT_UNVERIFIED"],
+    ["보고 때 전경을 못 봄", { identity: reportedBy({ ok: false, reason: "ps failed" }) }, "TERM_SUBMIT_UNVERIFIED"],
+    ["최초 미보고", { identity: undefined, state: "unknown" }, "TERM_SUBMIT_UNVERIFIED"],
     ["blocked(하위 id 포함 집계)", { state: "blocked" }, "TERM_SUBMIT_BLOCKED"],
     ["error", { state: "error" }, "TERM_SUBMIT_APP_ERROR"],
     ["clear·리셋으로 상태 모름", { state: "unknown" }, "TERM_SUBMIT_UNVERIFIED"],

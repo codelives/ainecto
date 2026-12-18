@@ -23,37 +23,69 @@ export function encodeAgentData(value: unknown): string {
   return `${AGENT_PASTE_OPEN}${json}${AGENT_PASTE_CLOSE}`;
 }
 
-/** 전경 그룹의 우두머리 — pid·생성 시점·실행 파일(macOS 실행 이름 · Linux /proc/<pid>/exe). 셋이 같아야 같은 프로세스다. */
+/** 프로세스 하나의 신원 — pid·생성 시점·실행 파일(macOS ps comm · Linux /proc/<pid>/exe). 셋이 같아야 같은 프로세스다. startedBy 는 시작 시각 상한(epoch ms). */
 export interface ForegroundId {
   pid: number;
   started: string;
+  startedBy: number;
   exe: string;
 }
 
+/** 이 PTY 의 전경 그룹과 그 안의 살아 있는 구성원 전부(pid 순). */
+export interface ForegroundGroup {
+  group: number;
+  members: ForegroundId[];
+}
+
 /** 한 번 본 전경 — 모르면 왜 모르는지 한 줄. */
-export type Sight = { ok: true; id: ForegroundId } | { ok: false; reason: string };
+export type Sight = { ok: true; group: ForegroundGroup } | { ok: false; reason: string };
 
 /**
- * OS 관찰(launch.foregroundChain) → 전경 우두머리. ★holder 가 등록한 PTY 자식에서 이어지는 계보만 인정한다 — 우두머리가 없거나(끝남·그룹만 남음),
- * 이 PTY 의 전경 그룹이 아니거나, 계보가 그 PTY 자식에 닿지 않으면 관찰 실패.
+ * OS 관찰(launch.foregroundProcesses) → 이 PTY 의 전경 그룹 구성원. ★holder 가 등록한 PTY 자식에서 이어지는 계보만 인정한다 —
+ * 구성원이 없거나, 다른 터미널의 전경이거나, 실행 파일을 못 읽었거나, 계보가 그 PTY 자식에 닿지 않는 구성원이 하나라도 있으면 관찰 실패.
  */
 export function foregroundOf(probe: ForegroundProbe, ptyPid: number): Sight {
   if (!probe.ok) return probe;
-  const group = probe.pty.tpgid;
-  const leader = probe.chain[0];
+  const table = new Map(probe.rows.map((row) => [row.pid, row]));
+  const pty = table.get(ptyPid);
+  if (!pty) return { ok: false, reason: `the session process ${ptyPid} is not running` };
+  const group = pty.tpgid;
   if (group <= 0) return { ok: false, reason: "the terminal has no foreground process group" };
-  if (!leader || leader.pid !== group) return { ok: false, reason: `the leader of the foreground group ${group} is not running` };
-  if (leader.pgid !== group || leader.tpgid !== group) return { ok: false, reason: `process ${leader.pid} is not in front of this terminal` };
-  if (probe.chain.at(-1)?.pid !== ptyPid) return { ok: false, reason: `process ${leader.pid} was not started from this session` };
-  return { ok: true, id: { pid: leader.pid, started: leader.started, exe: leader.exe } };
+  const members = probe.rows.filter((row) => row.pgid === group).sort((a, b) => a.pid - b.pid);
+  if (members.length === 0) return { ok: false, reason: `no process is left in the foreground group ${group}` };
+  for (const member of members) {
+    if (member.tpgid !== group) return { ok: false, reason: `process ${member.pid} is not in front of this terminal` };
+    if (member.exe === "") return { ok: false, reason: `the executable of process ${member.pid} could not be read` };
+    if (!descends(table, member.pid, ptyPid)) return { ok: false, reason: `process ${member.pid} was not started from this session` };
+  }
+  return { ok: true, group: { group, members: members.map(({ pid, started, startedBy, exe }) => ({ pid, started, startedBy, exe })) } };
+}
+
+/** 보고 세대의 신원 — 루트 보고가 새로 시작된 시각(epoch ms)과 그 뒤 한 번 본 전경 그룹·구성원. */
+export interface ReporterIdentity {
+  reportedAt: number;
+  sight: Sight;
+}
+
+/** pid 가 root 자신이거나 그 자손인가 — 표에 없는 부모·고리·pid 1 이하에서 멈춘다. */
+function descends(table: ReadonlyMap<number, { ppid: number }>, pid: number, root: number): boolean {
+  const seen = new Set<number>();
+  for (let current = pid; current > 1 && !seen.has(current); current = table.get(current)?.ppid ?? 0) {
+    if (current === root) return true;
+    seen.add(current);
+  }
+  return false;
 }
 
 export interface AgentInputFacts {
-  /** 마지막 상태 보고 때 본 전경 — 보고가 없으면 undefined. 보고한 «그 도구»의 신원이다. */
-  reporter: Sight | undefined;
+  /**
+   * 보고한 도구의 신원 — 루트 보고가 새로 시작될 때(보고 세대의 시작) 한 번 본 전경 그룹과 그때 살아 있던 구성원. 같은 세대 안의 상태 변화로는 다시 정하지 않는다.
+   * Enter 직전에는 본문 때 쓴 그 신원을 그대로 넘긴다. 보고가 없으면 undefined.
+   */
+  identity: ReporterIdentity | undefined;
   /** 지금 전경. */
   now: Sight;
-  /** 셸로 연 세션(명령 없음)의 PTY 자식 pid — 그 셸 자신은 에이전트가 아니다. 명령으로 연 세션은 undefined. */
+  /** 셸로 연 세션(명령 없음)의 PTY 자식 pid — 그 셸이 든 그룹은 신원이 될 수 없다. 명령으로 연 세션은 undefined. */
   shellRoot?: number;
   /** OSC 7501 집계(ProgramStatus.agentState — 어느 id 든 blocked 면 blocked). */
   state: AgentState;
@@ -66,18 +98,30 @@ export interface AgentInputFacts {
 
 export type AgentVerdict = { ok: true } | { ok: false; code: string; why: string };
 
-/** 넣기 직전 두 확인 — 통과면 ok. 거절 코드는 03 사용자 제출과 같은 뜻이면 같은 코드를 쓴다. 순수 함수. */
+/**
+ * 넣기 직전 두 확인 — 통과면 ok. ★헷갈리면 거절한다: 신원으로 기록한 구성원이 하나라도 지금 같은 전경 그룹에 없으면(끝남·백그라운드·PID 재사용·exec 교체·
+ * 다른 그룹) 거절. 구성원이 늘어난 것(도구가 띄운 자식)은 거절 사유가 아니다. 거절 코드는 03 사용자 제출과 같은 뜻이면 같은 코드. 순수 함수.
+ */
 export function evaluateAgentInput(facts: AgentInputFacts): AgentVerdict {
   if (facts.ended) return { ok: false, code: "TERM_SESSION_ENDED", why: "the session ended" };
   if (!facts.now.ok) return { ok: false, code: "TERM_AGENT_NOT_FRONT", why: `the program in front could not be seen (${facts.now.reason})` };
-  if (facts.shellRoot !== undefined && facts.now.id.pid === facts.shellRoot) {
-    return { ok: false, code: "TERM_AGENT_NOT_FRONT", why: "the session's shell is in front, not an agent" };
+  const shell = (sight: ForegroundGroup): boolean => facts.shellRoot !== undefined && sight.members.some((member) => member.pid === facts.shellRoot);
+  if (shell(facts.now.group)) return { ok: false, code: "TERM_AGENT_NOT_FRONT", why: "the session's shell is in front, not an agent" };
+  if (!facts.identity) return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: "no app on this session reported its state" };
+  const { reportedAt, sight: reported } = facts.identity;
+  if (!reported.ok) return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: `the program that reported its state could not be seen (${reported.reason})` };
+  if (shell(reported.group)) return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: "the session's shell was in front when the app reported its state" };
+  const [was, now] = [reported.group, facts.now.group];
+  const missing = was.members.find((member) => !now.members.some((alive) => alive.pid === member.pid && alive.started === member.started && alive.exe === member.exe));
+  if (was.group !== now.group || missing) {
+    return { ok: false, code: "TERM_AGENT_NOT_FRONT",
+      why: "the program in front is not the one that reported its state (part of it exited, went to the background or was replaced)" };
   }
-  if (!facts.reporter) return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: "no app on this session reported its state" };
-  if (!facts.reporter.ok) return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: `the program that reported its state could not be seen (${facts.reporter.reason})` };
-  const [was, now] = [facts.reporter.id, facts.now.id];
-  if (was.pid !== now.pid || was.started !== now.started || was.exe !== now.exe) {
-    return { ok: false, code: "TERM_AGENT_NOT_FRONT", why: "the program in front is not the one that reported its state (it exited, went to the background or was replaced)" };
+  // ★OSC 는 누가 냈는지 모른다 — 보고 뒤에 그룹에 들어왔을 수 있는 구성원(해상도 안 애매함 포함)이 있으면, 보고한 프로그램이 끝나고 같은 그룹의 다른
+  //   프로그램(포장 아래 cat 등)이 남았을 수 있다. 우두머리는 그룹을 만든 프로세스라 늦게 든 손님일 수 없다.
+  const late = now.members.find((member) => member.pid !== now.group && member.startedBy > reportedAt);
+  if (late) {
+    return { ok: false, code: "TERM_AGENT_NOT_FRONT", why: `process ${late.pid} may have joined the program in front after the app reported, so it cannot be told apart` };
   }
   if (facts.troubled) return { ok: false, code: "TERM_SUBMIT_CHANGED", why: "the app asked for an answer or lost its state while this was being checked" };
   if (facts.state === "blocked") return { ok: false, code: "TERM_SUBMIT_BLOCKED", why: "the app is waiting for an answer" };

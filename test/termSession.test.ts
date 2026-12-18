@@ -7,7 +7,7 @@ import type { TermEvent } from "../src/core/term/protocol";
 import { encodeAgentData, foregroundOf } from "../src/core/term/agentPaste";
 import { pasteBytes } from "../src/core/term/keys";
 import { Mailbox } from "../src/core/term/mailbox";
-import { foregroundChain, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
+import { foregroundProcesses, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
 import { TermSession, type SessionSink } from "../src/core/term/session";
 
 /** 세션 하나를 데몬 없이 직접 — 진짜 PTY + 헤드리스 화면 + 직렬화(설계 2-2·2-3). */
@@ -346,7 +346,7 @@ describe("TermSession (real PTY)", () => {
 /**
  * 우편 넣기(term 우편함 05b · 설계 05 «5.3·5.4»·«8 시험 계획» 전송·전경·대화상자·미확정 줄) — 진짜 PTY 에 가짜 전경 관찰을 끼운다.
  * PTY 의 /bin/sh 가 «에이전트»다(상태 보고는 스크립트의 printf). 전경은 시험이 정한다 — 본문이 파일에 닿기 전/후로 바꿔 두 쓰기 직전을 각각 재현한다.
- * 실기 전경(tcgetpgrp) 관찰은 launch.foregroundChain 을 셸 PTY 의 sleep 으로 따로 본다(맨 아래).
+ * 실기 전경(tcgetpgrp) 관찰은 launch.foregroundProcesses 을 셸 PTY 의 sleep 으로 따로 본다(맨 아래).
  */
 describe("TermSession — 우편 넣기(05b)", () => {
   const BODY = "한글 <<<가짜 시작 >>>가짜 끝\r\n줄 \x1b[31m색 \x1b[201~붙여넣기 끝 \u202e방향";
@@ -354,19 +354,20 @@ describe("TermSession — 우편 넣기(05b)", () => {
   const PASTE = pasteBytes(LINE, true);
   const PASTE_BYTES = Buffer.byteLength(PASTE, "utf8");
   const IDLE = "printf '\\033]7501;state=idle\\007'";
+  const READY = "printf READY";
 
   type Front = "agent" | "shell" | "exit" | "background" | "pid-reuse" | "exe-swap" | "probe-failed";
-  /** 가짜 전경 — 우두머리 신원을 바꿔 여섯 상황을 만든다. PTY 자식(pid)이 에이전트. */
+  /** 가짜 전경 — 전경 그룹 구성원을 바꿔 여섯 상황을 만든다. PTY 자식(pid)이 에이전트(명령으로 연 세션). */
   function probeOf(pid: number, front: Front): ForegroundProbe {
-    const row = (extra: Partial<TtyProcess>): TtyProcess => ({ pid, ppid: 1, pgid: pid, tpgid: pid, started: "T0", exe: "agent", ...extra });
-    const child = (extra: Partial<TtyProcess>): TtyProcess => row({ pid: pid + 1, ppid: pid, pgid: pid + 1, tpgid: pid + 1, ...extra });
+    const row = (extra: Partial<TtyProcess>): TtyProcess => ({ pid, ppid: 1, pgid: pid, tpgid: pid, started: "T0", startedBy: 0, exe: "agent", ...extra });
+    const other = (exe: string): TtyProcess => row({ pid: pid + 1, ppid: pid, pgid: pid + 1, tpgid: pid + 1, exe });
     switch (front) {
-      case "agent": return { ok: true, pty: row({}), chain: [row({})] };
-      case "shell": return { ok: true, pty: row({ tpgid: pid + 1 }), chain: [child({ exe: "sh" }), row({ tpgid: pid + 1 })] };
-      case "exit": return { ok: true, pty: row({ tpgid: pid + 1 }), chain: [] };
-      case "background": return { ok: true, pty: row({ tpgid: pid + 1 }), chain: [child({ exe: "vim" }), row({ tpgid: pid + 1 })] };
-      case "pid-reuse": return { ok: true, pty: row({ started: "T1" }), chain: [row({ started: "T1" })] };
-      case "exe-swap": return { ok: true, pty: row({ exe: "other" }), chain: [row({ exe: "other" })] };
+      case "agent": return { ok: true, rows: [row({})] };
+      case "shell": return { ok: true, rows: [row({ tpgid: pid + 1 }), other("sh")] };
+      case "exit": return { ok: true, rows: [row({ tpgid: pid + 1 })] };
+      case "background": return { ok: true, rows: [row({ tpgid: pid + 1 }), other("vim")] };
+      case "pid-reuse": return { ok: true, rows: [row({ started: "T1" })] };
+      case "exe-swap": return { ok: true, rows: [row({ exe: "other" })] };
       case "probe-failed": return { ok: false, reason: "ps failed" };
     }
   }
@@ -453,11 +454,20 @@ describe("TermSession — 우편 넣기(05b)", () => {
     ]));
     for (const { rig } of runs) await until(() => rig.session.info().agentState === "idle", "idle report");
     // 보고 때 전경(에이전트)을 고정한 뒤 — 본문 전 케이스는 이미 전경이 바뀌어 있다.
+    // 관찰 1 — 본문을 받은 A 가 끝나고 다른 프로그램 B 가 done 을 보고해도 Enter 는 본문 때 신원과 비교한다(B 로 가지 않는다).
+    const handover = await agentSession(dir, "handover", `stty raw -echo; ${IDLE}; head -c ${PASTE_BYTES} > OUT; printf '\\033]7501;state=done\\007'; cat >> OUT`,
+      ({ written }) => (written ? "background" : "agent"));
+    await until(() => handover.session.info().agentState === "idle", "idle report");
+    handover.mail(BODY);
+    const handed = handover.insert("op");
     const results = await Promise.all(runs.map(async ({ rig }) => {
       rig.mail(BODY);
       return await rig.insert("op");
     }));
+    expect(await handed).toMatchObject({ result: "partial" });
     await sleep(500);
+    expect(await handover.got()).toBe(PASTE);
+    handover.session.kill();
     for (const [index, { rig, front, at }] of runs.entries()) {
       const label = `${front} before ${at}`;
       if (at === "body") {
@@ -499,12 +509,13 @@ describe("TermSession — 우편 넣기(05b)", () => {
     };
     const runs = await Promise.all([
       ...Object.entries(before).map(async ([name, setup]) =>
-        ({ name: `before-${name}`, rig: await agentSession(dir, `before-${name}`, `stty raw -echo; ${setup}; cat > OUT`), want: "not-sent" })),
+        ({ name: `before-${name}`, rig: await agentSession(dir, `before-${name}`, `stty raw -echo; ${setup}; ${READY}; cat > OUT`), want: "not-sent" })),
       ...Object.entries(after).map(async ([name, change]) =>
-        ({ name: `after-${name}`, rig: await agentSession(dir, `after-${name}`, `stty raw -echo; ${IDLE}; head -c ${PASTE_BYTES} > OUT; ${change}; cat >> OUT`), want: "partial" })),
-      { name: "working", rig: await agentSession(dir, "working", `stty raw -echo; ${osc("state=working")}; cat > OUT`), want: "submitted" },
+        ({ name: `after-${name}`, rig: await agentSession(dir, `after-${name}`, `stty raw -echo; ${IDLE}; ${READY}; head -c ${PASTE_BYTES} > OUT; ${change}; cat >> OUT`), want: "partial" })),
+      { name: "working", rig: await agentSession(dir, "working", `stty raw -echo; ${osc("state=working")}; ${READY}; cat > OUT`), want: "submitted" },
     ]);
-    await sleep(800);
+    // 준비 표지가 화면에 보일 때까지 — 그 앞의 상태 보고는 모두 처리됐다(부하에서 고정 대기 대신).
+    for (const { name, rig } of runs) await until(async () => (await rig.session.read({ scrollback: false })).join("").includes("READY"), `${name} ready`);
     const results = await Promise.all(runs.map(async ({ rig }) => {
       rig.mail(BODY);
       return await rig.insert("op");
@@ -521,7 +532,7 @@ describe("TermSession — 우편 넣기(05b)", () => {
 });
 
 /**
- * 실기 전경 관찰(05b) — 가짜 PTY 시험과 따로, 셸 PTY 에서 무해한 sleep 으로 OS 의 전경 그룹을 읽는다(launch.foregroundChain · Linux 는 같은 코드가 /proc 를 읽는다).
+ * 실기 전경 관찰(05b) — 가짜 PTY 시험과 따로, 셸 PTY 에서 무해한 sleep 으로 OS 의 전경 그룹을 읽는다(launch.foregroundProcesses · Linux 는 같은 코드가 /proc 를 읽는다).
  * 셸 → sleep 이 전경 → 끝나면 셸 · 백그라운드 sleep 은 전경이 아니다. Windows 는 확인 수단이 없어 «확인 불가»여야 한다.
  */
 describe.skipIf(process.platform === "win32")("TermSession — 실기 전경 관찰(05b)", () => {
@@ -529,31 +540,100 @@ describe.skipIf(process.platform === "win32")("TermSession — 실기 전경 관
     const session = await TermSession.start(
       { name: "front", cwd: await realpath(tmpdir()), command: ["/bin/sh"], env: ENV, createdAt: new Date().toISOString() }, () => undefined);
     const pid = session.info().pid;
-    const front = async () => foregroundOf(await foregroundChain(pid, 10_000), pid);
+    const front = async () => foregroundOf(await foregroundProcesses(pid, 10_000), pid);
     await sleep(500);
-    expect(await front()).toMatchObject({ ok: true, id: { pid } });
+    const leader = async (): Promise<number | undefined> => {
+      const seen = await front();
+      return seen.ok ? seen.group.group : undefined;
+    };
+    expect(await leader()).toBe(pid);
 
     await session.send("sleep 2", false, ORIGIN);
     await session.key("enter", ORIGIN);
     let during: Awaited<ReturnType<typeof front>> | undefined;
     await until(async () => {
       during = await front();
-      return during.ok && during.id.pid !== pid;
+      return during.ok && during.group.group !== pid;
     }, "sleep in front");
-    expect(during).toMatchObject({ ok: true, id: { exe: expect.stringMatching(/sleep$/) } });
-    await until(async () => {
-      const after = await front();
-      return after.ok && after.id.pid === pid;
-    }, "shell back in front");
+    expect(during).toMatchObject({ ok: true, group: { members: [{ exe: expect.stringMatching(/sleep$/) }] } });
+    await until(async () => (await leader()) === pid, "shell back in front");
 
     await session.send("sleep 5 &", false, ORIGIN);
     await session.key("enter", ORIGIN);
     await sleep(500);
-    expect(await front(), "백그라운드 sleep 은 전경이 아니다").toMatchObject({ ok: true, id: { pid } });
+    expect(await leader(), "백그라운드 sleep 은 전경이 아니다").toBe(pid);
     session.kill();
   }, 30_000);
 
+  /**
+   * 검토 P0 재현(astra-term-mail-05b-review) — 진짜 OS 전경 관찰로. 에이전트가 상태를 보고하고 끝난 뒤 셸·같은 그룹의 다른 프로그램이 전경이면 넣지 않는다.
+   * 셸에 들어갈 수 있는 줄이라 본문은 구문 오류로만 끝나는 글이다(실행되는 명령 없음).
+   */
+  const SH_ENV = { ...ENV, SHELL: "/bin/sh" };
+  const idleThenDone = `sh -c 'printf "\\033]7501;state=idle\\007"; sleep 1; printf "\\033]7501;state=done\\007"'`;
+  async function shellRig(command: string[] | null) {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-agent-real-"));
+    const session = await TermSession.start({ name: "real", cwd: dir, command, env: SH_ENV, createdAt: new Date().toISOString() }, () => undefined);
+    const sender = new Mailbox("00000000-0000-4000-8000-0000000000cc", true);
+    const line = async (text: string): Promise<void> => {
+      await session.send(text, false, ORIGIN);
+      await session.key("enter", ORIGIN);
+    };
+    const insert = async () => {
+      sender.send(session.mailbox, { to: session.instance, seq: 1, type: "report", body: "보고" });
+      return await session.insertMail({ revision: session.mailbox.status().revision, checkNo: session.screenCheck().no, opId: "op" }, ORIGIN);
+    };
+    const pid = session.info().pid;
+    const shellInFront = async (): Promise<boolean> => {
+      const seen = foregroundOf(await foregroundProcesses(pid, 10_000), pid);
+      return seen.ok && seen.group.members.some((member) => member.pid === pid);
+    };
+    return { dir, session, line, insert, shellInFront };
+  }
+
+  it("P0-1 명령 세션 /bin/sh — 안에서 idle→done 보고 뒤 끝난 sh -c 대신 셸이 전경이면 넣지 않는다(0바이트)", async () => {
+    const r = await shellRig(["/bin/sh"]);
+    await sleep(300);
+    await r.line(idleThenDone);
+    await until(() => r.session.info().agentState === "done", "done report");
+    await until(r.shellInFront, "shell back in front");
+    expect(await r.insert()).toMatchObject({ result: "not-sent" });
+    await sleep(300);
+    expect((await r.session.read({ scrollback: true })).join("\n")).not.toContain("<<<");
+    r.session.kill();
+    await rm(r.dir, { recursive: true, force: true });
+  }, 30_000);
+
+  it("P0-1 셸 안 sh — 기본 셸 안에서 한 겹 더 띄운 sh 가 전경으로 돌아와도 넣지 않는다", async () => {
+    const r = await shellRig(null);
+    await sleep(300);
+    await r.line("/bin/sh");
+    await sleep(300);
+    await r.line(idleThenDone);
+    await until(() => r.session.info().agentState === "done", "done report");
+    await sleep(500);
+    expect(await r.insert()).toMatchObject({ result: "not-sent" });
+    await sleep(300);
+    expect((await r.session.read({ scrollback: true })).join("\n")).not.toContain("<<<");
+    r.session.kill();
+    await rm(r.dir, { recursive: true, force: true });
+  }, 30_000);
+
+  it("P0-2 sh -c 포장 — 보고한 안쪽 프로그램이 끝나고 같은 그룹의 cat 이 남으면 넣지 않는다(cat 0바이트)", async () => {
+    const r = await shellRig(null);
+    const out = join(r.dir, "W");
+    await sleep(300);
+    await r.line(`sh -c 'sh -c "printf \\"\\033]7501;state=idle\\007\\""; stty raw -echo; cat > ${out}'`);
+    await until(() => r.session.info().agentState === "idle", "idle report");
+    await sleep(500);
+    expect(await r.insert()).toMatchObject({ result: "not-sent" });
+    await sleep(300);
+    expect(await readFile(out, "utf8").catch(() => "")).toBe("");
+    r.session.kill();
+    await rm(r.dir, { recursive: true, force: true });
+  }, 30_000);
+
   it("Windows 처럼 수단이 없는 플랫폼은 확인 불가", async () => {
-    expect(await foregroundChain(process.pid, 10_000, "win32")).toMatchObject({ ok: false });
+    expect(await foregroundProcesses(process.pid, 10_000, "win32")).toMatchObject({ ok: false });
   });
 });

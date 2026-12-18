@@ -382,46 +382,29 @@ export interface TtyProcess {
   pgid: number;
   tpgid: number;
   started: string;
+  /** 이 프로세스가 «이 시각(epoch ms) 전에» 시작했다는 상한 — 생성 시점의 해상도(macOS 초 · Linux 부팅 시각 초)만큼 늦춰 잡는다. 모르면 Infinity. */
+  startedBy: number;
   exe: string;
 }
 
-/** PTY 자식의 줄과, 그 터미널 전경 그룹 우두머리부터 위로 PTY 자식(또는 끊긴 곳)까지의 계보. 모르면 사유. */
-export type ForegroundProbe = { ok: true; pty: TtyProcess; chain: TtyProcess[] } | { ok: false; reason: string };
+/** 프로세스 표(그 터미널 전경 그룹 구성원은 실행 파일까지 · 그 밖은 exe 가 빈 글). 모르면 사유. */
+export type ForegroundProbe = { ok: true; rows: TtyProcess[] } | { ok: false; reason: string };
 
 /**
  * 세션 PTY 의 지금 전경(term 우편함 05b · 설계 05 «5.3 ①») — 판정은 term/agentPaste.foregroundOf 가 한다. 여기는 OS 에서 읽기만.
  *   macOS : `ps -A -o pid=,ppid=,pgid=,tpgid=,lstart=,comm=`(UTC·C 로캘) — 실행 이름은 comm(인자 없음).
- *   Linux : `/proc/<pid>/stat` 의 pgrp·tpgid·시작 틱 + `/proc/<pid>/exe` — 프로세스를 띄우지 않는다.
+ *   Linux : `/proc/<pid>/stat` 의 pgrp·tpgid·시작 틱 + 전경 그룹 구성원의 `/proc/<pid>/exe` — 프로세스를 띄우지 않는다.
  *   그 밖(Windows ConPTY 등): 전경을 확인할 수단이 없다 → 실패(넣지 않는다).
  */
-export async function foregroundChain(ptyPid: number, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<ForegroundProbe> {
-  if (platform === "linux") return await walkForeground(linuxTtyProcess, ptyPid);
+export async function foregroundProcesses(ptyPid: number, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<ForegroundProbe> {
+  if (platform === "linux") return await linuxForeground(ptyPid);
   if (platform !== "darwin") return { ok: false, reason: `the foreground program cannot be checked on ${platform}` };
   const listed = await new Promise<Probe>((resolve) => {
     execFile("ps", ["-A", "-o", "pid=,ppid=,pgid=,tpgid=,lstart=,comm="], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, timeout: timeoutMs }, (error, stdout) => {
       resolve(error ? { ok: false, reason: `ps failed (${error.code ?? error.signal ?? "?"}${error.killed ? ", timed out" : ""})` } : { ok: true, text: String(stdout) });
     });
   });
-  if (!listed.ok) return listed;
-  const table = parseDarwinProcesses(listed.text);
-  return await walkForeground(async (pid) => table.get(pid), ptyPid);
-}
-
-/** PTY 자식의 tpgid → 그 그룹 우두머리부터 부모를 따라 PTY 자식까지(표에 없음·고리·pid 1 이하에서 멈춘다). 읽기만 넘겨받는다. */
-export async function walkForeground(read: (pid: number) => Promise<TtyProcess | undefined>, ptyPid: number): Promise<ForegroundProbe> {
-  const pty = await read(ptyPid);
-  if (!pty) return { ok: false, reason: `the session process ${ptyPid} is not running` };
-  const chain: TtyProcess[] = [];
-  const seen = new Set<number>();
-  for (let pid = pty.tpgid; pid > 1 && !seen.has(pid); ) {
-    seen.add(pid);
-    const row = pid === ptyPid ? pty : await read(pid);
-    if (!row) break;
-    chain.push(row);
-    if (pid === ptyPid) break;
-    pid = row.ppid;
-  }
-  return { ok: true, pty, chain };
+  return listed.ok ? { ok: true, rows: [...parseDarwinProcesses(listed.text).values()] } : listed;
 }
 
 /** macOS ps 줄(pid ppid pgid tpgid lstart 다섯 칸 실행 이름) → pid 별 줄. 모양이 틀린 줄은 뺀다. 순수 함수. */
@@ -430,28 +413,69 @@ export function parseDarwinProcesses(text: string): Map<number, TtyProcess> {
   for (const line of text.split("\n")) {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(\S(?:.*\S)?)\s*$/.exec(line);
     if (match) {
-      table.set(Number(match[1]), { pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), tpgid: Number(match[4]), started: match[5]!, exe: match[6]! });
+      table.set(Number(match[1]), { pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), tpgid: Number(match[4]), started: match[5]!,
+        startedBy: lstartBy(match[5]!), exe: match[6]! });
     }
   }
   return table;
 }
 
-/** Linux `/proc/<pid>/stat` 한 줄과 실행 파일 → 줄. 2번째 칸(comm)의 괄호·공백을 건너 마지막 «)» 뒤부터 센다. 모양이 틀리면 undefined. 순수 함수. */
-export function parseLinuxStat(stat: string, exe: string): TtyProcess | undefined {
+/** ps lstart(C 로캘·UTC «Fri Dec 18 01:39:59 2026») → 그 초가 끝나는 epoch ms. 못 읽으면 Infinity. */
+function lstartBy(lstart: string): number {
+  const match = /^\S+\s+(\S+)\s+(\d+)\s+(\d+):(\d+):(\d+)\s+(\d+)$/.exec(lstart);
+  const month = match ? "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(match[1]!) / 3 : -1;
+  if (!match || !Number.isInteger(month) || month < 0) return Number.POSITIVE_INFINITY;
+  return Date.UTC(Number(match[6]), month, Number(match[2]), Number(match[3]), Number(match[4]), Number(match[5])) + 1000;
+}
+
+/**
+ * Linux `/proc/<pid>/stat` 한 줄과 실행 파일 → 줄. 2번째 칸(comm)의 괄호·공백을 건너 마지막 «)» 뒤부터 센다. 모양이 틀리면 undefined. 순수 함수.
+ * `clock` — 부팅 시각(/proc/stat btime 초)과 초당 틱(getconf CLK_TCK). 없으면 시작 상한을 모른다(Infinity).
+ */
+export function parseLinuxStat(stat: string, exe: string, clock?: { bootSeconds: number; ticksPerSecond: number }): TtyProcess | undefined {
   const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
   const [pid, ppid, pgid, tpgid] = [Number.parseInt(stat, 10), Number(fields[1]), Number(fields[2]), Number(fields[5])];
   const started = fields[19];
   if (!stat.includes(")") || ![pid, ppid, pgid, tpgid].every(Number.isSafeInteger) || started === undefined || !/^\d+$/.test(started)) return undefined;
-  return { pid, ppid, pgid, tpgid, started, exe };
+  const startedBy = clock ? (clock.bootSeconds + 1) * 1000 + ((Number(started) + 1) * 1000) / clock.ticksPerSecond : Number.POSITIVE_INFINITY;
+  return { pid, ppid, pgid, tpgid, started, startedBy, exe };
 }
 
-async function linuxTtyProcess(pid: number): Promise<TtyProcess | undefined> {
+/** Linux 시작 틱을 시각으로 바꾸는 값 — 부팅 시각은 매번 읽고, 초당 틱은 이 프로세스에서 한 번 묻는다. 못 읽으면 undefined. */
+let ticksPerSecond: Promise<number | undefined> | undefined;
+async function linuxClock(): Promise<{ bootSeconds: number; ticksPerSecond: number } | undefined> {
+  ticksPerSecond ??= new Promise((resolve) => {
+    execFile("getconf", ["CLK_TCK"], (error, stdout) => {
+      const value = Number.parseInt(String(stdout).trim(), 10);
+      resolve(error || !Number.isSafeInteger(value) || value <= 0 ? undefined : value);
+    });
+  });
+  const [ticks, stat] = await Promise.all([ticksPerSecond, readFile("/proc/stat", "utf8").catch(() => "")]);
+  const boot = /^btime (\d+)$/m.exec(stat);
+  return ticks === undefined || !boot ? undefined : { bootSeconds: Number(boot[1]), ticksPerSecond: ticks };
+}
+
+/** Linux — 모든 /proc/<pid>/stat 을 읽고, PTY 자식의 전경 그룹 구성원만 실행 파일을 읽는다(못 읽으면 빈 글 — 판정은 관찰 실패). */
+async function linuxForeground(ptyPid: number): Promise<ForegroundProbe> {
+  let names: string[];
   try {
-    const [stat, exe] = await Promise.all([readFile(`/proc/${pid}/stat`, "utf8"), readlink(`/proc/${pid}/exe`)]);
-    return parseLinuxStat(stat, exe);
-  } catch {
-    return undefined;   // 끝났거나 읽을 수 없다 — 계보가 거기서 끊긴다(판정은 관찰 실패)
+    names = (await readdir("/proc")).filter((name) => /^\d+$/.test(name));
+  } catch (error) {
+    return { ok: false, reason: `cannot list /proc (${errorText(error)})` };
   }
+  const clock = await linuxClock();
+  const rows = (await Promise.all(names.map(async (name) => {
+    try {
+      return parseLinuxStat(await readFile(`/proc/${name}/stat`, "utf8"), "", clock);
+    } catch {
+      return undefined;   // 읽는 사이 끝났다
+    }
+  }))).filter((row): row is TtyProcess => row !== undefined);
+  const group = rows.find((row) => row.pid === ptyPid)?.tpgid;
+  await Promise.all(rows.filter((row) => row.pgid === group).map(async (row) => {
+    row.exe = await readlink(`/proc/${row.pid}/exe`).catch(() => "");
+  }));
+  return { ok: true, rows };
 }
 
 /**

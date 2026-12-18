@@ -5,8 +5,8 @@ import headless from "@xterm/headless";
 import type { SerializeAddon } from "@xterm/addon-serialize";
 import type { Terminal } from "@xterm/headless";
 import type { IPty } from "node-pty";
-import { defaultShellCommand, foregroundChain, planLaunch, type ForegroundProbe } from "../os/launch";
-import { evaluateAgentInput, foregroundOf, encodeAgentData, type Sight } from "./agentPaste";
+import { defaultShellCommand, foregroundProcesses, planLaunch, type ForegroundProbe } from "../os/launch";
+import { evaluateAgentInput, foregroundOf, encodeAgentData, type ReporterIdentity, type Sight } from "./agentPaste";
 import { compute as builtInCompute, type ComputeModule, type ComputeView, type ScreenModes } from "./compute";
 import { errorCode, TermError } from "./errors";
 import { InputQueue, type UserInput } from "./inputQueue";
@@ -62,9 +62,9 @@ const BUILT_IN_COMPUTE: SessionCompute = {
 /** 사용자 입력의 출처 — holder 의 연결 하나 · «아직 그 연결의 임대 세대인가»(입력 실행자가 쓰기 직전에 본다) · 남은 응답 기한. */
 export type InputOrigin = Pick<UserInput, "source" | "valid" | "remaining" | "checkNo">;
 
-/** 세션 PTY 의 전경을 OS 에서 읽는 곳(launch.foregroundChain) — 시험은 가짜를 넘긴다. */
+/** 세션 PTY 의 전경을 OS 에서 읽는 곳(launch.foregroundProcesses) — 시험은 가짜를 넘긴다. */
 export type ForegroundReader = (ptyPid: number) => Promise<ForegroundProbe>;
-const OS_FOREGROUND: ForegroundReader = (ptyPid) => foregroundChain(ptyPid, DAEMON_RESPONSE_TIMEOUT_MS);
+const OS_FOREGROUND: ForegroundReader = (ptyPid) => foregroundProcesses(ptyPid, DAEMON_RESPONSE_TIMEOUT_MS);
 
 /** 사람의 «지금 넣기» 한 번(term 우편함 05b) — 본 우편함 판·화면 확인 번호, 한 번만 쓰는 요청 id. */
 export interface MailInsertRequest {
@@ -140,10 +140,11 @@ export class TermSession {
    */
   private readonly queue = new InputQueue({ settled: () => this.settled(), checkChanged: () => this.notifyWatchers() });
   /**
-   * 마지막 상태 보고 때 본 전경(term 우편함 05b) — 보고한 «그 도구»의 신원. 상태 기록이 바뀔 때마다 새로 보고, 보고가 없으면 비운다.
-   * 넣기는 지금 전경이 이것과 같아야 한다(셸 복귀·다른 도구·PID 재사용·exec 교체는 다르다). 우편을 받는 세션만 본다.
+   * 보고한 도구의 신원(term 우편함 05b) — 루트 보고가 새로 시작될 때(보고 세대의 시작) 한 번 본 전경 그룹과 그 구성원. 같은 세대 안의 상태 변화(done 등)로는
+   * 다시 정하지 않고, 루트 보고가 사라지면(clear·리셋·셸 프롬프트·상실) 비운다. 넣기는 기록한 구성원이 모두 지금 같은 전경 그룹에 있어야 한다.
+   * 우편을 받는 세션만 본다.
    */
-  private reporter: Promise<Sight> | undefined;
+  private identity: Promise<ReporterIdentity> | undefined;
   /** 차단·상태 상실을 본 횟수 — 넣기가 확인을 시작한 때·본문을 쓴 때의 값과 다르면 그 사이 한 번이라도 봤다(지금 풀렸어도 거절). */
   private trouble = 0;
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
@@ -324,15 +325,16 @@ export class TermSession {
    */
   submitAgentInput(line: string, origin: InputOrigin, hold?: { check(): void; written(): void }): Promise<void> {
     const body = pasteBytes(line, true);
-    let sight: { reporter: Sight | undefined; now: Sight } | undefined;
+    /** 본문 직전에 읽은 보고 세대의 신원 — Enter 직전에도 이것과 비교한다(그 사이 다른 프로그램이 보고해도 바꾸지 않는다). */
+    let identity: ReporterIdentity | undefined;
+    let now: Sight | undefined;
     let since = this.trouble;
     const look = async (): Promise<void> => {
-      const reporter = await this.reporter;
-      sight = { reporter, now: foregroundOf(await this.foreground(this.pty.pid), this.pty.pid) };
+      now = foregroundOf(await this.foreground(this.pty.pid), this.pty.pid);
     };
     const verify = (): void => {
-      if (!sight) throw new TermError("TERM_AGENT_NOT_FRONT", "the program in front was not checked; nothing more was typed.");
-      const verdict = evaluateAgentInput({ ...sight, ...(this.spec.command === null ? { shellRoot: this.pty.pid } : {}),
+      if (!now) throw new TermError("TERM_AGENT_NOT_FRONT", "the program in front was not checked; nothing more was typed.");
+      const verdict = evaluateAgentInput({ identity, now, ...(this.spec.command === null ? { shellRoot: this.pty.pid } : {}),
         state: this.status.agentState(), lost: this.status.lost(), troubled: this.trouble !== since, ended: this.exited });
       if (!verdict.ok) throw new TermError(verdict.code, `${verdict.why}; nothing more was typed.`);
     };
@@ -343,6 +345,7 @@ export class TermSession {
       submit: true,
       inspect: async () => {
         since = this.trouble;
+        identity = await this.identity;
         await look();
       },
       check: () => {
@@ -522,10 +525,11 @@ export class TermSession {
   /**
    * 세션 경계가 끝낸 시퀀스 — 앱 상태 질의면 그 자리에서 한 번 답한다. 출력 덩어리를 헤드리스·붙은 화면에 흘리기 «전»에 동기로 불리므로
    * 같은 덩어리 뒤의 DA 질의에 대한 답(헤드리스·주인 화면)보다 먼저 PTY 에 들어간다.
-   * 기록이 바뀌면(05b) 차단·상실을 세고, 보고하는 앱이 있으면 그때의 전경을 새로 본다(같은 보고의 반복은 바뀜이 아니다).
+   * 기록이 바뀌면(05b) 차단·상실을 센다. 루트 보고가 새로 시작되면 그때의 전경 그룹을 신원으로 한 번 보고, 루트 보고가 사라지면 신원을 비운다.
    */
   private observeBoundary(event: BoundaryEvent): void {
     const revision = this.status.revision();
+    const hadRoot = this.status.rootState() !== "unknown";
     const reply = this.status.observe(event);
     if (reply !== undefined) {
       this.writePty(reply);
@@ -533,8 +537,13 @@ export class TermSession {
     if (this.status.revision() === revision || !this.mailbox.accepting) return;
     const state = this.status.agentState();
     if (state === "blocked" || state === "error" || state === "unknown" || this.status.lost()) this.trouble += 1;
-    this.reporter = this.status.reporting() ? this.foreground(this.pty.pid).then((probe) => foregroundOf(probe, this.pty.pid),
-      (error: unknown) => ({ ok: false as const, reason: errorCode(error) })) : undefined;
+    if (this.status.rootState() === "unknown") {
+      this.identity = undefined;
+    } else if (!hadRoot) {
+      const reportedAt = Date.now();
+      this.identity = this.foreground(this.pty.pid).then((probe) => ({ reportedAt, sight: foregroundOf(probe, this.pty.pid) }),
+        (error: unknown) => ({ reportedAt, sight: { ok: false as const, reason: errorCode(error) } }));
+    }
   }
 
   /** 헤드리스 화면의 질의 응답 — 지금 그리는 덩어리를 흘릴 때 주인이 없었으면 PTY 로 돌려준다. */
