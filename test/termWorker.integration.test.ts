@@ -39,8 +39,11 @@ beforeEach(() => {
 });
 
 const env = (): Record<string, string> => Object.fromEntries(Object.entries(rig.env).filter((e): e is [string, string] => typeof e[1] === "string"));
-const callLine = (out: string, body: object): string =>
-  [process.execPath, "--import", TSX, `--conditions=${rig.marker}`, CALL, out, JSON.stringify(body)].map(quote).join(" ");
+/** 본문은 파일로 넘긴다 — 세션 셸에 치는 줄은 짧게(Linux 의 dash 는 정규 모드 tty 라 한 줄 4095바이트를 넘으면 잘려 요청이 안 나간다 · env 를 실은 rules-new). */
+const callLine = (out: string, body: object): string => {
+  writeFileSync(`${out}.body`, JSON.stringify(body));
+  return [process.execPath, "--import", TSX, `--conditions=${rig.marker}`, CALL, out, `${out}.body`].map(quote).join(" ");
+};
 const agentFile = (session: string, suffix: string): string => join(rig.home, `agent-${session}.${suffix}`);
 const typed = (session: string): string => (existsSync(agentFile(session, "in")) ? readFileSync(agentFile(session, "in"), "utf8") : "");
 /** 받은 바이트 중 붙여넣기(+ 바로 뒤 Enter) 덩어리만 — 그 세션이 스스로 친 명령 줄은 뺀다. */
