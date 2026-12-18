@@ -1,0 +1,290 @@
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { AgentSpawn } from "../src/core/agent/child";
+import { AGENT_LAUNCH_ADAPTERS, queryAgentOptions } from "../src/core/term/agentLaunch";
+import { agentLaunchArgv, judgeAgentLaunch, type AgentOptions, type AgentProgram } from "../src/core/term/agentLaunchModel";
+import { resolveAgentProgram, type AgentLaunchLogRecord } from "../src/core/term/agentLaunchRun";
+import { agyOptionsFrom } from "../src/core/term/agentLaunchAgy";
+import { codexModesAllowedBy, codexOptionsFrom } from "../src/core/term/agentLaunchCodex";
+
+/**
+ * KAN-2042 순서 1 — 기본 Agent 어댑터(Codex → agy → Claude). 명령 대역(fixtures/fakeAgentLaunch.mjs)이 진짜 자식 프로세스로 돈다.
+ * 무입력·오류·중단·페이지·중복·원본 순서·기본값 생략·변형 중복 방지를 본다(설계 _workspace/kan2042-design.md 7절 1행).
+ */
+const FAKE = join(__dirname, "fixtures", "fakeAgentLaunch.mjs");
+const roots: string[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function world(scenario: string, extraEnv: Record<string, string> = {}) {
+  const root = mkdtempSync(join(tmpdir(), "kan2042-"));
+  roots.push(root);
+  const launchLog = join(root, "launch.log");
+  const records: AgentLaunchLogRecord[] = [];
+  const spawned: string[][] = [];
+  const spawnImpl: AgentSpawn = (command, args, opts) => {
+    spawned.push([command, ...args]);
+    return spawn(process.execPath, [FAKE, ...args], { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] });
+  };
+  const env = { ...process.env, FAKE_LAUNCH_SCENARIO: scenario, FAKE_LAUNCH_LOG: launchLog, ...extraEnv };
+  const run = (deadlineMs = 5_000, signal?: AbortSignal) => ({
+    spawnImpl, cwd: root, env, deadlineAt: Date.now() + deadlineMs, opId: "op-1", log: (r: AgentLaunchLogRecord) => records.push(r),
+    ...(signal ? { signal } : {}),
+  });
+  const program = (agent: AgentProgram["agent"]): AgentProgram =>
+    ({ agent, command: agent, path: `/fake/bin/${agent}`, realPath: `/fake/real/${agent}`, version: "9.9.9" });
+  const fakeLog = () => (existsSync(launchLog) ? readFileSync(launchLog, "utf8").trim().split("\n") : []);
+  const methods = () => fakeLog().filter((l) => l.startsWith("method ")).map((l) => l.split(" ")[1]);
+  const pids = () => fakeLog().filter((l) => l.startsWith("pid ")).map((l) => Number(l.split(" ")[1]));
+  return { root, run, program, records, spawned, fakeLog, methods, pids };
+}
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const ready = (options: AgentOptions) => {
+  if (options.state !== "ready") throw new Error(`not ready: ${JSON.stringify(options)}`);
+  return options;
+};
+
+describe("Codex 어댑터 — app-server 읽기 전용 조회", () => {
+  const codex = AGENT_LAUNCH_ADAPTERS.codex;
+
+  it("3페이지를 원래 순서로 이어 받고, 단계 없는 행(추론 기본값) 뒤에 원래 단계 순서 · 대화 시작 요청 0", async () => {
+    const w = world("ok");
+    const options = ready(await queryAgentOptions(codex, w.program("codex"), w.run()));
+    expect(options.models.map((m) => m.id)).toEqual(["m-one", "m-two", "m-three", "m-four"]);
+    expect(options.models[0]).toEqual({ id: "m-one", label: "M-ONE", choices: [
+      { args: ["-m", "m-one"] },
+      { effort: "low", args: ["-m", "m-one", "-c", "model_reasoning_effort=low"] },
+      { effort: "medium", args: ["-m", "m-one", "-c", "model_reasoning_effort=medium"] },
+      { effort: "high", args: ["-m", "m-one", "-c", "model_reasoning_effort=high"] },
+      { effort: "persistent", args: ["-m", "m-one", "-c", "model_reasoning_effort=persistent"] },
+    ] });
+    expect(options.models[3]!.choices).toEqual([{ args: ["-m", "m-four"] }]);
+    expect(w.methods()).toEqual(["initialize", "initialized", "account/read", "config/read", "configRequirements/read",
+      "model/list", "model/list", "model/list"]);
+    const lists = w.fakeLog().filter((l) => l.startsWith("method model/list")).map((l) => JSON.parse(l.slice("method model/list ".length)));
+    expect(lists).toEqual([{ includeHidden: false }, { includeHidden: false, cursor: "c1" }, { includeHidden: false, cursor: "c2" }]);
+    expect(w.spawned[0]).toEqual(["/fake/bin/codex", "app-server"]);
+    expect(options.modes.map((m) => m.id)).toEqual(["mine", "readOnly", "workspace", "network", "approveForMe", "fullAccess"]);
+    for (const pid of w.pids()) expect(alive(pid)).toBe(false);
+  });
+
+  it("설정의 공급자가 있으면 model/list 에 같은 값을 싣는다", async () => {
+    const w = world("provider");
+    ready(await queryAgentOptions(codex, w.program("codex"), w.run()));
+    const first = w.fakeLog().find((l) => l.startsWith("method model/list"))!;
+    expect(JSON.parse(first.slice("method model/list ".length))).toEqual({ includeHidden: false, modelProvider: "my-provider" });
+  });
+
+  it("반복 cursor · 중간 페이지 오류는 전체 실패(일부 목록을 내지 않는다)", async () => {
+    const repeat = await queryAgentOptions(codex, world("repeat-cursor").program("codex"), world("repeat-cursor").run());
+    expect(repeat).toMatchObject({ state: "failed", reason: "repeatedCursor" });
+    const w = world("page-error");
+    expect(await queryAgentOptions(codex, w.program("codex"), w.run())).toMatchObject({ state: "failed", reason: "rpc:model/list:-32600" });
+  });
+
+  it("빈 목록은 정상 조회의 unsupported · 로그인 없음은 authRequired(모델 조회 안 함)", async () => {
+    const empty = world("empty");
+    expect(await queryAgentOptions(codex, empty.program("codex"), empty.run())).toMatchObject({ state: "unsupported", reason: "noModels" });
+    const w = world("no-account");
+    expect(await queryAgentOptions(codex, w.program("codex"), w.run())).toMatchObject({ state: "authRequired" });
+    expect(w.methods()).not.toContain("model/list");
+  });
+
+  it("바로 끝나는 프로세스 → failed · 멈춘 조회 → 기한에 timeout 과 자식 종료 · 취소 → aborted 와 자식 종료", async () => {
+    const crash = world("crash");
+    expect(await queryAgentOptions(codex, crash.program("codex"), crash.run())).toMatchObject({ state: "failed" });
+    const hang = world("hang");
+    expect(await queryAgentOptions(codex, hang.program("codex"), hang.run(400))).toMatchObject({ state: "timeout" });
+    expect(hang.pids().every((pid) => !alive(pid))).toBe(true);
+    const cancel = world("hang");
+    const abort = new AbortController();
+    setTimeout(() => abort.abort(), 300);
+    expect(await queryAgentOptions(codex, cancel.program("codex"), cancel.run(5_000, abort.signal)))
+      .toMatchObject({ state: "failed", reason: "aborted" });
+    expect(cancel.pids().every((pid) => !alive(pid))).toBe(true);
+  });
+
+  it("기한이 이미 지났거나 이미 취소됐으면 띄우지 않는다", async () => {
+    const w = world("ok");
+    expect(await queryAgentOptions(codex, w.program("codex"), w.run(0))).toMatchObject({ state: "timeout" });
+    const abort = new AbortController();
+    abort.abort();
+    expect(await queryAgentOptions(codex, w.program("codex"), w.run(5_000, abort.signal))).toMatchObject({ state: "failed", reason: "aborted" });
+    expect(w.spawned).toEqual([]);
+  });
+
+  it("요청 1줄 + 응답 1줄 — 성공·실패·띄우기 전 거절 모두 같은 opId", async () => {
+    for (const [scenario, deadline] of [["ok", 5_000], ["hang", 300], ["crash", 5_000], ["ok", 0]] as const) {
+      const w = world(scenario);
+      await queryAgentOptions(codex, w.program("codex"), w.run(deadline));
+      expect(w.records.map((r) => [r.event, r.opId, r.agent])).toEqual([
+        ["agent_options", "op-1", "codex"], ["agent_options_response", "op-1", "codex"]]);
+    }
+  });
+
+  it("정규화(순수) — 중복 id·중복 단계·id≠model·숨김·옵션 꼴 값·쓸 수 없는 단계를 거른다", () => {
+    const entry = (id: string, efforts: string[], extra: Record<string, unknown> = {}) => ({ id, model: id, displayName: id, hidden: false,
+      supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort })), ...extra });
+    const options = ready(codexOptionsFrom([
+      entry("a", ["low", "low", "high"]), entry("a", ["max"]), entry("b", ["low"], { model: "c" }), entry("d", ["low"], { hidden: true }),
+      entry("-x", ["low"]), entry("e", ["low", "x y", ""]), "garbage", entry("f", [], { displayName: "" }),
+    ], null));
+    expect(options.models).toEqual([
+      { id: "a", label: "a", choices: [{ args: ["-m", "a"] }, { effort: "low", args: ["-m", "a", "-c", "model_reasoning_effort=low"] },
+        { effort: "high", args: ["-m", "a", "-c", "model_reasoning_effort=high"] }] },
+      { id: "e", label: "e", choices: [{ args: ["-m", "e"] }, { effort: "low", args: ["-m", "e", "-c", "model_reasoning_effort=low"] }] },
+      { id: "f", label: "f", choices: [{ args: ["-m", "f"] }] },
+    ]);
+  });
+
+  it("정책 요구가 있으면 허용된 샌드박스·승인 조합의 권한만(확인 못 하는 AI 검토는 뺀다) · 요구 없으면 전부", () => {
+    expect(codexModesAllowedBy({ allowedSandboxModes: ["read-only"], allowedApprovalPolicies: ["on-request"] }).map((m) => m.id))
+      .toEqual(["mine", "readOnly"]);
+    expect(codexModesAllowedBy({ allowedSandboxModes: null }).map((m) => m.id))
+      .toEqual(["mine", "readOnly", "workspace", "network", "fullAccess"]);
+    expect(codexModesAllowedBy(null).map((m) => m.id)).toEqual(["mine", "readOnly", "workspace", "network", "approveForMe", "fullAccess"]);
+  });
+
+  it("조회 결과의 권한도 정책을 따른다", async () => {
+    const w = world("policy");
+    expect(ready(await queryAgentOptions(codex, w.program("codex"), w.run())).modes.map((m) => m.id)).toEqual(["mine", "readOnly"]);
+  });
+});
+
+describe("agy 어댑터 — `agy models` 읽기 전용 조회", () => {
+  const agy = AGENT_LAUNCH_ADAPTERS.antigravity;
+  const ROWS = ["g-hydro-high\tG Hydro (High)", "g-hydro-xhigh\tG Hydro (XHigh)", "g-hydro-medium\tG Hydro (Medium)", "g-hydro-low\tG Hydro (Low)"];
+
+  it("ID·표시명 양쪽에서 단계가 명확한 변형만 한 모델로 묶는다 — 원래 순서 · 단계 없는 행 없음(단계 선택 필수) · stderr 무시", async () => {
+    const w = world("ok", { FAKE_AGY_ROWS: JSON.stringify(ROWS) });
+    const options = ready(await queryAgentOptions(agy, w.program("antigravity"), w.run()));
+    expect(w.spawned[0]).toEqual(["/fake/bin/antigravity", "models"]);
+    expect(options.models).toEqual([{ id: "g-hydro-high", label: "G Hydro", choices: [
+      { effort: "high", args: ["--model", "g-hydro-high"] }, { effort: "xhigh", args: ["--model", "g-hydro-xhigh"] },
+      { effort: "medium", args: ["--model", "g-hydro-medium"] }, { effort: "low", args: ["--model", "g-hydro-low"] },
+    ] }]);
+    expect(options.modes.map((m) => m.id)).toEqual(["mine", "plan", "acceptEdits"]);
+  });
+
+  it("변형 하나면 단계가 든 표시명 한 줄 · 애매한 행은 원본 그대로 · 중복 행은 한 번 · 접미사를 조립하지 않는다", () => {
+    const options = ready(agyOptionsFrom([
+      "solo-high\tSolo (High)",
+      "mix-high\tMix (High)", "mix-low\tOther (Low)",      // 표시명 계열이 다르다 → 묶지 않는다
+      "odd-fast\tOdd (Slow)",                               // ID·표시명 단계가 다르다
+      "plain\tPlain", "plain\tPlain again", "  ", "notab",
+    ]));
+    expect(options.models).toEqual([
+      { id: "solo-high", label: "Solo (High)", choices: [{ args: ["--model", "solo-high"] }] },
+      { id: "mix-high", label: "Mix (High)", choices: [{ args: ["--model", "mix-high"] }] },
+      { id: "mix-low", label: "Other (Low)", choices: [{ args: ["--model", "mix-low"] }] },
+      { id: "odd-fast", label: "Odd (Slow)", choices: [{ args: ["--model", "odd-fast"] }] },
+      { id: "plain", label: "Plain", choices: [{ args: ["--model", "plain"] }] },
+      { id: "notab", label: "notab", choices: [{ args: ["--model", "notab"] }] },
+    ]);
+  });
+
+  it("변형 중복 방지 — 묶인 변형은 따로 다시 나오지 않고, argv 에 --effort 를 덧붙이지 않는다", async () => {
+    const w = world("ok", { FAKE_AGY_ROWS: JSON.stringify(ROWS) });
+    const options = ready(await queryAgentOptions(agy, w.program("antigravity"), w.run()));
+    expect(options.models.flatMap((m) => m.choices.map((c) => c.args[1]))).toEqual(["g-hydro-high", "g-hydro-xhigh", "g-hydro-medium", "g-hydro-low"]);
+    const argv = agentLaunchArgv("/bin/agy", options.modes, options.models, { mode: "plan", selection: { model: "g-hydro-high", effort: "low" } });
+    expect(argv).toEqual({ ok: true, argv: ["/bin/agy", "--mode", "plan", "--model", "g-hydro-low"] });
+    expect(agentLaunchArgv("/bin/agy", options.modes, options.models, { mode: "mine", selection: { model: "g-hydro-high" } }))
+      .toEqual({ ok: false, field: "effort" });
+  });
+
+  it("무입력(빈 출력) → unsupported · 종료 코드 1 → failed · 멈춤 → timeout 과 자식 종료", async () => {
+    const empty = world("empty");
+    expect(await queryAgentOptions(agy, empty.program("antigravity"), empty.run())).toMatchObject({ state: "unsupported", reason: "noModels" });
+    const bad = world("exit1");
+    expect(await queryAgentOptions(agy, bad.program("antigravity"), bad.run())).toMatchObject({ state: "failed", reason: "exit:1" });
+    const hang = world("hang");
+    expect(await queryAgentOptions(agy, hang.program("antigravity"), hang.run(400))).toMatchObject({ state: "timeout" });
+    expect(hang.pids().every((pid) => !alive(pid))).toBe(true);
+    expect(hang.records.map((r) => r.event)).toEqual(["agent_options", "agent_options_response"]);
+  });
+});
+
+describe("Claude 어댑터 — 안전한 조회 조건 미검증이라 기본 실행만", () => {
+  it("모델 조회는 프로세스를 띄우지 않고 unsupported · 권한에 auto 없음(supportsAutoMode 근거 없음)", async () => {
+    const w = world("ok");
+    const options = await queryAgentOptions(AGENT_LAUNCH_ADAPTERS["claude-code"], w.program("claude-code"), w.run());
+    expect(options).toMatchObject({ state: "unsupported" });
+    expect(w.spawned).toEqual([]);
+    expect(options.state === "unsupported" && options.modes.map((m) => m.id)).toEqual(["mine", "manual", "plan", "acceptEdits", "bypassPermissions"]);
+    expect(w.records.map((r) => r.event)).toEqual(["agent_options", "agent_options_response"]);
+  });
+});
+
+describe("argv 생성(순수) — 프로그램 · 권한 · 선택한 한 행", () => {
+  const codexOptions = ready(codexOptionsFrom([{ id: "m", model: "m", displayName: "M", hidden: false,
+    supportedReasoningEfforts: [{ reasoningEffort: "low" }] }], null));
+
+  it("기본 실행은 실행 파일 하나 · 모델만 고르면 추론 인자 생략 · 첫 모델 직접 선택도 명시", () => {
+    expect(agentLaunchArgv("/bin/codex", codexOptions.modes, codexOptions.models, { mode: "mine" })).toEqual({ ok: true, argv: ["/bin/codex"] });
+    expect(agentLaunchArgv("/bin/codex", codexOptions.modes, codexOptions.models, { mode: "readOnly", selection: { model: "m" } }))
+      .toEqual({ ok: true, argv: ["/bin/codex", "-s", "read-only", "-a", "on-request", "-m", "m"] });
+    expect(agentLaunchArgv("/bin/codex", codexOptions.modes, codexOptions.models, { mode: "mine", selection: { model: "m", effort: "low" } }))
+      .toEqual({ ok: true, argv: ["/bin/codex", "-m", "m", "-c", "model_reasoning_effort=low"] });
+  });
+
+  it("모르는 권한·모델·단계는 거절", () => {
+    expect(agentLaunchArgv("/bin/codex", codexOptions.modes, codexOptions.models, { mode: "auto" })).toEqual({ ok: false, field: "mode" });
+    expect(agentLaunchArgv("/bin/codex", codexOptions.modes, codexOptions.models, { mode: "mine", selection: { model: "zz" } }))
+      .toEqual({ ok: false, field: "model" });
+    expect(agentLaunchArgv("/bin/codex", codexOptions.modes, codexOptions.models, { mode: "mine", selection: { model: "m", effort: "max" } }))
+      .toEqual({ ok: false, field: "effort" });
+  });
+});
+
+describe("적용 판정(순수)과 판독 수단", () => {
+  it("제약 없는 기본 실행 = started · 판독값 없음 = unverified · 다르면 mismatch(첫 차이) · 같으면 verified", () => {
+    expect(judgeAgentLaunch({ mode: "mine" }, undefined)).toEqual({ state: "started" });
+    expect(judgeAgentLaunch({ mode: "readOnly" }, undefined)).toEqual({ state: "unverified" });
+    expect(judgeAgentLaunch({ mode: "mine", selection: { model: "m", effort: "low" } }, { model: "m", effort: "medium" }))
+      .toEqual({ state: "mismatch", field: "effort", requested: "low", actual: "medium" });
+    expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m" } }, { model: "m" }))
+      .toEqual({ state: "mismatch", field: "mode", requested: "readOnly", actual: undefined });
+    expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m" } }, { model: "m", mode: "readOnly" }))
+      .toEqual({ state: "verified", actual: { model: "m", mode: "readOnly" } });
+  });
+
+  it("세 Agent 모두 첫 입력 전 판독 수단이 아직 없다 — 조합 광고는 비워 둔다(설계 7절)", () => {
+    expect(Object.values(AGENT_LAUNCH_ADAPTERS).map((a) => [a.agent, a.readActual])).toEqual([
+      ["claude-code", null], ["codex", null], ["antigravity", null]]);
+  });
+});
+
+describe("실제 환경 해석 — PATH 의 실행 파일 · 실경로 · 판", () => {
+  it("PATH 에서 찾고 심볼릭 링크를 풀며 --version 첫 줄을 판으로 · 없으면 undefined · 요청·응답 줄", async () => {
+    const w = world("ok");
+    const bin = join(w.root, "bin");
+    const real = join(w.root, "real-codex");
+    mkdirSync(bin);
+    writeFileSync(real, "#!/bin/sh\n");
+    chmodSync(real, 0o755);
+    symlinkSync(real, join(bin, "codex"));
+    const run = { ...w.run(), env: { ...w.run().env, PATH: bin } };
+    const program = await resolveAgentProgram("codex", run);
+    expect(program).toEqual({ agent: "codex", command: "codex", path: join(bin, "codex"), realPath: realpathSync(real),
+      version: "fake 9.9.9" });
+    expect(w.spawned).toEqual([[join(bin, "codex"), "--version"]]);
+    expect(await resolveAgentProgram("antigravity", run)).toBeUndefined();
+    expect(w.records.map((r) => [r.event, r.agent])).toEqual([
+      ["agent_program", "codex"], ["agent_program_response", "codex"], ["agent_program", "antigravity"], ["agent_program_response", "antigravity"]]);
+  });
+});
