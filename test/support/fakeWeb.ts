@@ -21,6 +21,8 @@ export interface OpenedFrame {
   top?: number;
   /** 화면 확인 상태(term 우편함 03 — 새 holder). */
   check?: { no: number; needed: boolean };
+  /** 우편 칸(term 우편함 05c — mailV1 링크의 묶인 세션) — 봉인 본문 그대로. */
+  mail?: Record<string, unknown>;
   instance: string;
   executedThrough: number;
 }
@@ -154,6 +156,18 @@ export class WebChannel {
     return { opId, requestId, meta: { session, opId } };
   }
 
+  /**
+   * 웹 우편 조작(term 우편함 05c 계약 C·D) — 화면 우편 칸의 opId 가 선 위 opId · 봉인 본문 {opId, session, instance, revision, check, action[, droppableCount]}.
+   * fields 로 칸을 덮어 모양이 틀린 본문도 만든다.
+   */
+  async mail(session: string, instance: string, opId: string, body: { action: "insert" | "drop"; revision: number; check: number; droppableCount?: number },
+    options: { answerMs?: number } = {}): Promise<Crud> {
+    const requestId = randomUUID();
+    const sealed = await this.channel.seal("mail", { opId, session, instance, ...body }, { session, opId });
+    this.fake.push({ type: "cmd", channelId: this.id, ...sealed, requestId, ...(options.answerMs !== undefined ? { answerMs: options.answerMs } : {}) });
+    return { opId, requestId, meta: { session, opId } };
+  }
+
   /** 이미지 붙여넣기(계약 §1) — kill 과 같은 선 위 칸 · 봉인 본문 {opId, session, instance, mime, d}. */
   async image(session: string, instance: string, mime: string, bytes: Uint8Array): Promise<ImageCrud> {
     return await this.imageFields(session, instance, { mime, d: Buffer.from(bytes).toString("base64") });
@@ -197,6 +211,7 @@ export class WebChannel {
         ...(typeof body.view === "string" ? { view: body.view } : {}),
         ...(typeof body.top === "number" ? { top: body.top } : {}),
         ...(body.check ? { check: body.check as { no: number; needed: boolean } } : {}),
+        ...(body.mail ? { mail: body.mail as Record<string, unknown> } : {}),
         instance: String(body.instance),
         executedThrough: Number(body.executedThrough),
       });

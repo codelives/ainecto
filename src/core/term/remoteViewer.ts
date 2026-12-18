@@ -10,6 +10,7 @@ import { ChannelSealError, type CloseReason } from "./remoteChannel";
 import { frameBudget, screenFrame } from "./remoteFrame";
 import type { CellStyle, ScreenCursor } from "./screen";
 import { FRAME_MIN_INTERVAL_MS, FRAME_SCROLLBACK_LINES, retryWait } from "./remoteLimits";
+import { readMailView, type MailView } from "./mailView";
 
 /** 지금 이어진 링크 — 서버가 잊어 다시 열면 세대가 바뀐다. */
 export interface ViewerLink {
@@ -32,6 +33,8 @@ export interface FrameBody {
   executedThrough: number;
   /** 화면 확인 상태(term 우편함 03 — 새 holder) — 웹은 키를 누른 순간 본 no 를 입력에 싣는다. 옛 holder 면 없다. */
   check?: ScreenCheck;
+  /** 묶인 세션의 우편 칸(term 우편함 05c · mailView.MailView) — 이 링크가 mailV1 을 쓰고 holder 가 칸을 줄 때만. 본문 없음. */
+  mail?: MailView;
 }
 
 export interface ScreenCheck {
@@ -62,6 +65,8 @@ export interface ViewerDeps {
   executedThrough(): number | undefined;
   /** 봉인을 못 한다(채널 닫힘·번호 다 씀) — 다리가 그 채널을 이 사유로 닫는다. */
   onChannelEnded(reason: CloseReason | "CHANNEL_GONE"): void;
+  /** 이 링크가 웹 우편 조작을 쓰나(05c) — 참이면 read 에 채널을 실어 우편 칸·그 채널의 표를 받는다. */
+  mail(): boolean;
 }
 
 /**
@@ -209,7 +214,7 @@ export class RemoteViewer {
         if (!this.client) throw new TermError("TERM_DAEMON_GONE", "The term daemon connection is being opened again.");
         // ★마지막으로 읽은 uuid 를 싣는다 — 이름만이면 그 사이 같은 이름으로 다시 만든 세션의 화면이 실린다(W43 · 데몬이 SESSION_REPLACED 로 거절).
         data = await this.client.request({ op: "read", name, ...(this.instance ? { instance: this.instance } : {}), scrollback: true,
-          lines: FRAME_SCROLLBACK_LINES + rows, styles: true });
+          lines: FRAME_SCROLLBACK_LINES + rows, styles: true, ...(this.deps.mail() ? { channel: this.deps.channelId } : {}) });
       } catch (error) {
         // ★바깥이 갈려 끊겼다 — 세션 끝이 아니다. 읽기는 다시 해도 같은 결과라(상태를 바꾸지 않는다) 다시 붙어 다시 읽는다.
         if (error instanceof TermError && error.code === "TERM_DAEMON_GONE" && !this.stopped) {
@@ -231,21 +236,25 @@ export class RemoteViewer {
       const lines = readLines(data);
       const attributes = readStyles(data, lines.length);
       const outer = { linkId: target.linkId, channelId: this.deps.channelId, session: name, cols, rows };
-      const sealed = { ...(modes ? { modes } : {}), ...(attributes ? { styles: attributes.styles } : {}), instance };
+      const check = readCheck(data);
+      // 우편 칸은 이 링크가 쓸 때만 싣는다 — 끈 뒤(서버 거절) 옛 holder 답에 남은 칸이 실리지 않게.
+      const mail = this.deps.mail() ? readMailView(data) : undefined;
+      // ★확인·우편 칸도 화면 글자보다 먼저 자리를 잡는다 — 상한 안에서 글자를 줄이지 칸을 버리지 않는다.
+      const sealed = { ...(modes ? { modes } : {}), ...(attributes ? { styles: attributes.styles } : {}), instance, ...(check ? { check } : {}),
+        ...(mail ? { mail } : {}) };
       const frame = screenFrame(lines, frameBudget(target.frameMaxBytes, outer, sealed), attributes);
       if (frame.dropped !== dropped) {
         dropped = frame.dropped;
         this.deps.log.write({ event: "remote_frame_trimmed", channelId: this.deps.channelId, session: name, dropped });
       }
-      const check = readCheck(data);
-      const key = `${frame.hash}:${cols}x${rows}:${JSON.stringify(modes ?? null)}:${instance}:${executedThrough}:${JSON.stringify(check ?? null)}`;
+      const key = `${frame.hash}:${cols}x${rows}:${JSON.stringify(modes ?? null)}:${instance}:${executedThrough}:${JSON.stringify(check ?? null)}`
+        + `:${JSON.stringify(mail ?? null)}`;
       if (key === sentKey) continue;
       let box: { n: number; c: string };
       try {
         box = await this.deps.seal({
           d: frame.d, ...sealed, ...(frame.runs ? { runs: frame.runs } : {}), ...(frame.cursor ? { cursor: frame.cursor } : {}),
           ...(frame.view !== undefined && frame.top !== undefined ? { view: frame.view, top: frame.top } : {}), executedThrough,
-          ...(check ? { check } : {}),
         });
       } catch (error) {
         this.stop();

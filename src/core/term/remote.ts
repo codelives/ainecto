@@ -9,7 +9,7 @@ import { transcriptUserId } from "./e2e";
 import { TermError } from "./errors";
 import { isUuid, webSessionFolder, type TermPaths } from "./paths";
 import { appliedSize, listedEnded, listedSessions, RETRY_CODE, sessionInstance, type SessionOwner, type TermRequestBody } from "./protocol";
-import { relays } from "./holderTalk";
+import { HOLDER_TALK, relays } from "./holderTalk";
 import {
   answerCodeOf,
   ChannelBook,
@@ -24,7 +24,8 @@ import {
 } from "./remoteChannel";
 import { pruneImages, saveImage, type ImagePrune } from "./remoteImage";
 import { CALL_TIMEOUT_MS, retryWait } from "./remoteLimits";
-import { endedThatFit, listing, sessionsKey, type Listing, type WireEnded } from "./remoteSessions";
+import { endedThatFit, listing, sessionsKey, uploadSessions, type Listing, type WireEnded } from "./remoteSessions";
+import { mailAnswer, mailFailure, readMailResult, type MailResult } from "./mailView";
 import { PC_SESSION_NAME } from "./protocol";
 import { DAEMON_START_ATTEMPTS } from "./limits";
 import { RemoteViewer, type ViewerLink } from "./remoteViewer";
@@ -92,6 +93,8 @@ export type RemoteLogRecord =
   | { event: "remote_call"; callId: string; op: string; bytes: number }
   | { event: "remote_call_response"; callId: string; op: string; ok: boolean; status?: number; code?: string; error?: string; ms: number;
       state?: string; reason?: string; remote?: string; commands?: number; version?: number }
+  /** 서버가 우편 칸(mailV1 · mailPending)을 실은 목록을 400 으로 거절했다(05c) — 이 링크 동안 우편 조작을 끄고 옛 모양으로 올린다. */
+  | { event: "remote_mail_refused"; linkId: string }
   /** 연결 주체(term 우편함 05a) — 이 링크로 holder 에 소유자를 등록했나 · 못 했으면 이유(종전대로 일반 세션만). 사용자 id 는 남기지 않는다. */
   | { event: "remote_owner"; linkId: string; linked: boolean; subject?: "person" | "agent"; reason?: string; code?: string }
   /** 서버가 링크를 잊어(api 재시작) 같은 PC 로 다시 열었다. */
@@ -241,6 +244,8 @@ interface Link extends ViewerLink {
   bodyMaxBytes?: number;
   /** 서버가 open 답 features 로 웹 사용자 제출(submitV1 — term 우편함 03)을 안다고 알렸나. 옛 서버면 false. */
   submitV1: boolean;
+  /** 서버가 open 답 features 로 웹 우편 조작(mailV1 — term 우편함 05c)을 안다고 알렸나. 옛 서버면 false. */
+  mailV1: boolean;
   /** open 답의 principal(05a — 이 링크의 인증 주체) 원문. 옛 서버면 undefined. */
   principal: unknown;
 }
@@ -309,12 +314,21 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     let bodyMax = link.bodyMaxBytes;
     let remote = startState(deps.remoteEnabled);
     /** 서버에 마지막으로 올린 목록(실제 보낸 모양 — {@link uploadKey}) — 바뀐 때만 올린다(끝 기록이 남아 있으면 같아도 올린다). */
-    let uploaded = deps.remoteEnabled && firstAnswer ? uploadKey(first.sessions, false) : undefined;
+    let uploaded = deps.remoteEnabled && firstAnswer ? uploadKey(uploadSessions(first.sessions, false), false, false) : undefined;
     /**
      * 지금 holder 가 웹 사용자 제출(op submit)을 아나(caps.talk) — undefined = 아직 모름(다음 목록 올리기 때 묻는다). 데몬이 없어졌거나
      * 바깥이 갈렸거나 다시 열면 모름으로 되돌린다. 판 번호로 짐작하지 않는다(설계 «7 기능별로 협상한다»).
      */
     let holderSubmit: boolean | undefined;
+    /** 지금 바깥·holder 가 웹 우편 조작(mail-action · read.channel)을 모든 칸까지 아나 — undefined = 아직 모름(holderSubmit 과 같은 수명). */
+    let holderMail: boolean | undefined;
+    /** 이 링크가 mailV1 을 실은 목록을 400 으로 거절했다 — 이 링크 동안 끈다(같은 실패를 매 poll 되풀이하지 않는다 · 설계 «7.1 5»). */
+    let mailRefused = false;
+    /**
+     * 이 링크에 웹 우편 조작을 쓴다고 알리나(사용 의사 · 설계 «7.1 1·3») — 서버가 알렸고 · 실제 holder·바깥이 그 op 를 다 알고 · 이 링크의 주체가 holder 에
+     * 등록됐고(묶인 세션을 본다) · 서버가 거절하지 않았을 때만. 화면의 우편 칸·우편 명령도 이것이 참일 때만.
+     */
+    const mailOn = (): boolean => link.mailV1 && holderMail === true && access.scope !== undefined && !mailRefused;
     /** 서버가 마지막으로 알려 준 보기 목록(A1 — 가장 최근 watch 가 전체). 활성 채널만 화면을 받는다. */
     let watchList: Watch[] = [];
     deps.log.write({ event: "remote_opened", linkId: link.linkId, sessions: deps.remoteEnabled ? first.sessions.length : 0, ended: first.ended.length, remote,
@@ -340,13 +354,17 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         }
         if (!current) {
           holderSubmit = undefined;
+          holderMail = undefined;
           return;   // 답한 데몬 없음 — 직전에 올린 목록 그대로(다음 poll·알림 때 다시 본다)
         }
         if (link.submitV1 && holderSubmit === undefined) holderSubmit = await holderSubmits(deps);
+        if (link.mailV1 && access.scope !== undefined && holderMail === undefined) holderMail = await holderMails(deps);
         // ★서버가 알렸고 지금 holder 도 아는 기능만 이 링크에 쓴다고 알린다(사용 의사) — 첫 open 은 늘 옛 모양이다.
         const submit = link.submitV1 && holderSubmit === true;
-        const key = uploadKey(current.sessions, submit);
-        const base = { linkId: link.linkId, sessions: current.sessions, ...(submit ? { submitV1: true } : {}) };
+        const mail = mailOn();
+        const sessions = uploadSessions(current.sessions, mail);
+        const key = uploadKey(sessions, submit, mail);
+        const base = { linkId: link.linkId, sessions, ...(submit ? { submitV1: true } : {}), ...(mail ? { mailV1: true } : {}) };
         // 상한 안에 들어가는 앞쪽 끝 기록만 — 나머지는 책에 남아 다음 poll 에 이어서(리뷰 0.16.6 P1-1).
         const ended = current.ended.slice(0, endedThatFit(base, current.ended, bodyMax));
         if (key === uploaded && ended.length === 0) {
@@ -361,6 +379,13 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
           if (error instanceof PcCallError && error.status === 413 && error.maxBytes !== undefined) {
             bodyMax = error.maxBytes;
             deps.log.write({ event: "remote_body_limit", op: "sessions", maxBytes: error.maxBytes, ended: 0, held: current.ended.length });
+          }
+          // 우편 칸을 실은 목록을 서버가 모양 틀림으로 거절 — 이 링크의 우편 조작을 끄고 옛 모양으로 한 번 다시 올린다(설계 «7.1 5»).
+          if (mail && error instanceof PcCallError && error.status === 400 && error.code === "INVALID") {
+            mailRefused = true;
+            deps.log.write({ event: "remote_mail_refused", linkId: link.linkId });
+            for (const { viewer } of viewers.values()) viewer.refresh();
+            void syncList();
           }
           return;
         }
@@ -398,6 +423,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         if (!accepted || ending || listWatch !== opened) return;
         listWatch = undefined;
         holderSubmit = undefined;   // 바깥이 갈렸다 — holder 말을 다시 묻는다
+        holderMail = undefined;
         deps.log.write({ event: "remote_list_watch_reconnect" });
         void watchSessions().then(() => syncList());
       });
@@ -410,7 +436,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     };
     await watchSessions();
     // 서버가 기능을 알렸으면 곧바로 한 번 견준다 — 사용 의사를 다음 poll 까지 미루지 않는다(설계 «7 연동 순서» 3).
-    if (link.submitV1 || access.scope) void syncList();
+    if (link.submitV1 || link.mailV1 || access.scope) void syncList();
 
     /** 그 채널의 화면 루프를 모두 멈춘다. */
     const stopViewers = (channelId: string): void => {
@@ -458,6 +484,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         paths: deps.paths, access, session: watch.session, channelId: watch.channelId, http: deps.http, log: deps.log, link: () => link, size,
         seal: (body) => book.seal(watch.channelId, { kind: "frame", session: watch.session }, { ...body }),
         executedThrough: () => book.executedThrough(watch.channelId),
+        mail: mailOn,
         onGone: () => {
           if (viewers.get(key)?.viewer === viewer) viewers.delete(key);
           void syncList();
@@ -611,6 +638,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         if (holderSubmit === undefined) holderSubmit = await holderSubmits(deps);
         return holderSubmit;
       },
+      mailOn,
     });
     let reopens = 0;
     let attempt = 0;
@@ -641,8 +669,10 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             link = await openLink(deps, access, previous.generation + 1, enabled, current, stopper.signal, bodyMax, remote === "off-by-web");
             bodyMax = link.bodyMaxBytes ?? bodyMax;
             if (enabled) remote = "on";
-            uploaded = enabled && answered ? uploadKey(current.sessions, false) : undefined;
+            uploaded = enabled && answered ? uploadKey(uploadSessions(current.sessions, false), false, false) : undefined;
             holderSubmit = undefined;
+            holderMail = undefined;
+            mailRefused = false;
           } catch (reopenError) {
             if (ending) break;
             if (reopenError instanceof PcCallError && reopenError.retryable) continue;
@@ -661,7 +691,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             channelsDropped: dropped.length });
           deps.print("AiNecto lost the remote terminal (it may have restarted); opened it again.");
           await bindOwner(link);
-          if (link.submitV1 || access.scope) void syncList();
+          if (link.submitV1 || link.mailV1 || access.scope) void syncList();
           continue;
         }
         if (!(error instanceof PcCallError) || !error.retryable) {
@@ -753,8 +783,9 @@ function startState(remoteEnabled: boolean): RemoteState {
  */
 async function openLink(deps: BridgeDeps, access: TermAccess, generation: number, remoteEnabled: boolean, current: Listing,
   signal: AbortSignal | undefined, bodyMax: number | undefined, offByWeb = false): Promise<Link> {
+  // ★open 은 늘 옛 모양 — 우편 칸은 싣지 않는다(설계 «7.1 2» · 묶인 줄은 범위 없이 연 목록이라 애초에 없다).
   const base = { pcId: deps.pcId, hostName: deps.hostName, cliVersion: deps.cliVersion, remoteEnabled,
-    sessions: remoteEnabled ? current.sessions : [], e2e: E2E_VERSION };
+    sessions: remoteEnabled ? uploadSessions(current.sessions, false) : [], e2e: E2E_VERSION };
   // 능력 표시 — 서버는 표시가 있는 링크에만 그 명령을 보낸다. devices: 새 기기 허용·기기 관리(approve-new-device §3-4) ·
   // images: 이미지 붙여넣기(계약 §2 — 이 다리는 늘 안다).
   // offByWeb: 웹에서 끈 원격을 다시 열 때(W07 · 묶음 G r1 P0-2) — 서버가 off-by-pc 가 아니라 off-by-web 으로 시작한다(웹 목록에서 빠진 채 ·
@@ -797,7 +828,9 @@ async function openLink(deps: BridgeDeps, access: TermAccess, generation: number
   }
   deps.http.useSessionToken(opened.linkToken);
   await settle(deps, access, current, sent);
-  return { linkId: opened.linkId, generation, ...limits, submitV1: serverFeatures(opened.features).includes("submitV1"), principal: opened.principal };
+  const known = serverFeatures(opened.features);
+  return { linkId: opened.linkId, generation, ...limits, submitV1: known.includes("submitV1"), mailV1: known.includes("mailV1"),
+    principal: opened.principal };
 }
 
 /** 답한 데몬이 없을 때 여는 목록 — 세션도 끝 기록도 모른다(known: false — 끝 기록은 다루지 않는다). */
@@ -967,6 +1000,8 @@ interface RunnerHooks {
   applyWatching(): Promise<void>;
   /** 지금 holder 가 화면 확인(submit·unlock)을 아나 — 그러면 번호 없는 구형 웹 입력을 번호 0 으로 싣는다(재확인 P0-2). */
   holderChecks(): Promise<boolean>;
+  /** 이 링크가 웹 우편 조작을 쓰나(05c — 서버·holder·주체·거절 여부를 모두 본 값). 아니면 우편 명령은 데몬에 넘기지 않는다. */
+  mailOn(): boolean;
 }
 
 /** 명령 하나의 데몬 결과 — 답에 실을 인스턴스(만들기는 새 세션의 것). */
@@ -1029,6 +1064,7 @@ class CommandRunner {
         if (outcome.command.kind === "device") await this.device(wire, outcome.command, outcome.browser);
         else if (outcome.command.kind === "image") await this.image(wire, outcome.command);
         else if (outcome.command.kind === "submit") await this.submit(wire, outcome.command, outcome.browser, polledAt);
+        else if (outcome.command.kind === "mail") await this.mail(wire, outcome.command, outcome.browser, polledAt);
         else await this.execute(wire, outcome.command, outcome.browser);
         return;
     }
@@ -1117,21 +1153,72 @@ class CommandRunner {
   }
 
   /**
+   * 웹 우편 조작 한 건(term 우편함 05c · 설계 «6.1·7.3») — 데몬 mail-action 한 번(표·판·확인 번호는 holder 가 그 자리에서 본다). 답은 계약 E 봉인 본문.
+   * submitted·dropped·stale·not-sent(결과 확정)는 실행 확인 지점을 올린다. partial·unknown 은 올리지 않고 답을 보낸 뒤 채널을 닫는다(submit 과 같다).
+   * ★다시 보내지 않는다 — 답을 못 받았으면 unknown(같은 opId 의 두 번째 실행은 holder 표 소비가 막는다). 로그에 본문 없음.
+   */
+  private async mail(wire: WireCommand, command: Extract<ChannelCommand, { kind: "mail" }>, browser: ChannelBrowser, polledAt: number): Promise<void> {
+    this.deps.log.write({ event: "remote_command", type: "mail", channelId: wire.channelId, n: wire.n, session: command.session, opId: command.opId,
+      ...(wire.requestId ? { requestId: wire.requestId } : {}) });
+    const deadline = wire.answerMs === undefined ? undefined : polledAt + wire.answerMs;
+    const refused = (code: string): MailResult => mailFailure(command.action, command.revision, code, false);
+    let result: MailResult;
+    let code: string | undefined;
+    if (this.remote() !== "on") {
+      result = refused(code = "REMOTE_OFF");
+    } else if (this.hooks.refuses(command.session, false)) {
+      result = refused(code = "TERM_NO_SESSION");
+    } else if (!this.hooks.mailOn()) {
+      result = refused(code = "TERM_MAIL_UNSUPPORTED");
+    } else if (deadline !== undefined && Date.now() >= deadline) {
+      result = refused(code = "TERM_SUBMIT_EXPIRED");
+    } else {
+      try {
+        const data = await this.control.request({ op: "mail-action", name: command.session, instance: command.instance, channel: wire.channelId,
+          opId: command.opId, revision: command.revision, check: command.check, ...(deadline !== undefined ? { deadline } : {}),
+          ...(command.action === "drop" ? { action: "drop", droppableCount: command.droppableCount } : { action: "insert" }) });
+        const read = readMailResult(data, command.action);
+        if (read) result = read;
+        else result = mailFailure(command.action, command.revision, code = "TERM_DAEMON_BAD_RESPONSE", true);
+      } catch (error) {
+        code = errorCode(error);
+        result = mailFailure(command.action, command.revision, code, resultUnknown(code));
+        this.deps.log.write({ event: "remote_daemon_error", op: "mail-action", session: command.session, code });
+      }
+    }
+    const settled = result.outcome !== "partial" && result.outcome !== "unknown";
+    const body = mailAnswer({ opId: command.opId, session: command.session, instance: command.instance, n: wire.n }, result);
+    const ok = body.ok === true;
+    await this.sendResult(wire, "mail", command.session, command.opId, body, ok, ok ? undefined : code ?? result.outcome, settled);
+    if (!settled) await this.hooks.closeChannel(wire.channelId, "COMMAND_FAILED", browser);
+  }
+
+  /**
    * 결과 있는 답(device·image·submit) — 봉인 본문 {opId, kind, session?, ok, detail?, result} · AAD {answer, session, opId} · 바깥 code 는 허용 목록만(A7).
    * raise 면 답을 보낸 뒤 실행 확인 지점을 올린다(device · 결과가 확정된 submit) — 이미지는 입력 줄 밖 번호라 올리지 않는다.
    */
   private async reply(wire: WireCommand, kind: "device" | "image" | "submit", session: string, opId: string,
     failure: { code: string; message: string } | undefined, result: Record<string, unknown>, raise: boolean): Promise<void> {
+    await this.sendResult(wire, kind, session, opId, {
+      opId,
+      kind,
+      ...(session ? { session } : {}),
+      ok: failure === undefined,
+      ...(failure ? { detail: `${failure.code}: ${failure.message}` } : {}),
+      result,
+    }, failure === undefined, failure?.code, raise);
+  }
+
+  /**
+   * 봉인 답 한 벌 보내기(모든 CRUD 답의 한 곳) — AAD {answer, session, opId} 로 봉인 → requestId 가 있으면 서버 answer(바깥 code 는 허용 목록만) →
+   * raise 면 실행 확인 지점을 올린다. 결과 줄은 늘 남는다(봉인을 못 해도).
+   */
+  private async sendResult(wire: WireCommand, kind: "device" | "image" | "submit" | "mail", session: string, opId: string, body: Record<string, unknown>,
+    ok: boolean, code: string | undefined, raise: boolean): Promise<void> {
+    const failure = ok ? undefined : { code: code ?? "TERM_FAILED" };
     let box: { n: number; c: string };
     try {
-      box = await this.book.seal(wire.channelId, { kind: "answer", session, opId }, {
-        opId,
-        kind,
-        ...(session ? { session } : {}),
-        ok: failure === undefined,
-        ...(failure ? { detail: `${failure.code}: ${failure.message}` } : {}),
-        result,
-      });
+      box = await this.book.seal(wire.channelId, { kind: "answer", session, opId }, body);
     } catch (error) {
       // 채널이 이미 닫혔다(자기 키를 지운 device 등) — 답은 못 간다(웹은 «결과 미확정»).
       const reason = error instanceof ChannelSealError && error.reason !== "CHANNEL_GONE" ? error.reason : undefined;
@@ -1154,7 +1241,7 @@ class CommandRunner {
     if (raised) this.hooks.refreshChannel(wire.channelId);
   }
 
-  private async execute(wire: WireCommand, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" | "submit" }>, browser: ChannelBrowser)
+  private async execute(wire: WireCommand, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" | "submit" | "mail" }>, browser: ChannelBrowser)
     : Promise<void> {
     const session = command.kind === "create" ? command.name : command.session;
     const opId = "opId" in command ? command.opId : undefined;
@@ -1243,7 +1330,7 @@ class CommandRunner {
    * 명령 하나를 데몬에 — ★세션을 겨누는 명령은 인스턴스를 싣는다. 비교는 데몬이 적용하는 자리에서(§14-6 4 — 여기서 미리 보지 않는다).
    * 데몬 응답에 인스턴스가 없으면 옛 데몬이다(검사를 하지 않았다) — 실패로 친다.
    */
-  private async apply(channelId: string, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" | "submit" }>): Promise<Applied> {
+  private async apply(channelId: string, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" | "submit" | "mail" }>): Promise<Applied> {
     switch (command.kind) {
       case "input": {
         const key = `${channelId}\u0000${command.session}`;
@@ -1433,8 +1520,8 @@ function serverFeatures(value: unknown): string[] {
 }
 
 /** 올린 목록의 열쇠 — ★실제 보낸 모양(세션 + 사용 의사 칸)으로 견준다(설계 «7 연동 순서» 3). 순수 함수. */
-function uploadKey(sessions: Listing["sessions"], submit: boolean): string {
-  return `${sessionsKey(sessions)}${submit ? "\u0000submitV1" : ""}`;
+function uploadKey(sessions: Listing["sessions"], submit: boolean, mail: boolean): string {
+  return `${sessionsKey(sessions)}${submit ? "\u0000submitV1" : ""}${mail ? "\u0000mailV1" : ""}`;
 }
 
 /**
@@ -1445,6 +1532,24 @@ async function holderSubmits(deps: BridgeDeps): Promise<boolean> {
   try {
     const answer = await daemonCaps(deps.paths);
     return answer.daemon && answer.caps?.talk.submit !== undefined && answer.caps.talk.unlock !== undefined;
+  } catch (error) {
+    daemonFailed(deps, "caps", undefined, error);
+    return false;
+  }
+}
+
+/**
+ * 지금 바깥·holder 가 웹 우편 조작을 모든 칸까지 아나(설계 «7.1 1») — 바깥이 mail-action 을 이어 주고(outerTalk) holder 가 이 CLI 의 mail-action 칸을
+ * 모두 알고, read 의 channel·화면 확인 풀기(unlock)·연결 주체(remote-link)도 알 때만. op 이름만 보지 않는다. 판 번호로 짐작하지 않는다.
+ */
+async function holderMails(deps: BridgeDeps): Promise<boolean> {
+  try {
+    const answer = await daemonCaps(deps.paths);
+    const caps = answer.daemon ? answer.caps : undefined;
+    const knows = (talk: Record<string, string[]> | undefined, op: string): boolean =>
+      HOLDER_TALK[op]!.every((field) => talk?.[op]?.includes(field) === true);
+    return caps !== undefined && knows(caps.talk, "mail-action") && knows(caps.outerTalk, "mail-action") && caps.talk.read?.includes("channel") === true
+      && caps.talk.unlock !== undefined && relays(caps, "remote-link");
   } catch (error) {
     daemonFailed(deps, "caps", undefined, error);
     return false;

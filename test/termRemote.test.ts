@@ -773,7 +773,7 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
       onGone: (reason) => { gone = reason; },
       onRefused: () => undefined,
       onUnknownSession: () => undefined,
-      onChannelEnded: () => undefined,
+      onChannelEnded: () => undefined, mail: () => false,
     });
     await viewer.run();
     expect(gone).toContain("gone-already");

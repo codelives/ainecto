@@ -29,6 +29,7 @@ import {
   type TermResponse,
 } from "./protocol";
 import { assertSessionName } from "./sessionName";
+import { mailReasonOf, type MailResult, type MailView } from "./mailView";
 import { ComputeSlot } from "./computeSlot";
 import { runningImage, sweepHolderImages } from "./holderImage";
 import { TermSession, type InputOrigin, type SessionCompute, type SessionSink } from "./session";
@@ -202,6 +203,11 @@ class Holder {
    * 새 등록은 앞 표를 무효로 한다(계정·에이전트가 바뀌면 다리가 새 주체로 다시 등록한다). holder 메모리만이다.
    */
   private remoteLink: { owner: SessionOwner; token: string } | undefined;
+  /**
+   * 웹 우편 조작의 일회용 표(term 우편함 05c · 설계 «6.1») — (세션 인스턴스, 채널)마다 하나. 묶인 세션을 그 주체의 다리가 채널을 실어 읽을 때
+   * 조작할 수 있으면 발급하고(같은 판이면 같은 표), mail-action 이 받는 순간 지운다(소비). 표를 받은 화면 연결이 끊기면 그 연결의 표도 지운다.
+   */
+  private readonly mailTickets = new Map<string, { opId: string; revision: number; connection: HolderConnection }>();
   /** 임대 세대 — 임대를 줄 때마다 하나 늘린다. 입력은 받은 때의 세대가 쓰는 때까지 그대로일 때만 쓴다. */
   private leaseGeneration = 0;
   private manifestWrite: Promise<void> = Promise.resolve();
@@ -305,6 +311,9 @@ class Holder {
     socket.on("close", () => {
       this.connections.delete(connection);
       this.listWatchers.delete(connection);
+      for (const [key, ticket] of this.mailTickets) {
+        if (ticket.connection === connection) this.mailTickets.delete(key);
+      }
       for (const session of this.sessions.values()) {
         session.forget(connection);
       }
@@ -548,7 +557,9 @@ class Holder {
         const range = { scrollback: request.scrollback, lines: request.lines };
         if (request.styles) {
           const screen = await session.readStyled(range, connection);
-          return { data: { name: request.name, instance: session.instance, ...screen, modes: await session.modes(), check: session.screenCheck() } };
+          const mail = request.channel === undefined ? undefined : this.mailFor(connection, session, request.channel);
+          return { data: { name: request.name, instance: session.instance, ...screen, modes: await session.modes(), check: session.screenCheck(),
+            ...(mail ? { mail } : {}) } };
         }
         const lines = await session.read(range, connection);
         return { data: { name: request.name, instance: session.instance, lines, modes: await session.modes() } };
@@ -658,7 +669,68 @@ class Holder {
         return { data: { joined: true } };
       case "mail-ack":
         return { data: (await this.mailCaller(request.caller)).mailbox.ack(request.receipt) };
+      case "mail-action":
+        return { data: await this.mailAction(connection, request) };
     }
+  }
+
+  /**
+   * 묶인 세션의 웹 우편 칸 — 그 주체의 다리 연결만(로컬 명령·범위 없음·남의 다리는 칸 없음). 조작할 수 있으면 (인스턴스, 채널)의 표를 붙인다:
+   * 같은 판이면 같은 표, 판이 바뀌었으면 새 표. 본문은 싣지 않는다.
+   */
+  private mailFor(connection: HolderConnection, session: TermSession, channel: string): MailView | undefined {
+    const viewer = this.viewer(connection);
+    if (session.owner === undefined || viewer === undefined || viewer === "all") return undefined;
+    const view = session.mailView();
+    if (!view.canInsert && !view.canDrop) return view;
+    const key = mailTicketKey(session.instance, channel);
+    const held = this.mailTickets.get(key);
+    if (held?.revision === view.revision) return { ...view, opId: held.opId };
+    const opId = randomUUID();
+    this.mailTickets.set(key, { opId, revision: view.revision, connection });
+    return { ...view, opId };
+  }
+
+  /**
+   * 웹 우편 조작 한 건(term 우편함 05c · 설계 «5.1·5.5·6.1»). ★표는 받는 순간 동기로 소비한다 — 같은 opId 의 두 번째 요청·다른 채널·옛 판은 stale.
+   * insert 는 TermSession.insertMail(맨 앞 한 건 · 두 쓰기 직전 두 확인), drop 은 같은 판·건수일 때만 버린다(PTY·잠금 그대로). 결과는 본문 없이.
+   */
+  private async mailAction(connection: HolderConnection, request: Extract<TermRequest, { op: "mail-action" }>): Promise<MailResult> {
+    const session = this.session(connection, request.name, request.instance);
+    const viewer = this.viewer(connection);
+    if (session.owner === undefined || viewer === undefined || viewer === "all") {
+      throw new TermError("TERM_BAD_REQUEST", "Web mail actions are only for a bound session over its owner's PC connection; nothing was changed.");
+    }
+    const key = mailTicketKey(session.instance, request.channel);
+    const ticket = this.mailTickets.get(key);
+    let result: MailResult;
+    let code: string | undefined;
+    if (ticket?.opId !== request.opId || ticket.revision !== request.revision) {
+      result = { action: request.action, outcome: "stale", revision: session.mailbox.status().revision };
+      code = "ticket";
+    } else {
+      this.mailTickets.delete(key);
+      if (request.deadline !== undefined && Date.now() >= request.deadline) {
+        result = { action: request.action, outcome: "not-sent", revision: session.mailbox.status().revision };
+        code = "TERM_INPUT_CANCELLED";
+      } else if (request.action === "drop") {
+        const dropped = session.mailbox.drop(request.revision, request.droppableCount);
+        result = dropped.status === "dropped"
+          ? { action: "drop", outcome: "dropped", revision: session.mailbox.status().revision, count: dropped.count }
+          : { action: "drop", outcome: "stale", revision: session.mailbox.status().revision };
+      } else {
+        const head = session.mailbox.snapshot().head;
+        const inserted = await session.insertMail({ revision: request.revision, checkNo: request.check, opId: request.opId },
+          this.origin(connection, request.deadline));
+        code = inserted.code;
+        const reason = inserted.code === "inserted" ? head : inserted.code === undefined ? undefined : mailReasonOf(inserted.code);
+        result = { action: "insert", outcome: inserted.result, revision: session.mailbox.status().revision,
+          ...(reason !== undefined ? { reason } : {}) };
+      }
+    }
+    this.log.write({ event: "mail_action", conn: connection.id, name: session.name, action: request.action, outcome: result.outcome,
+      revision: result.revision, ...(result.reason ? { reason: result.reason } : {}), ...(code ? { code } : {}) });
+    return result;
   }
 
   /**
@@ -762,6 +834,8 @@ class Holder {
       );
       // 소유자는 등록 «전에» — 목록에 일반 세션으로 잠깐이라도 보이지 않게(05a). 요청을 받은 링크의 소유자다.
       session.owner = owner;
+      // 묶인 세션의 우편 건수가 바뀌면 목록 구독자(웹 다리)에 알린다 — 출력이 없어도 웹 건수가 따라간다(05c).
+      if (owner !== undefined) session.onMailChange = () => this.notifySessions();
       this.sessions.set(entry.name, session);
       void this.processStart(session, session.info().pid);
       this.notifySessions();
@@ -978,6 +1052,11 @@ async function assertDirectory(path: string): Promise<void> {
   throw new TermError("TERM_BAD_CWD", `${path} is not a directory.`);
 }
 
+/** 우편 표 열쇠 — (세션 인스턴스, 웹 채널). */
+function mailTicketKey(instance: string, channel: string): string {
+  return `${instance}\u0000${channel}`;
+}
+
 /** 로그에 실을 요청 메타 — ★글·키 내용·환경변수는 싣지 않는다(키 이름은 싣는다). 바깥 로그도 이것을 쓴다. */
 export function requestMeta(request: TermRequest): { name?: string; textLength?: number; key?: string; parts?: number } {
   switch (request.op) {
@@ -989,6 +1068,7 @@ export function requestMeta(request: TermRequest): { name?: string; textLength?:
       return { name: request.name, parts: request.parts.length, textLength: request.parts.reduce((sum, part) => sum + part.length, 0) };
     case "new":
     case "read":
+    case "mail-action":
     case "kill":
     case "unlock":
     case "attach":

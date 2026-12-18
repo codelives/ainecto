@@ -39,6 +39,7 @@ type CryptoKey = Awaited<ReturnType<typeof importMessageKey>>;
  *          AAD = 선 위 kind·session·opId·projectUuid(A3) · 복호한 본문의 값과 다시 대조 — 어긋나거나 태그가 틀리면 DECRYPT_FAILED
  * 봉인     PC→웹(frame·answer) 번호는 채널마다 하나 — 봉인 «전에» 동기로 배정(같은 번호 두 번 없음) · 2^32(C-E4)에 닿으면 MESSAGE_LIMIT
  * 실행 확인  executedThrough = 이 연결에서 데몬 실행이 연속으로 확인된 마지막 웹→PC 번호(confirm 0 · 성공한 input·key·resize · 답한 CRUD — A6 · 이미지 제외)
+ * mail     우편 조작(05c) — CRUD 순번(submit 과 같은 줄) · 결과가 확정일 때만 실행 확인 · 미확정(partial·unknown)이면 답 뒤 채널을 닫는다
  * </pre>
  */
 
@@ -65,7 +66,7 @@ export function answerCodeOf(code: string): AnswerCode {
   return (ANSWER_CODES as readonly string[]).includes(code) ? code as AnswerCode : "TERM_FAILED";
 }
 
-export const COMMAND_KINDS = ["confirm", "input", "key", "resize", "create", "kill", "label", "device", "image", "submit", "unlock"] as const;
+export const COMMAND_KINDS = ["confirm", "input", "key", "resize", "create", "kill", "label", "device", "image", "submit", "unlock", "mail"] as const;
 export type CommandKind = (typeof COMMAND_KINDS)[number];
 
 /** poll 의 cmd 항목(A3) — 봉인 밖 평문 칸. kind·session·opId·projectUuid 는 AAD 칸이고, requestId 는 서버 상관 id(봉인 밖). */
@@ -108,7 +109,13 @@ export type ChannelCommand =
    * 웹 «확인 후 직접 입력»(term 우편함 03 재확인 P0-1) — 답 없는 명령(input 과 같은 선 위 칸). check = 사용자가 누른 화면에서 본 확인 번호(필수).
    * holder 가 잠금·번호를 한 번에 보고 풀기만 한다(PTY 0바이트).
    */
-  | { kind: "unlock"; session: string; instance: string; check: number };
+  | { kind: "unlock"; session: string; instance: string; check: number }
+  /**
+   * 웹 우편 조작 한 건(term 우편함 05c · 설계 «6.1») — kill 과 같은 선 위 칸 · 답 {@link mailAnswer}. opId = 화면 mail.opId(holder 가 발급한 일회용 표).
+   * ★정의한 칸만 받는다(본문·owner·문구를 웹이 지정할 수 없다) — 칸이 더 있거나 action 별 칸이 틀리면 명령이 아니다.
+   */
+  | ({ kind: "mail"; opId: string; session: string; instance: string; revision: number; check: number }
+    & ({ action: "insert" } | { action: "drop"; droppableCount: number }));
 
 /** device 명령의 봉인 안 action. T 는 32바이트. */
 export type DeviceAction =
@@ -486,6 +493,8 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
       return targets(true) && check !== null && Array.isArray(parts) && parts.every((part): part is string => typeof part === "string" && part !== "")
         ? { kind: "submit", opId: opId!, session: session!, instance: instance!, parts, ...checked } : undefined;
     }
+    case "mail":
+      return targets(true) ? mailCommand(body) : undefined;
     case "image":
       // 인증·선 위 칸 대조가 맞으면 이미지 내용 오류(mime 없음·d 형식)는 채널을 닫지 않는다 — 빈 값으로 넘겨
       // 저장 검사(imageProblem)가 그 요청의 봉인 거절 답(TERM_BAD_REQUEST)으로 돌려준다.
@@ -493,6 +502,22 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
         bytes: base64Bytes(body.d) ?? Buffer.alloc(0) } : undefined;
   }
 }
+
+/** 봉인 우편 조작 본문(순수 — 계약 D) — 정의한 칸만, 수는 0 이상 정수, 버리기 건수는 1 이상. 선 위 칸 대조는 부르는 쪽(targets)이 이미 했다. */
+function mailCommand(body: Record<string, unknown>): Extract<ChannelCommand, { kind: "mail" }> | undefined {
+  const keys = Object.keys(body);
+  const expected = body.action === "insert" ? MAIL_INSERT_KEYS : body.action === "drop" ? MAIL_DROP_KEYS : undefined;
+  if (!expected || keys.length !== expected.length || !keys.every((key) => expected.includes(key))) return undefined;
+  const count = (value: unknown, min: number): value is number => Number.isSafeInteger(value) && (value as number) >= min;
+  const { opId, session, instance, revision, check, droppableCount } = body;
+  if (typeof opId !== "string" || typeof session !== "string" || typeof instance !== "string" || !count(revision, 0) || !count(check, 0)) return undefined;
+  const target = { kind: "mail" as const, opId, session, instance, revision, check };
+  if (body.action === "insert") return { ...target, action: "insert" };
+  return count(droppableCount, 1) ? { ...target, action: "drop", droppableCount } : undefined;
+}
+
+const MAIL_INSERT_KEYS = ["opId", "session", "instance", "revision", "check", "action"];
+const MAIL_DROP_KEYS = [...MAIL_INSERT_KEYS, "droppableCount"];
 
 /** 봉인 본문의 d(표준 base64 — url 글자도 받는다) → 바이트(순수). 문자열이 아니거나 글자가 틀리면 undefined. */
 function base64Bytes(value: unknown): Buffer | undefined {

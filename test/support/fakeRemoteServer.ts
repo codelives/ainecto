@@ -51,6 +51,10 @@ export class FakeRemoteServer {
   principal: Record<string, unknown> | undefined;
   /** PC 가 마지막으로 올린 sessions 본문의 submitV1 칸(사용 의사). */
   submitV1: unknown;
+  /** PC 가 마지막으로 올린 sessions 본문의 mailV1 칸(term 우편함 05c 사용 의사). */
+  mailV1: unknown;
+  /** 참이면 mailV1 을 실은 sessions 를 400 INVALID 로 거절한다(옛 모양만 받는 서버 · 설계 «7.1 5»). */
+  refuseMail = false;
   /** npm 꼬리표(계약 1절) — 있으면 OPEN poll 응답에 cli 칸으로. */
   cli: Record<string, string> | undefined;
   hangPolls = 0;
@@ -154,6 +158,7 @@ export class FakeRemoteServer {
         this.remote = body.remoteEnabled === true ? "on" : body.offByWeb === true ? "off-by-web" : "off-by-pc";
         this.listed = body.sessions as Array<Record<string, unknown>>;
         this.submitV1 = undefined;
+        this.mailV1 = undefined;
         reply(201, { linkId: this.linkId, linkToken: this.linkToken,
           limits: { pollHoldSeconds: 1, frameMaxBytes: 1024 * 1024, bodyMaxBytes: this.bodyMaxBytes },
           ...(this.features ? { features: this.features } : {}), ...(this.principal ? { principal: this.principal } : {}) });
@@ -168,8 +173,13 @@ export class FakeRemoteServer {
           reply(this.sessionsError.status, { code: this.sessionsError.code, message: "unavailable" });
           return;
         }
+        if (this.refuseMail && body.mailV1 !== undefined) {
+          reply(400, { code: "INVALID", message: "Invalid request body." });
+          return;
+        }
         this.listed = body.sessions as Array<Record<string, unknown>>;
         this.submitV1 = body.submitV1;
+        this.mailV1 = body.mailV1;
         reply(200, {});
         return;
       case "poll": {

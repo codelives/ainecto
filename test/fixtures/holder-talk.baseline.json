@@ -48,7 +48,8 @@
       "scrollback",
       "lines",
       "styles",
-      "instance"
+      "instance",
+      "channel"
     ],
     "kill": [
       "name",
@@ -128,6 +129,17 @@
     "remote-join": [
       "token"
     ],
-    "local-join": []
+    "local-join": [],
+    "mail-action": [
+      "name",
+      "instance",
+      "channel",
+      "action",
+      "opId",
+      "revision",
+      "check",
+      "droppableCount",
+      "deadline"
+    ]
   }
 }

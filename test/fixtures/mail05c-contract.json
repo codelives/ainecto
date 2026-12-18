@@ -1,0 +1,203 @@
+{
+  "about": "term 우편함 05c 전송 계약 — 세 저장소(ainecto-api·ainecto-cli·ainecto-front) 시험이 같은 파일을 바이트 그대로 쓴다. 고치면 세 곳을 함께 고친다.",
+  "sessionsBody": {
+    "valid": [
+      {
+        "why": "mailV1 opt-in · 묶인 줄 0건 우편함 · 일반 줄은 칸 없음",
+        "body": {
+          "linkId": "11111111-1111-4111-8111-111111111111",
+          "mailV1": true,
+          "sessions": [
+            { "name": "worker", "cols": 80, "rows": 24, "instance": "22222222-2222-4222-8222-222222222222", "kind": "user", "bound": true, "mailPending": 0 },
+            { "name": "boss", "cols": 80, "rows": 24, "instance": "33333333-3333-4333-8333-333333333333", "kind": "user", "bound": true, "mailPending": 3 },
+            { "name": "plain", "cols": 80, "rows": 24, "instance": "44444444-4444-4444-8444-444444444444", "kind": "user" }
+          ]
+        }
+      },
+      {
+        "why": "opt-in 없음 — 05a 그대로(묶인 줄도 mailPending 없이)",
+        "body": {
+          "linkId": "11111111-1111-4111-8111-111111111111",
+          "sessions": [
+            { "name": "worker", "cols": 80, "rows": 24, "instance": "22222222-2222-4222-8222-222222222222", "kind": "user", "bound": true }
+          ]
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "why": "opt-in 없이 mailPending",
+        "body": {
+          "linkId": "11111111-1111-4111-8111-111111111111",
+          "sessions": [
+            { "name": "worker", "cols": 80, "rows": 24, "instance": "22222222-2222-4222-8222-222222222222", "kind": "user", "bound": true, "mailPending": 1 }
+          ]
+        }
+      },
+      {
+        "why": "opt-in 인데 묶인 줄에 mailPending 없음",
+        "body": {
+          "linkId": "11111111-1111-4111-8111-111111111111",
+          "mailV1": true,
+          "sessions": [
+            { "name": "worker", "cols": 80, "rows": 24, "instance": "22222222-2222-4222-8222-222222222222", "kind": "user", "bound": true }
+          ]
+        }
+      },
+      {
+        "why": "일반 줄에 mailPending",
+        "body": {
+          "linkId": "11111111-1111-4111-8111-111111111111",
+          "mailV1": true,
+          "sessions": [
+            { "name": "plain", "cols": 80, "rows": 24, "instance": "44444444-4444-4444-8444-444444444444", "kind": "user", "mailPending": 0 }
+          ]
+        }
+      },
+      {
+        "why": "음수",
+        "body": {
+          "linkId": "11111111-1111-4111-8111-111111111111",
+          "mailV1": true,
+          "sessions": [
+            { "name": "worker", "cols": 80, "rows": 24, "instance": "22222222-2222-4222-8222-222222222222", "kind": "user", "bound": true, "mailPending": -1 }
+          ]
+        }
+      },
+      {
+        "why": "mailV1 false",
+        "body": {
+          "linkId": "11111111-1111-4111-8111-111111111111",
+          "mailV1": false,
+          "sessions": []
+        }
+      }
+    ]
+  },
+  "mailView": {
+    "valid": [
+      { "why": "넣기·버리기 가능", "view": { "revision": 7, "pending": 3, "needsUser": false, "droppableCount": 3, "reason": "available", "canInsert": true, "canDrop": true, "opId": "55555555-5555-4555-8555-555555555555" } },
+      { "why": "빈 우편함", "view": { "revision": 0, "pending": 0, "needsUser": false, "droppableCount": 0, "reason": "empty", "canInsert": false, "canDrop": false } },
+      { "why": "넣는 중 — 버리기만", "view": { "revision": 8, "pending": 3, "needsUser": false, "droppableCount": 2, "reason": "sending", "canInsert": false, "canDrop": true, "opId": "66666666-6666-4666-8666-666666666666" } }
+    ],
+    "invalid": [
+      { "why": "버릴 수 있는 수가 대기 수보다 큼", "view": { "revision": 1, "pending": 1, "needsUser": false, "droppableCount": 2, "reason": "available", "canInsert": true, "canDrop": true, "opId": "55555555-5555-4555-8555-555555555555" } },
+      { "why": "정의하지 않은 칸", "view": { "revision": 1, "pending": 1, "needsUser": false, "droppableCount": 1, "reason": "available", "canInsert": true, "canDrop": true, "opId": "55555555-5555-4555-8555-555555555555", "body": "x" } },
+      { "why": "canDrop 인데 0건", "view": { "revision": 1, "pending": 1, "needsUser": false, "droppableCount": 0, "reason": "sending", "canInsert": false, "canDrop": true, "opId": "55555555-5555-4555-8555-555555555555" } },
+      { "why": "모르는 사유", "view": { "revision": 1, "pending": 1, "needsUser": false, "droppableCount": 1, "reason": "ready", "canInsert": true, "canDrop": true, "opId": "55555555-5555-4555-8555-555555555555" } },
+      { "why": "조작 가능한데 표 없음", "view": { "revision": 1, "pending": 1, "needsUser": false, "droppableCount": 1, "reason": "available", "canInsert": true, "canDrop": true } }
+    ]
+  },
+  "mailRequest": {
+    "valid": [
+      {
+        "why": "넣기",
+        "wire": { "kind": "mail", "session": "worker", "opId": "55555555-5555-4555-8555-555555555555" },
+        "body": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "revision": 7, "check": 0, "action": "insert" }
+      },
+      {
+        "why": "버리기",
+        "wire": { "kind": "mail", "session": "worker", "opId": "55555555-5555-4555-8555-555555555555" },
+        "body": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "revision": 7, "check": 0, "action": "drop", "droppableCount": 3 }
+      }
+    ],
+    "invalid": [
+      {
+        "why": "정의하지 않은 칸(본문)",
+        "wire": { "kind": "mail", "session": "worker", "opId": "55555555-5555-4555-8555-555555555555" },
+        "body": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "revision": 7, "check": 0, "action": "insert", "body": "hi" }
+      },
+      {
+        "why": "넣기에 droppableCount",
+        "wire": { "kind": "mail", "session": "worker", "opId": "55555555-5555-4555-8555-555555555555" },
+        "body": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "revision": 7, "check": 0, "action": "insert", "droppableCount": 3 }
+      },
+      {
+        "why": "버리기에 droppableCount 없음",
+        "wire": { "kind": "mail", "session": "worker", "opId": "55555555-5555-4555-8555-555555555555" },
+        "body": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "revision": 7, "check": 0, "action": "drop" }
+      },
+      {
+        "why": "선 위 opId 와 본문 opId 다름",
+        "wire": { "kind": "mail", "session": "worker", "opId": "66666666-6666-4666-8666-666666666666" },
+        "body": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "revision": 7, "check": 0, "action": "insert" }
+      },
+      {
+        "why": "모르는 action",
+        "wire": { "kind": "mail", "session": "worker", "opId": "55555555-5555-4555-8555-555555555555" },
+        "body": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "revision": 7, "check": 0, "action": "unlock" }
+      },
+      {
+        "why": "버리기 0건",
+        "wire": { "kind": "mail", "session": "worker", "opId": "55555555-5555-4555-8555-555555555555" },
+        "body": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "revision": 7, "check": 0, "action": "drop", "droppableCount": 0 }
+      }
+    ]
+  },
+  "mailAnswer": {
+    "valid": [
+      {
+        "why": "넣기 성공",
+        "sent": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "action": "insert", "n": 4 },
+        "answer": { "kind": "mail", "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "ok": true,
+          "result": { "action": "insert", "requestN": 4, "revision": 9, "outcome": "submitted" } }
+      },
+      {
+        "why": "넣기 부분 — 미확정",
+        "sent": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "action": "insert", "n": 4 },
+        "answer": { "kind": "mail", "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "ok": false,
+          "result": { "action": "insert", "requestN": 4, "revision": 9, "outcome": "partial", "reason": "partial" } }
+      },
+      {
+        "why": "버리기 성공",
+        "sent": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "action": "drop", "n": 5 },
+        "answer": { "kind": "mail", "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "ok": true,
+          "result": { "action": "drop", "requestN": 5, "revision": 10, "outcome": "dropped", "count": 3 } }
+      },
+      {
+        "why": "넣기 판 어긋남",
+        "sent": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "action": "insert", "n": 4 },
+        "answer": { "kind": "mail", "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "ok": false,
+          "result": { "action": "insert", "requestN": 4, "revision": 8, "outcome": "stale" } }
+      }
+    ],
+    "invalid": [
+      {
+        "why": "ok 와 결과가 모순",
+        "sent": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "action": "insert", "n": 4 },
+        "answer": { "kind": "mail", "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "ok": true,
+          "result": { "action": "insert", "requestN": 4, "revision": 9, "outcome": "partial" } }
+      },
+      {
+        "why": "요청 번호 어긋남",
+        "sent": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "action": "insert", "n": 4 },
+        "answer": { "kind": "mail", "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "ok": true,
+          "result": { "action": "insert", "requestN": 3, "revision": 9, "outcome": "submitted" } }
+      },
+      {
+        "why": "넣기 결과에 버리기 결과",
+        "sent": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "action": "insert", "n": 4 },
+        "answer": { "kind": "mail", "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "ok": true,
+          "result": { "action": "insert", "requestN": 4, "revision": 9, "outcome": "dropped", "count": 1 } }
+      },
+      {
+        "why": "인스턴스 어긋남",
+        "sent": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "action": "insert", "n": 4 },
+        "answer": { "kind": "mail", "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "33333333-3333-4333-8333-333333333333", "ok": true,
+          "result": { "action": "insert", "requestN": 4, "revision": 9, "outcome": "submitted" } }
+      },
+      {
+        "why": "버리기 성공에 count 없음",
+        "sent": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "action": "drop", "n": 5 },
+        "answer": { "kind": "mail", "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "ok": true,
+          "result": { "action": "drop", "requestN": 5, "revision": 10, "outcome": "dropped" } }
+      },
+      {
+        "why": "정의하지 않은 칸(본문 유출 시도)",
+        "sent": { "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "action": "insert", "n": 4 },
+        "answer": { "kind": "mail", "opId": "55555555-5555-4555-8555-555555555555", "session": "worker", "instance": "22222222-2222-4222-8222-222222222222", "ok": true,
+          "result": { "action": "insert", "requestN": 4, "revision": 9, "outcome": "submitted", "body": "secret" } }
+      }
+    ]
+  }
+}

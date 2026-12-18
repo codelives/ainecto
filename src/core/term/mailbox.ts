@@ -51,6 +51,14 @@ export type InsertResult = "submitted" | "partial" | "unknown" | "not-sent";
 /** 실행권 — 받았거나, 왜 못 받았는지(판이 다름·빈 우편함·다른 요청이 넣는 중·이미 넣은 판본). */
 export type ClaimResult = { ok: true; mailId: string; value: AgentMail } | { ok: false; reason: "revision" | "empty" | "busy" | "inserted" };
 
+/** {@link Mailbox.snapshot} — 넣기 결과가 not-sent 면 실행권을 놓으므로 head 에 not-sent 는 없다. */
+export interface MailSnapshot {
+  revision: number;
+  pending: number;
+  droppable: number;
+  head?: "sending" | Exclude<InsertResult, "not-sent">;
+}
+
 export type DropResult = { status: "dropped"; count: number; remaining: number } | { status: "stale" };
 
 /** check 한 건 — 송신자 글은 항상 data 아래 문자열이다. from·replyTo 는 holder 가 정한 메타데이터. */
@@ -216,9 +224,12 @@ export class Mailbox {
     this.changed();
   }
 
-  /** 폐기 확인용 — 지금 판·미확인 수·버릴 수 있는 수. */
-  snapshot(): { revision: number; pending: number; droppable: number } {
-    return { revision: this.revisionValue, pending: this.items.length, droppable: this.items.filter(isDroppable).length };
+  /** 폐기 확인·웹 화면용(05c) — 지금 판·미확인 수·버릴 수 있는 수 · 맨 앞 건의 넣기 상태(넣는 중 sending · 이미 넣은 결과 · 없으면 칸 없음). */
+  snapshot(): MailSnapshot {
+    const head = this.peekPending()?.insert;
+    return { revision: this.revisionValue, pending: this.items.length, droppable: this.items.filter(isDroppable).length,
+      // 쓰기에 들어선 건만 결과가 남는다 — 그 결과가 not-sent 일 수는 없지만(쓴 뒤 실패는 partial·unknown) 혹시 있으면 모르는 쪽으로 본다.
+      ...(head ? { head: head.result === undefined ? "sending" : head.result === "not-sent" ? "unknown" : head.result } : {}) };
   }
 
   /** 버리기 — 본 판과 건수가 지금과 같을 때만 버릴 수 있는 글을 모두 지운다(그 수령표는 gone). 아니면 stale(새 도착·다른 탭의 선점·교체). */

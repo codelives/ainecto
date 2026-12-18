@@ -15,7 +15,7 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "listed-to": ["to", "instances"],
   send: ["name", "text", "paste", "instance", "deadline", "check"],
   key: ["name", "key", "instance", "deadline", "check"],
-  read: ["name", "scrollback", "lines", "styles", "instance"],
+  read: ["name", "scrollback", "lines", "styles", "instance", "channel"],
   kill: ["name", "instance"],
   "kill-server": ["holder"],
   retire: ["holder"],
@@ -40,6 +40,8 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "remote-link": ["owner", "linkId", "caller"],
   "remote-join": ["token"],
   "local-join": [],
+  /** 웹 우편 조작(term 우편함 05c) — 이 op 와 read.channel 을 모두 아는 holder 에만 원격 다리가 mailV1 을 알린다. */
+  "mail-action": ["name", "instance", "channel", "action", "opId", "revision", "check", "droppableCount", "deadline"],
   /** attach 흐름 줄(id 없음). */
   in: ["d"],
   resize: ["cols", "rows"],

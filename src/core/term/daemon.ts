@@ -560,6 +560,11 @@ class CliLink {
       fail("TERM_SUBMIT_UNSUPPORTED", "The running term holder is older than the web screen check; nothing was changed.");
       return true;
     }
+    if (request.op === "mail-action" && this.outer.holder.talk["mail-action"] === undefined) {
+      // 구 holder 는 모르는 op 에 연결을 끊는다 — 보내지 않고 거절한다(미실행 확정 · term 우편함 05c). 다리는 holder 말을 먼저 보므로 보통 오지 않는다.
+      fail("TERM_MAIL_UNSUPPORTED", "The running term holder is older than web mail actions; nothing was changed.");
+      return true;
+    }
     if (request.op === "submit" && this.outer.holder.talk.submit === undefined) {
       // 구 holder 는 모르는 op 에 연결을 끊는다 — 보내지 않고 거절한다(미실행 확정 · term 우편함 03).
       fail("TERM_SUBMIT_UNSUPPORTED", "The running term holder is older than web submits; nothing was sent. Send it as typed text instead.");

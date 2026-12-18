@@ -25,6 +25,11 @@ export interface WireSession {
    * (api 가 링크의 인증 주체로 귀속한다). ★open 본문에는 없다 — 다리는 범위 없이 연 목록으로 open 한다.
    */
   bound?: true;
+  /**
+   * 묶인 세션의 미확인 우편 수(term 우편함 05c · api sessions[].mailPending) — 0 = 알려진 빈 우편함. holder 가 묶인 줄에만 준다.
+   * ★서버에 올릴 때는 {@link uploadSessions} 가 mailV1 을 쓸 때만 남긴다(open·opt-in 없는 갱신에는 없다).
+   */
+  mailPending?: number;
 }
 
 /** 서버 장부에 올리는 끝 기록(api ENDED_ITEM) — command 는 PC 안 판정용이라 싣지 않는다. */
@@ -114,7 +119,17 @@ function wireSessions(listed: readonly ListedSession[]): WireSession[] {
       ...(session.instance !== undefined ? { instance: session.instance } : {}),
       kind: "user" as const,
       ...(session.owner !== undefined ? { bound: true as const } : {}),
+      ...(session.owner !== undefined && session.mailPending !== undefined ? { mailPending: session.mailPending } : {}),
     }));
+}
+
+/**
+ * 서버에 실제로 보내는 줄(순수 — 설계 «6.1 sessions»·«7.1 2»). mail = 이 링크에 mailV1 을 쓴다고 알린다:
+ * 그러면 묶인 줄마다 mailPending 을 싣고(값을 모르는 묶인 줄은 통째로 뺀다), 아니면 어느 줄에도 싣지 않는다(open·구 서버·opt-in 없는 갱신).
+ */
+export function uploadSessions(sessions: readonly WireSession[], mail: boolean): WireSession[] {
+  if (mail) return sessions.filter((session) => session.bound === undefined || session.mailPending !== undefined);
+  return sessions.map(({ mailPending: _mailPending, ...session }) => session);
 }
 
 /** 바뀜 판정 열쇠 — 같은 목록이면 같은 글(칸 순서까지 wireSessions 가 정한다). */

@@ -5,9 +5,10 @@ import { createRemoteHttp, openRemoteLog, runRemoteBridge } from "../../src/core
 
 /**
  * 시험 전용 — 원격 다리를 PC 연결(pc-bridge) 세션 «안»에서 돌린다(term 우편함 05a). 운영의 `pc run` 처럼 다리의 계보가 그 세션이라 holder 가 연결 주체
- * 등록을 받는다. 인자: 서버 주소 · pcId · 기대 userId · 기대 에이전트(사람이면 "null"). 세션을 지우면 끝난다.
+ * 등록을 받는다. 인자: 서버 주소 · pcId · 기대 userId · 기대 에이전트(사람이면 "null") · (선택) 신뢰 JSON {keysPath, accountKey, userId} — 주면 시험 브라우저의
+ * 봉인 채널을 받는다(05c). 세션을 지우면 끝난다.
  */
-const [endpoint, pcId, userId, agent] = process.argv.slice(2) as [string, string, string, string];
+const [endpoint, pcId, userId, agent, trust] = process.argv.slice(2) as [string, string, string, string, string | undefined];
 const paths = termPaths();
 const log = openRemoteLog(paths);
 const stop = new AbortController();
@@ -20,7 +21,7 @@ void runRemoteBridge({
   hostName: "test-host",
   cliVersion: "dev",
   remoteEnabled: true,
-  trust: undefined,
+  trust: trust === undefined ? undefined : JSON.parse(trust) as { keysPath: string; accountKey: string; userId: string },
   destination: `${endpoint}#${userId}`,
   notifier: createPcNotifier({ log, platform: "darwin", run: async () => undefined }),
   sessionEnv: Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === "string")),

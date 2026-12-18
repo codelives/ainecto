@@ -102,8 +102,20 @@ export type TermRequestBody =
    * 기다리던 입력 재생 없음). 아니면 TERM_SCREEN_CHECK. ★구 holder 는 모른다 — 바깥이 holder 말에 없으면 보내지 않고 거절한다.
    */
   | { op: "unlock"; name: string; check: number; instance?: string }
-  /** styles = 글자 속성·커서까지(원격 화면) — 옛 데몬은 버리고 글자만 준다. */
-  | { op: "read"; name: string; scrollback: boolean; lines?: number; styles?: boolean; instance?: string }
+  /**
+   * styles = 글자 속성·커서까지(원격 화면) — 옛 데몬은 버리고 글자만 준다. channel = 이 화면을 받는 웹 채널(term 우편함 05c) — 묶인 세션을 그 주체의
+   * 다리가 읽으면 답에 우편 칸(mailView.MailView)과 그 채널의 일회용 표를 싣는다. 옛 holder 는 칸을 버린다(다리는 holder 말로 먼저 본다).
+   */
+  | { op: "read"; name: string; scrollback: boolean; lines?: number; styles?: boolean; instance?: string; channel?: string }
+  /**
+   * 웹 우편 조작 한 건(term 우편함 05c · 설계 «4.3·6.1») — 묶인 세션의 그 주체 다리만. opId = 그 채널·인스턴스·판에 발급한 일회용 표(받는 순간 소비).
+   * insert = 맨 앞 미확인 한 건을 넣는다(TermSession.insertMail) · drop = 버릴 수 있는 droppableCount 건을 버린다(같은 판·건수일 때만).
+   * 답 = mailView.MailResult(본문 없음). deadline 은 send·key 와 같다. ★구 holder 는 모른다 — 바깥이 holder 말에 없으면 보내지 않고 거절한다.
+   */
+  | { op: "mail-action"; name: string; instance: string; channel: string; action: "insert"; opId: string; revision: number; check: number;
+    deadline?: number }
+  | { op: "mail-action"; name: string; instance: string; channel: string; action: "drop"; opId: string; revision: number; check: number;
+    droppableCount: number; deadline?: number }
   | { op: "kill"; name: string; instance?: string }
   /**
    * 세션을 모두 끝내고 holder 를 끈다. ★holder = 끌 holder 의 uuid(기능 묻기 caps 로 받은 값) — 없거나 다르면 거절한다(설계 3-4 · G4).
@@ -217,9 +229,9 @@ export function stampDeadline<T extends TermRequestBody>(request: T, deadline: n
   return isInputRequest(request) && request.deadline === undefined ? { ...request, deadline } : request;
 }
 
-/** 응답 기한을 싣는 입력 요청인가(send·key·submit). */
-export function isInputRequest(request: TermRequestBody): request is Extract<TermRequestBody, { op: "send" | "key" | "submit" }> {
-  return request.op === "send" || request.op === "key" || request.op === "submit";
+/** 응답 기한을 싣는 입력 요청인가(send·key·submit·mail-action). */
+export function isInputRequest(request: TermRequestBody): request is Extract<TermRequestBody, { op: "send" | "key" | "submit" | "mail-action" }> {
+  return request.op === "send" || request.op === "key" || request.op === "submit" || request.op === "mail-action";
 }
 
 export function encodeLine(message: TermClientMessage | TermResponse | TermEvent): string {
@@ -341,7 +353,15 @@ export function parseClientMessage(line: string): TermClientMessage {
     }
     case "read":
       return { id, op, name: stringField(record, "name"), scrollback: record.scrollback === true, lines: optionalSize(record, "lines"),
-        ...(record.styles === true ? { styles: true } : {}), ...optionalInstance(record) };
+        ...(record.styles === true ? { styles: true } : {}), ...optionalInstance(record),
+        ...(record.channel === undefined ? {} : { channel: nonEmptyField(record, "channel") }) };
+    case "mail-action": {
+      const target = { id, op, name: stringField(record, "name"), instance: nonEmptyField(record, "instance"), channel: nonEmptyField(record, "channel"),
+        opId: nonEmptyField(record, "opId"), revision: countField(record, "revision"), check: countField(record, "check"), ...optionalDeadline(record) };
+      if (record.action === "insert" && record.droppableCount === undefined) return { ...target, action: "insert" };
+      if (record.action === "drop") return { ...target, action: "drop", droppableCount: sizeField(record, "droppableCount") };
+      throw new TermProtocolError(`"action" must be "insert" or "drop" (with "droppableCount" only for drop).`);
+    }
     case "kill":
       return { id, op, name: stringField(record, "name"), ...optionalInstance(record) };
     case "watch":
@@ -432,6 +452,8 @@ export interface ListedSession {
   agentState: AgentState;
   /** 묶인 세션의 소유자(05a) — 그 주체의 다리 범위·로컬 범위의 ls 에만 있다. 원격 목록에는 bound 표시로만 싣는다. */
   owner?: SessionOwner;
+  /** 묶인 세션의 미확인 우편 수(05c) — holder 가 묶인 줄에만 준다. 원격 목록에는 mailV1 을 쓸 때만 싣는다. */
+  mailPending?: number;
 }
 
 /** `ls` 응답 → 끝 기록. ★칸이 없으면 undefined(옛 데몬 — 끝 기록을 모름 · ended-ack 도 모른다). 모양이 틀린 줄은 뺀다. */
@@ -468,7 +490,8 @@ function isListedSession(value: unknown): value is Omit<ListedSession, "agentSta
   }
   const session = value as Record<string, unknown>;
   return typeof session.name === "string" && typeof session.pid === "number" && typeof session.cwd === "string"
-    && typeof session.cols === "number" && typeof session.rows === "number" && (session.owner === undefined || isOwner(session.owner));
+    && typeof session.cols === "number" && typeof session.rows === "number" && (session.owner === undefined || isOwner(session.owner))
+    && (session.mailPending === undefined || (Number.isSafeInteger(session.mailPending) && (session.mailPending as number) >= 0));
 }
 
 /** `set-size` 응답 → 적용된 크기. 모양이 틀리면 undefined. */
@@ -561,6 +584,15 @@ function stringMapField(record: Record<string, unknown>, key: string): Record<st
     }
   }
   return output;
+}
+
+/** 0 이상의 안전한 정수(판·확인 번호). */
+function countField(record: Record<string, unknown>, key: string): number {
+  const value = record[key];
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new TermProtocolError(`"${key}" must be a non-negative integer.`);
+  }
+  return value;
 }
 
 function sizeField(record: Record<string, unknown>, key: string): number {

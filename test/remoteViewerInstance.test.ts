@@ -60,7 +60,7 @@ describe.skipIf(process.platform === "win32")("RemoteViewer — read 는 본 그
       onGone: () => undefined, onRefused: () => undefined, onUnknownSession: () => undefined,
       seal: async (body) => { sealed.push(body); return { n: sealed.length, c: "x" }; },
       executedThrough: () => 0,
-      onChannelEnded: () => undefined,
+      onChannelEnded: () => undefined, mail: () => false,
     });
     const running = viewer.run();
     const until = async (check: () => boolean, what: string) => {

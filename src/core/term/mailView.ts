@@ -1,0 +1,172 @@
+import type { AgentState } from "./programStatus";
+
+/**
+ * 웹 우편 조작의 계약(term 우편함 05c · 설계 _workspace/design/ainecto-term-mail-05-impl-design.md «6.1») — 순수 함수만. HTTP·데몬·우편함 I/O 0.
+ * 화면(frame)에 싣는 {@link MailView}, 봉인 답({@link mailAnswer}), holder 실패 코드 → 사유({@link mailReasonOf}) 를 여기 한 곳에서 만든다.
+ * ★우편 본문·붙여넣기 바이트는 어느 값에도 없다 — 웹은 대상·건수·사유·결과만 안다.
+ * 세 저장소 공통 예시: test/fixtures/mail05c-contract.json(api·front 와 같은 파일).
+ */
+export const MAIL_REASONS = ["empty", "available", "not-agent", "blocked", "unverified", "sending", "submitted", "partial", "unknown", "locked"] as const;
+export type MailReason = (typeof MAIL_REASONS)[number];
+
+export type MailAction = "insert" | "drop";
+/** insert → submitted·partial·unknown·stale·not-sent · drop → dropped·stale·not-sent·unknown. */
+export type MailOutcome = "submitted" | "partial" | "unknown" | "stale" | "not-sent" | "dropped";
+
+/** 봉인 화면의 우편 칸 — 그 채널·인스턴스의 지금 판. opId 는 조작할 수 있을 때만 있는 일회용 표. */
+export interface MailView {
+  revision: number;
+  pending: number;
+  /** 미해결 결정에서만 파생한다 — 07 전에는 늘 false. */
+  needsUser: boolean;
+  droppableCount: number;
+  reason: MailReason;
+  canInsert: boolean;
+  canDrop: boolean;
+  opId?: string;
+}
+
+/** 화면 자료를 만드는 사실 — 우편함 판·건수·맨 앞 건의 넣기 상태 + 화면 확인 잠금 + OSC 7501 집계. */
+export interface MailFacts {
+  revision: number;
+  pending: number;
+  droppable: number;
+  /** 맨 앞 건 — 넣는 중이거나 이미 넣은 결과(없으면 아직 안 넣음). */
+  head?: "sending" | "submitted" | "partial" | "unknown";
+  locked: boolean;
+  state: AgentState;
+  /** 루트 보고가 있나 — 없으면 에이전트가 전경이라고 볼 근거가 없다. */
+  rooted: boolean;
+  lost: boolean;
+}
+
+/**
+ * 사유 규칙(계약 G) — 빈 우편함 → 맨 앞 건의 넣기 상태 → 잠금 → 차단 → 보고 없음 → 오류·상태 상실 → 가능. ★허용값 자체로 넣기 직전 두 확인을
+ * 통과시키지 않는다(holder 가 쓰기 직전에 다시 본다). 폐기는 PTY 를 쓰지 않으므로 잠금·상태와 상관없이 버릴 수 있는 건수만 본다.
+ */
+export function mailView(facts: MailFacts): MailView {
+  const reason: MailReason = facts.pending === 0 ? "empty"
+    : facts.head !== undefined ? facts.head
+      : facts.locked ? "locked"
+        : facts.state === "blocked" ? "blocked"
+          : !facts.rooted ? "not-agent"
+            : facts.state === "error" || facts.state === "unknown" || facts.lost ? "unverified"
+              : "available";
+  return { revision: facts.revision, pending: facts.pending, needsUser: false, droppableCount: facts.droppable, reason,
+    canInsert: reason === "available", canDrop: facts.droppable > 0 };
+}
+
+/** holder 의 실패·실행권 코드 → 사유. 모르는 코드(판 어긋남·표 소비 등)는 사유 없음. */
+export function mailReasonOf(code: string): MailReason | undefined {
+  switch (code) {
+    case "empty":
+      return "empty";
+    case "busy":
+      return "sending";
+    case "check":
+    case "TERM_SCREEN_CHECK":
+      return "locked";
+    case "TERM_AGENT_NOT_FRONT":
+      return "not-agent";
+    case "TERM_SUBMIT_BLOCKED":
+    case "TERM_SUBMIT_CHANGED":
+      return "blocked";
+    case "TERM_SUBMIT_UNVERIFIED":
+    case "TERM_SUBMIT_APP_ERROR":
+      return "unverified";
+    case "TERM_SUBMIT_PARTIAL":
+      return "partial";
+    case "TERM_SUBMIT_UNKNOWN":
+      return "unknown";
+    default:
+      return undefined;
+  }
+}
+
+/** holder `mail-action` 의 결과(다리가 봉인 답으로 옮긴다). */
+export interface MailResult {
+  action: MailAction;
+  outcome: MailOutcome;
+  /** 적용 뒤 우편함 판. */
+  revision: number;
+  reason?: MailReason;
+  /** 실제로 버린 건수 — dropped 에만. */
+  count?: number;
+}
+
+const INSERT_OUTCOMES: readonly MailOutcome[] = ["submitted", "partial", "unknown", "stale", "not-sent"];
+const DROP_OUTCOMES: readonly MailOutcome[] = ["dropped", "stale", "not-sent", "unknown"];
+
+/**
+ * holder `mail-action` 답 → 결과(순수). 그 조작의 결과 종류·정수 범위·count(dropped 에만 ≥1)·사유가 맞을 때만. 아니면 undefined —
+ * 다리는 «모름»(unknown)으로 답한다(이미 들어갔을 수 있다 · 다시 보내지 않는다).
+ */
+export function readMailResult(data: unknown, action: MailAction): MailResult | undefined {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+  const record = data as Record<string, unknown>;
+  const outcome = record.outcome as MailOutcome;
+  if (record.action !== action || !(action === "insert" ? INSERT_OUTCOMES : DROP_OUTCOMES).includes(outcome) || !isCount(record.revision)) return undefined;
+  const dropped = outcome === "dropped";
+  if (dropped !== (record.count !== undefined) || (dropped && !(isCount(record.count) && record.count >= 1))) return undefined;
+  if (record.reason !== undefined && !(MAIL_REASONS as readonly unknown[]).includes(record.reason)) return undefined;
+  return { action, outcome, revision: record.revision, ...(record.reason !== undefined ? { reason: record.reason as MailReason } : {}),
+    ...(dropped ? { count: record.count as number } : {}) };
+}
+
+/**
+ * holder 에 닿지 못했거나 거절된 조작의 결과(순수) — 답을 못 받은 것(unknown = 이미 했을 수 있다)과 쓰기 전 거절(not-sent)만 가른다.
+ * revision 은 holder 답이 없으니 웹이 보낸 판 그대로.
+ */
+export function mailFailure(action: MailAction, revision: number, code: string, unanswered: boolean): MailResult {
+  const reason = mailReasonOf(code);
+  return { action, outcome: unanswered ? "unknown" : "not-sent", revision, ...(reason !== undefined ? { reason } : {}) };
+}
+
+/** 봉인 답 본문(계약 E) — ok 는 submitted·dropped 에만 참. 사유는 성공이 아닐 때만, count 는 dropped 에만. requestN = 그 조작의 웹→PC 번호. */
+export function mailAnswer(sent: { opId: string; session: string; instance: string; n: number }, result: MailResult): Record<string, unknown> {
+  const ok = result.outcome === "submitted" || result.outcome === "dropped";
+  return {
+    kind: "mail",
+    opId: sent.opId,
+    session: sent.session,
+    instance: sent.instance,
+    ok,
+    result: {
+      action: result.action,
+      requestN: sent.n,
+      revision: result.revision,
+      outcome: result.outcome,
+      ...(!ok && result.reason !== undefined ? { reason: result.reason } : {}),
+      ...(result.outcome === "dropped" && result.count !== undefined ? { count: result.count } : {}),
+    },
+  };
+}
+
+const VIEW_KEYS = ["revision", "pending", "needsUser", "droppableCount", "reason", "canInsert", "canDrop"];
+
+/**
+ * holder `read` 답의 mail 칸 → 화면 자료(계약 F). 정의한 칸만·범위·관계(버릴 수 ≤ 대기, 버리기면 1건 이상, 넣기면 대기 1건 이상, 조작할 수 있으면 표)가
+ * 맞을 때만. 아니면 undefined — 다리는 그 칸 없이 보낸다(웹은 조작을 닫는다).
+ */
+export function readMailView(data: unknown): MailView | undefined {
+  if (!data || typeof data !== "object" || !("mail" in data)) return undefined;
+  const value = (data as { mail: unknown }).mail;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const view = value as Record<string, unknown>;
+  const keys = Object.keys(view);
+  if (!VIEW_KEYS.every((key) => keys.includes(key)) || !keys.every((key) => VIEW_KEYS.includes(key) || key === "opId")) return undefined;
+  const count = (key: string): boolean => isCount(view[key]);
+  if (!count("revision") || !count("pending") || !count("droppableCount")) return undefined;
+  const { pending, droppableCount, canInsert, canDrop, needsUser, reason, opId } = view as unknown as MailView;
+  if (typeof needsUser !== "boolean" || typeof canInsert !== "boolean" || typeof canDrop !== "boolean") return undefined;
+  if (!(MAIL_REASONS as readonly unknown[]).includes(reason) || droppableCount > pending) return undefined;
+  if ((canDrop && droppableCount === 0) || (canInsert && pending === 0)) return undefined;
+  if (opId !== undefined && (typeof opId !== "string" || opId === "")) return undefined;
+  if ((canInsert || canDrop) !== (opId !== undefined)) return undefined;
+  return view as unknown as MailView;
+}
+
+/** 0 이상의 안전한 정수(판·건수). */
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}

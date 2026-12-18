@@ -13,6 +13,7 @@ import { InputQueue, type UserInput } from "./inputQueue";
 import { pasteBytes } from "./keys";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 import { Mailbox, type InsertResult } from "./mailbox";
+import { mailView, type MailView } from "./mailView";
 import { ProgramStatus, type AgentState } from "./programStatus";
 import type { SessionKind, SessionOwner, TermEvent } from "./protocol";
 import { QueryFilter, type BoundaryEvent } from "./queryFilter";
@@ -100,6 +101,8 @@ export interface SessionInfo {
   agentState: AgentState;
   /** 묶인 세션의 소유자(05a) — 보여 줄지는 holder 가 연결의 범위로 정한다. */
   owner?: SessionOwner;
+  /** 묶인 세션의 미확인 우편 수(05c) — 묶인 세션에만. 웹 목록의 «우편 N건 대기». */
+  mailPending?: number;
 }
 
 interface AttachState {
@@ -171,6 +174,8 @@ export class TermSession {
    * restore 한 세션은 새 인스턴스의 일반 세션이다(설계 4.2).
    */
   owner: SessionOwner | undefined;
+  /** 우편함의 보이는 상태가 바뀌었다(05c) — holder 가 목록 구독자에게 알린다(웹 건수). 화면 구독자는 이 세션이 따로 깨운다. */
+  onMailChange: (() => void) | undefined;
 
   private constructor(
     readonly spec: SessionSpec,
@@ -181,7 +186,10 @@ export class TermSession {
     private readonly computing: SessionCompute,
     private readonly foreground: ForegroundReader,
   ) {
-    this.mailbox = new Mailbox(this.instance, spec.kind !== "pc-bridge" && spec.input !== "none", () => this.notifyWatchers());
+    this.mailbox = new Mailbox(this.instance, spec.kind !== "pc-bridge" && spec.input !== "none", () => {
+      this.notifyWatchers();
+      this.onMailChange?.();
+    });
   }
 
   /** `computing` — 계산 모듈을 고르는 쪽(holder). 없으면 묶여 온 모듈. `foreground` — 전경을 읽는 곳(없으면 OS). */
@@ -230,8 +238,17 @@ export class TermSession {
       ...(this.lastOutputAt !== undefined ? { lastOutputAt: this.lastOutputAt } : {}),
       ...(this.spec.kind !== undefined ? { kind: this.spec.kind } : {}),
       agentState: this.status.agentState(),
-      ...(this.owner !== undefined ? { owner: this.owner } : {}),
+      ...(this.owner !== undefined ? { owner: this.owner, mailPending: this.mailbox.status().pending } : {}),
     };
+  }
+
+  /**
+   * 웹 화면의 우편 칸(term 우편함 05c · 설계 «6.1») — 우편함 판·건수·맨 앞 건 + 화면 확인 잠금 + 마지막으로 아는 OSC 7501 집계. 표(opId)는 holder 가 붙인다.
+   * ★넣기 직전 두 확인을 대신하지 않는다(그건 {@link submitAgentInput} 이 쓰기 직전에 다시 본다). 본문은 싣지 않는다.
+   */
+  mailView(): MailView {
+    return mailView({ ...this.mailbox.snapshot(), locked: this.queue.screenCheck().needed, state: this.status.agentState(),
+      rooted: this.status.rootState() !== "unknown", lost: this.status.lost() });
   }
 
   /** 지금까지 받은 출력을 모두 그린 뒤의 모드. */
