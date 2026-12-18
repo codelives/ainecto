@@ -79,7 +79,7 @@ function descends(table: ReadonlyMap<number, { ppid: number }>, pid: number, roo
 
 export interface AgentInputFacts {
   /**
-   * 보고한 도구의 신원 — 루트 보고가 새로 시작될 때(보고 세대의 시작) 한 번 본 전경 그룹과 그때 살아 있던 구성원. 같은 세대 안의 상태 변화로는 다시 정하지 않는다.
+   * 보고한 도구의 신원 — 루트 보고가 새로 시작될 때(보고 세대의 시작) 한 번 본 전경 그룹(판정은 그 우두머리). 같은 세대 안의 상태 변화로는 다시 정하지 않는다.
    * Enter 직전에는 본문 때 쓴 그 신원을 그대로 넘긴다. 보고가 없으면 undefined.
    */
   identity: ReporterIdentity | undefined;
@@ -99,8 +99,9 @@ export interface AgentInputFacts {
 export type AgentVerdict = { ok: true } | { ok: false; code: string; why: string };
 
 /**
- * 넣기 직전 두 확인 — 통과면 ok. ★헷갈리면 거절한다: 신원으로 기록한 구성원이 하나라도 지금 같은 전경 그룹에 없으면(끝남·백그라운드·PID 재사용·exec 교체·
- * 다른 그룹) 거절. 구성원이 늘어난 것(도구가 띄운 자식)은 거절 사유가 아니다. 거절 코드는 03 사용자 제출과 같은 뜻이면 같은 코드. 순수 함수.
+ * 넣기 직전 두 확인 — 통과면 ok. ★헷갈리면 거절한다: 신원으로 고정한 전경 그룹 우두머리(pid·생성 시점·실행 파일)가 지금 같은 전경 그룹의 우두머리가 아니면
+ * (끝남·백그라운드·PID 재사용·exec 교체·다른 그룹) 거절. 고정 때 있던 비우두머리 구성원이 사라진 것(도구의 짧은 자식)·보고 전부터 있던 자식은 거절 사유가 아니다.
+ * 거절 코드는 03 사용자 제출과 같은 뜻이면 같은 코드. 순수 함수.
  */
 export function evaluateAgentInput(facts: AgentInputFacts): AgentVerdict {
   if (facts.ended) return { ok: false, code: "TERM_SESSION_ENDED", why: "the session ended" };
@@ -112,10 +113,11 @@ export function evaluateAgentInput(facts: AgentInputFacts): AgentVerdict {
   if (!reported.ok) return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: `the program that reported its state could not be seen (${reported.reason})` };
   if (shell(reported.group)) return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: "the session's shell was in front when the app reported its state" };
   const [was, now] = [reported.group, facts.now.group];
-  const missing = was.members.find((member) => !now.members.some((alive) => alive.pid === member.pid && alive.started === member.started && alive.exe === member.exe));
-  if (was.group !== now.group || missing) {
+  const leader = was.members.find((member) => member.pid === was.group);
+  if (!leader) return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: "the leader of the program in front had already exited when the app reported its state" };
+  if (was.group !== now.group || !now.members.some((alive) => alive.pid === leader.pid && alive.started === leader.started && alive.exe === leader.exe)) {
     return { ok: false, code: "TERM_AGENT_NOT_FRONT",
-      why: "the program in front is not the one that reported its state (part of it exited, went to the background or was replaced)" };
+      why: "the program in front is not the one that reported its state (it exited, went to the background or was replaced)" };
   }
   // ★OSC 는 누가 냈는지 모른다 — 보고 뒤에 그룹에 들어왔을 수 있는 구성원(해상도 안 애매함 포함)이 있으면, 보고한 프로그램이 끝나고 같은 그룹의 다른
   //   프로그램(포장 아래 cat 등)이 남았을 수 있다. 우두머리는 그룹을 만든 프로세스라 늦게 든 손님일 수 없다.

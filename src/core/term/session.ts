@@ -141,7 +141,7 @@ export class TermSession {
   private readonly queue = new InputQueue({ settled: () => this.settled(), checkChanged: () => this.notifyWatchers() });
   /**
    * 보고한 도구의 신원(term 우편함 05b) — 루트 보고가 새로 시작될 때(보고 세대의 시작) 한 번 본 전경 그룹과 그 구성원. 같은 세대 안의 상태 변화(done 등)로는
-   * 다시 정하지 않고, 루트 보고가 사라지면(clear·리셋·셸 프롬프트·상실) 비운다. 넣기는 기록한 구성원이 모두 지금 같은 전경 그룹에 있어야 한다.
+   * 다시 정하지 않고, 루트 보고가 사라지면(clear·리셋·셸 프롬프트·상실) 비운다. 넣기는 그때의 우두머리가 지금도 같은 전경 그룹의 우두머리여야 하고, 보고 뒤에 들어왔을 수 있는 비우두머리 구성원이 없어야 한다.
    * 우편을 받는 세션만 본다.
    */
   private identity: Promise<ReporterIdentity> | undefined;

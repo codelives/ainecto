@@ -95,6 +95,9 @@ describe("넣기 직전 두 확인(05b) — 전경 에이전트인가 · 권한 
     for (const state of ["idle", "working", "done"] as const) expect(evaluateAgentInput(facts({ state }))).toEqual({ ok: true });
     expect(evaluateAgentInput(facts({ now: front(probeOf([proc(200), proc(202, { ppid: 200, pgid: 200, exe: "mcp" })])) }))).toEqual({ ok: true });
     expect(evaluateAgentInput(facts({ identity: reportedBy(wrapped), now: wrapped }))).toEqual({ ok: true });
+    // 고정 때 잡힌 도구의 짧은 자식(Claude 의 ps · agy 의 scutil)이 끝난 것은 거절 사유가 아니다(실도구 측정 12-18).
+    expect(evaluateAgentInput(facts({ identity: reportedBy(front(probeOf([proc(200), proc(204, { ppid: 200, pgid: 200, exe: "ps", startedBy: 10_500 })]))) })),
+      "고정 때 있던 비우두머리가 사라짐").toEqual({ ok: true });
     expect(evaluateAgentInput(facts({ now: front(probeOf([proc(200, { startedBy: 10_900 })])), identity: reportedBy(front(probeOf([proc(200, { startedBy: 10_900 })]))) })),
       "직접 띄운 빠른 에이전트(우두머리)는 보고와 같은 초에 시작해도 된다").toEqual({ ok: true });
   });
@@ -103,8 +106,10 @@ describe("넣기 직전 두 확인(05b) — 전경 에이전트인가 · 권한 
     ["셸 복귀(보고 뒤 셸이 전경)", { now: shellInFront }, "TERM_AGENT_NOT_FRONT"],
     ["셸로 연 세션의 셸이 든 그룹이 신원(남은 done)", { identity: reportedBy(shellInFront), now: shellInFront, state: "done", shellRoot: PTY }, "TERM_AGENT_NOT_FRONT"],
     ["셸로 연 세션 — 보고 때 셸이 전경이었다", { identity: reportedBy(front(probeOf([proc(PTY, { ppid: 1, pgid: 200, exe: "zsh" })]))), shellRoot: PTY }, "TERM_SUBMIT_UNVERIFIED"],
-    ["포장 아래 보고한 에이전트가 끝나고 같은 그룹의 다른 프로그램(cat)", { identity: reportedBy(wrapped),
-      now: front(probeOf([proc(200, { exe: "sh" }), proc(203, { ppid: 200, pgid: 200, exe: "cat" })])) }, "TERM_AGENT_NOT_FRONT"],
+    ["포장 아래 보고한 에이전트가 끝나고 보고 뒤에 시작한 같은 그룹의 다른 프로그램(cat)", { identity: reportedBy(wrapped),
+      now: front(probeOf([proc(200, { exe: "sh" }), proc(203, { ppid: 200, pgid: 200, exe: "cat", startedBy: 10_500 })])) }, "TERM_AGENT_NOT_FRONT"],
+    ["고정 때 우두머리가 이미 없었다", { identity: reportedBy(front(probeOf([proc(201, { ppid: PTY, pgid: 200, exe: "agent" })]))),
+      now: front(probeOf([proc(201, { ppid: PTY, pgid: 200, exe: "agent" })])) }, "TERM_SUBMIT_UNVERIFIED"],
     ["포장만 남은 그룹을 신원으로 본 뒤 보고 뒤에 시작한 cat 이 들어옴", { identity: reportedBy(front(probeOf([proc(200, { exe: "sh" })]))),
       now: front(probeOf([proc(200, { exe: "sh" }), proc(203, { ppid: 200, pgid: 200, exe: "cat", startedBy: 10_500 })])) }, "TERM_AGENT_NOT_FRONT"],
     ["보고와 같은 초(해상도 안 애매함)에 시작한 비우두머리 구성원 — 고정 때 이미 있었어도", { identity: reportedBy(front(probeOf([proc(200, { exe: "sh" }),
