@@ -122,15 +122,16 @@ describe.runIf(VERIFIED)("term mail — 로컬 우편함", () => {
     await assertLogPairs();
   }, LONG * 2);
 
-  it("주소: 이름·자기·없는 주소·제어용 세션은 거절 · 같은 이름으로 다시 만든 세션은 새 주소의 빈 우편함 · 작업자 전용은 07 전 거절", async () => {
+  it("주소: 이름·자기·없는 주소·제어용 세션은 거절 · 같은 이름으로 다시 만든 세션은 새 주소의 빈 우편함 · 비작업자의 작업자 전용 송신은 거절", async () => {
     const id = await shells("a", "b");
     expect(await failed("a", send("b", 1), "이름")).toBe("TERM_USAGE");
     expect(await failed("a", send(id.a!, 1), "자기")).toBe("TERM_MAIL_SELF");
     expect(await failed("a", send("00000000-0000-4000-8000-00000000abcd", 1), "없음")).toBe("TERM_MAIL_NO_RECIPIENT");
-    // 07 전용 송신 — 정상 형식은 workerV1 을 알리지 않는 동안 보내기 전에 미지원(비작업자 거절은 termWorker.integration 이 holder 에서 본다),
-    // 잘못된 형식(--needs-user 만·--outcome 없음)은 사용법 오류.
-    expect(await failed("a", send(id.b!, 1, "done", ["--attempt", "00000000-0000-4000-8000-000000000001", "--outcome", "succeeded"]), "{}"))
-      .toBe("TERM_MAIL_UNSUPPORTED");
+    // 07 전용 송신 — 비작업자의 정상 형식은 holder 가 저장 없이 거절, 잘못된 형식(--needs-user 만·--outcome 없음)은 사용법 오류.
+    expect(await failed("a", send(id.b!, 1, "done", ["--attempt", "00000000-0000-4000-8000-000000000001", "--outcome", "succeeded"]),
+      JSON.stringify({ result: "r", evidence: "e" }))).toBe("TERM_MAIL_WORKER_ONLY");
+    expect(await failed("a", send(id.b!, 1, "question", ["--needs-user", "--attempt", "00000000-0000-4000-8000-000000000001"]), "결정?"))
+      .toBe("TERM_MAIL_WORKER_ONLY");
     expect(await failed("a", send(id.b!, 1, "question", ["--needs-user"]), "결정?")).toBe("TERM_USAGE");
     expect(await failed("a", send(id.b!, 1, "done", ["--attempt", "00000000-0000-4000-8000-000000000001"]), "{}")).toBe("TERM_USAGE");
 

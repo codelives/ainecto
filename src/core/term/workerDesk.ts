@@ -365,6 +365,8 @@ export class WorkerDesk {
 
   /** 작업자 전용 보고를 지금 받나 — 그 시도의 현재 작업자·현재 총괄에게·전달 상태(설계 «8.1» 3). 받으면 그 시도. */
   private assertReporter(sender: TermSession, attempt: Attempt | undefined, to: string): Attempt {
+    // 작업자가 아니면 시도가 있든 없든 같은 답 — 시도 번호를 더듬어 볼 수 없게 역할을 먼저 본다.
+    if (sender.role !== "sub") throw new TermError("TERM_MAIL_WORKER_ONLY", "Only a worker session can send this; nothing was stored.");
     if (!attempt || this.currentOf(attempt.workerInstance)?.attemptId !== attempt.attemptId) {
       throw new TermError("TERM_ATTEMPT_STALE", "That is not the current attempt; check ainecto term mail status.");
     }

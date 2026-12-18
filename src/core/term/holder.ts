@@ -4,16 +4,17 @@ import { unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { ensurePrivateDir, isNodeError, writePrivateFileAtomic } from "../fs/privateFiles";
 import { controllingTerminal, endedFromOutside, resolveCommand } from "../os/launch";
+import { readCodexSetting } from "./codexSetting";
 import { checkAgyRules, disposeAgyRules, prepareAgyRules, type AgyRules } from "./agyRules";
 import { matchCaller, ownerPrincipal, processStarted, type LineageEntry } from "./caller";
 import { acquireDaemonLock } from "./daemonLock";
 import { DaemonLog } from "./daemonLog";
-import { errorCode, errorMessage, TermError } from "./errors";
+import { errorCode, errorMessage, inputExpired, TermError } from "./errors";
 import { HOLDER_TALK, type HolderCaps } from "./holderTalk";
 import { afterListen, helloProof, prepareListen, type IpcAddress } from "./ipc";
 import { mergeEnded, readEndedBook, removeEndedBook, withEnded, withListedTo, withoutAcked, writeEndedBook } from "./endedBook";
 import { readManifest, writeManifest, type ManifestEntry } from "./manifest";
-import type { TermPaths } from "./paths";
+import { ownerOnlyFileModes, type TermPaths } from "./paths";
 import {
   encodeLine,
   LineDecoder,
@@ -482,6 +483,8 @@ class Holder {
       talk: Object.fromEntries(Object.entries(HOLDER_TALK).map(([op, fields]) => [op, [...fields]])),
       lease: this.lease ? { outer: this.lease.outer, version: this.lease.version } : null,
       compute: this.compute.describe(),
+      // agy 총괄 임시 정의는 «이 사용자만» 권한을 파일 모드로 보장할 수 있는 곳에서만 선언한다(Windows ACL 은 아직 다루지 않는다).
+      ...(ownerOnlyFileModes() ? { agyMainV1: true as const } : {}),
     };
   }
 
@@ -760,8 +763,16 @@ class Holder {
       await disposeAgyRules(agy!);
       agy = undefined;
     }
-    // Codex 의 사용자 developer_instructions 확인(config/read)은 아직 없다 — 확인 불가라 원래 도구로 연다(07d 실기 확인 몫).
-    const plan = planMainLaunch(request.tool, { outside, codexSetting: "unknown", ...(agy ? { agy } : {}) });
+    // Codex 는 사용자 developer_instructions 를 덮지 않으려고 같은 실행 파일·폴더·환경의 config/read 로 먼저 본다 — 판정 불가면 원래 codex(unverified).
+    const codexBinary = request.tool === "codex" && outside ? resolveCommand("codex", request.env) : undefined;
+    const codexSetting = codexBinary === undefined ? "unknown"
+      : await readCodexSetting(codexBinary, { cwd: request.cwd, env: request.env, deadline: request.deadline ?? Date.now() + DAEMON_RESPONSE_TIMEOUT_MS });
+    if (request.deadline !== undefined && Date.now() >= request.deadline) {
+      // 확인하는 사이 보낸 쪽의 기한이 지났다 — 결과를 못 받을 생성은 하지 않는다(만든 것 0).
+      if (agy) await disposeAgyRules(agy);
+      throw inputExpired();
+    }
+    const plan = planMainLaunch(request.tool, { outside, codexSetting, ...(agy ? { agy } : {}) });
     const entry: ManifestEntry = { name: request.name, cwd: request.cwd, command: [request.tool], createdAt: new Date().toISOString(),
       ...(request.project !== undefined ? { project: request.project } : {}), kind: "user" };
     const viewer = this.viewer(connection);

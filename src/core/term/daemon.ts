@@ -10,7 +10,7 @@ import { acquireOuterStartLock } from "./daemonLock";
 import { DaemonLog } from "./daemonLog";
 import { errorCode, errorMessage, inputExpired, TermError } from "./errors";
 import { NO_LEASE_CODE, requestMeta, type DaemonReadiness } from "./holder";
-import { HOLDER_TALK, holderCaps, newerVersion, type HolderCaps, type OuterCaps } from "./holderTalk";
+import { HOLDER_TALK, holderCaps, newerVersion, outerWorkerMarks, type HolderCaps, type OuterCaps } from "./holderTalk";
 import {
   afterListen,
   connectAddress,
@@ -310,7 +310,7 @@ class Outer {
   /** CLI 의 기능 묻기 답 — 이 바깥 + holder(설계 G4: 판·구조는 살아 있는 상대에게). */
   caps(): OuterCaps {
     return { outer: this.uuid, version: this.version, holder: this.holder.holder, holderVersion: this.holder.version, holderPid: this.holder.pid,
-      talk: this.holder.talk, outerTalk: HOLDER_TALK as Record<string, string[]> };
+      talk: this.holder.talk, outerTalk: HOLDER_TALK as Record<string, string[]>, ...outerWorkerMarks(this.holder) };
   }
 
   helloProof(nonce: string): string {

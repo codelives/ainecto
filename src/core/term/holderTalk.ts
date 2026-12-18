@@ -73,6 +73,8 @@ export interface HolderCaps {
   lease: { outer: string; version: string } | null;
   /** 지금 쓰는 계산 모듈(설계 3-2) — 판 · 불러온 파일의 지문(묶여 온 것이면 없음). 이 칸이 없는 holder 는 없다(첫 holder 판부터). */
   compute?: { version: string; digest?: string };
+  /** agy 총괄 임시 정의를 만들 수 있다는 holder 의 선언(07 «6.1») — 바깥이 검증해 {@link OuterCaps.agyMainV1} 로 넘긴다. */
+  agyMainV1?: true;
 }
 
 /** caps 답 → holder 기능. 모양이 틀리면 undefined(옛 구조 데몬은 caps 에 답하지 않고 끊는다). 순수 함수. */
@@ -94,6 +96,7 @@ export function holderCaps(data: unknown): HolderCaps | undefined {
     talk: talk as Record<string, string[]>,
     lease: lease as HolderCaps["lease"],
     ...(compute ? { compute } : {}),
+    ...(value.agyMainV1 === true ? { agyMainV1: true as const } : {}),
   };
 }
 
@@ -133,11 +136,24 @@ const WORKER_REQUIRED = ["submit", "unlock", "send", "key", "mail-status", "mail
 
 /** 이 조합에서 07 작업자 경로를 쓸 수 있나 — 바깥 표지 + holder·바깥 말 모두에 필수 op·칸이 다 있다. 하나라도 빠지면 전용 요청을 보내지 않는다. 순수 함수. */
 export function supportsWorkerV1(caps: OuterCaps): boolean {
-  const has = (talk: Record<string, string[]> | undefined, op: string): boolean => {
+  return caps.workerV1 === true && speaksWorker(caps.talk) && speaksWorker(caps.outerTalk);
+}
+
+/** 이 말이 07 필수 op 와 이 CLI 의 칸을 빠짐없이 갖는가(문자열 배열 구조까지). 순수 함수. */
+function speaksWorker(talk: Record<string, string[]> | undefined): boolean {
+  return WORKER_REQUIRED.every((op) => {
     const fields = talk?.[op];
     return Array.isArray(fields) && fields.every((field) => typeof field === "string") && HOLDER_TALK[op]!.every((field) => fields.includes(field));
-  };
-  return caps.workerV1 === true && WORKER_REQUIRED.every((op) => has(caps.talk, op) && has(caps.outerTalk, op));
+  });
+}
+
+/**
+ * 바깥이 caps 에 더할 07 표지(설계 07 «4.1» 3) — ★바깥 자신은 이 판의 전달(호출자·기한·전용 op)을 알므로, 실제 holder 말이 완전할 때만 workerV1.
+ * agyMainV1 은 그 위에 holder 가 선언했을 때만. 구 holder 면 둘 다 없다. 순수 함수 — 표지를 켜는 곳은 Outer.caps() 한 곳.
+ */
+export function outerWorkerMarks(holder: HolderCaps): Pick<OuterCaps, "workerV1" | "agyMainV1"> {
+  if (!speaksWorker(holder.talk)) return {};
+  return holder.agyMainV1 === true ? { workerV1: true, agyMainV1: true } : { workerV1: true };
 }
 
 /** agy 총괄 시작문을 붙여도 되나 — 작업자 경로 + 선택 표시. 없으면 agy 는 원래 new 로 연다. 순수 함수. */

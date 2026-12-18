@@ -129,3 +129,16 @@ describe("term rules show — 데몬 없이 같은 원문", () => {
     await expect(run(["rules", "show", "--role", "boss"], false)).rejects.toMatchObject({ code: "TERM_USAGE" });
   });
 });
+
+describe("도움말 — 07 명령과 제약(07d)", () => {
+  it("총괄·작업자·rules show·우편 07 동작·사람 전용·Windows 제약을 싣는다", async () => {
+    const { TERM_HELP_LINES } = await import("../src/adapters/cli/termCommand");
+    const help = TERM_HELP_LINES.join("\n");
+    for (const part of ["--no-rules", "term new <name> --parent <coordinatorUUID> --task <taskUUID>", "term rules show --role main|sub",
+      "--type done --attempt <attemptUUID> --outcome succeeded|failed", "--needs-user --attempt <attemptUUID>", "term mail status [--attempt <attemptUUID> | --decisions]",
+      "term mail decide --to <coordinatorUUID> <questionUUID> --stdin|--dismiss", "term mail review --attempt <attemptUUID> --decision accept|rework|close",
+      "term mail continue --task <taskUUID> --attempt <attemptUUID> --stdin", "term mail dispatch --attempt <attemptUUID> --version N", "Windows"]) {
+      expect({ part, found: help.includes(part) }).toEqual({ part, found: true });
+    }
+  });
+});

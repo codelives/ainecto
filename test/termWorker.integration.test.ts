@@ -1,21 +1,25 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { LONG, ok, rig, ROOT, sessions, TSX, until, useTermRig } from "./termRig";
-import { termRequestAfterCaps } from "../src/core/term/client";
+import { holderPids, LONG, ok, rig, ROOT, sessions, TSX, until, useTermRig } from "./termRig";
+import { daemonCaps, termRequestAfterCaps } from "../src/core/term/client";
 import { termPaths } from "../src/core/term/paths";
-import { buildWorkerInput, renderTermRules } from "../src/core/term/termRules";
+import { buildWorkerInput, renderTermRules, tomlBasicString } from "../src/core/term/termRules";
 
 /**
  * 총괄의 직접 위임(term 우편함 07c) — 진짜 CLI·바깥·holder·PTY. 도구 자리(claude·codex·agy)는 node 가짜 도구(fixtures/fakeTermAgent.mjs — 전경·OSC 7501·받은 바이트 기록).
- * 07 요청은 세션 «안»의 가짜 도구가 자식으로 친다(fixtures/workerCall.ts — 바깥이 그 계보로 호출자를 판정한다). 07c 는 workerV1 표지를 열지 않으므로
- * CLI 문 대신 이 호출로 바깥·holder 경로를 보고, CLI 는 표지 없음으로 보내기 전에 거절하는지만 본다. 승인창·진짜 모델에는 아무것도 보내지 않는다.
+ * 07 요청은 세션 «안»의 가짜 도구가 자식으로 친다 — 바깥이 그 계보로 호출자를 판정한다. 전이 세부는 raw 요청(fixtures/workerCall.ts)으로,
+ * 사용자 명령 한 바퀴와 구판 조합은 진짜 CLI 로 본다. 승인창·진짜 모델에는 아무것도 보내지 않는다.
  */
 useTermRig();
 
 const AGENT = join(ROOT, "test/fixtures/fakeTermAgent.mjs");
 const CALL = join(ROOT, "test/fixtures/workerCall.ts");
+const APP_SERVER = join(ROOT, "test/fixtures/fakeCodexAppServer.mjs");
 const quote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
 const VERIFIED = process.platform === "darwin" || process.platform === "linux";
 type Reply = { ok: true; data: Record<string, any> } | { ok: false; code: string; message: string };
@@ -27,7 +31,9 @@ beforeEach(() => {
   const bin = join(rig.home, "bin");
   mkdirSync(bin);
   for (const tool of ["claude", "codex", "agy"]) {
-    writeFileSync(join(bin, tool), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(AGENT)} "$@"\n`);
+    // codex app-server 는 설정 조회 자리(가짜 app-server) — 나머지는 가짜 도구.
+    const appServer = tool === "codex" ? `[ "$1" = app-server ] && exec ${quote(process.execPath)} ${quote(APP_SERVER)}\n` : "";
+    writeFileSync(join(bin, tool), `#!/bin/sh\n${appServer}exec ${quote(process.execPath)} ${quote(AGENT)} "$@"\n`);
     chmodSync(join(bin, tool), 0o755);
   }
   rig.env.PATH = `${bin}:${rig.env.PATH}`;
@@ -69,6 +75,31 @@ function person(body: object): Reply {
   if (process.platform === "darwin") execFileSync("script", ["-q", "/dev/null", "/bin/sh", "-c", line], { env: rig.env, stdio: "ignore" });
   else execFileSync("script", ["-qec", line, "/dev/null"], { env: rig.env, stdio: "ignore" });
   return JSON.parse(readFileSync(out, "utf8")) as Reply;
+}
+
+/** 세션 안에서 진짜 CLI 한 번(--json · 과제·본문은 파일에서 표준 입력으로) — 종료 코드·표준 출력·표준 오류. */
+async function inside(session: string, argv: string[], stdin?: string): Promise<{ code: number; out?: unknown; err?: unknown }> {
+  counter += 1;
+  const file = (suffix: string): string => join(rig.home, `cli-${counter}.${suffix}`);
+  writeFileSync(file("in"), stdin ?? "");
+  const line = [process.execPath, ...rig.nodeArgs, "--json", ...argv].map(quote).join(" ");
+  await ok("term", "send", session, "--", `${line} < ${quote(file("in"))} > ${quote(file("out"))} 2> ${quote(file("err"))}; echo $? > ${quote(file("code.tmp"))}; `
+    + `mv ${quote(file("code.tmp"))} ${quote(file("code"))}`);
+  await ok("term", "key", session, "Enter");
+  await until(() => existsSync(file("code")), `${argv.slice(0, 3).join(" ")} in ${session}`);
+  const parse = (text: string): unknown => (text.trim() === "" ? undefined : JSON.parse(text));
+  return { code: Number(readFileSync(file("code"), "utf8").trim()), out: parse(readFileSync(file("out"), "utf8")), err: parse(readFileSync(file("err"), "utf8")) };
+}
+
+/** 사람의 터미널에서 진짜 CLI 한 번(관리 PTY 밖의 새 가상 터미널) — 성공이면 표준 출력, 아니면 표준 오류의 JSON. */
+function personCli(argv: string[]): unknown {
+  counter += 1;
+  const out = join(rig.home, `person-cli-${counter}`);
+  const line = `${[process.execPath, ...rig.nodeArgs, "--json", ...argv].map(quote).join(" ")} > ${quote(`${out}.out`)} 2> ${quote(`${out}.err`)}`;
+  if (process.platform === "darwin") execFileSync("script", ["-q", "/dev/null", "/bin/sh", "-c", line], { env: rig.env, stdio: "ignore" });
+  else execFileSync("script", ["-qec", line, "/dev/null"], { env: rig.env, stdio: "ignore" });
+  const text = readFileSync(`${out}.out`, "utf8").trim() || readFileSync(`${out}.err`, "utf8");
+  return JSON.parse(text);
 }
 
 const firstArgs = (session: string): unknown => JSON.parse(readFileSync(agentFile(session, "args"), "utf8").split("\n")[0]!);
@@ -183,20 +214,117 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·검
     expect(person({ op: "worker-review", attemptId, decision: "close" })).toMatchObject({ ok: true, data: { decision: "close" } });
   }, LONG);
 
-  it("07c 는 workerV1 을 알리지 않는다 — CLI 는 작업자 생성을 보내기 전에 거절하고, 표준 도구 new 는 시작문 없이 원래 new 한 번", async () => {
-    const lead = await coordinator();
-    counter += 1;
-    const file = (suffix: string): string => join(rig.home, `cli-${counter}.${suffix}`);
-    writeFileSync(file("in"), "과제");
-    const cli = [process.execPath, ...rig.nodeArgs, "--json", "term", "new", "w9", "--parent", lead, "--task", randomUUID(), "--", "codex"].map(quote).join(" ");
-    await ok("term", "send", "lead", "--", `${cli} < ${quote(file("in"))} > ${quote(file("out"))} 2> ${quote(file("err"))}; echo $? > ${quote(file("code"))}`);
-    await ok("term", "key", "lead", "Enter");
-    await until(() => existsSync(file("code")) && readFileSync(file("code"), "utf8").trim() !== "", "cli worker refused");
-    expect(JSON.parse(readFileSync(file("err"), "utf8"))).toMatchObject({ error: { code: "TERM_MAIL_UNSUPPORTED" } });
-    expect((await sessions()).map((row) => row.name)).not.toContain("w9");
+  it("CLI 한 바퀴 — 표준 new 는 총괄 · 세션 안 term new 는 작업자(과제는 표준 입력) · mail done · 사람 review · continue", async () => {
+    await ok("term", "new", "keep", "--", "cat");
+    const lead = JSON.parse(await ok("--json", "term", "new", "lead", "--", "claude")) as { data: { instance: string; role: string; rules: unknown } };
+    expect(lead.data).toMatchObject({ role: "main", rules: { role: "main", channel: "system", version: 1, applied: true } });
+    await until(() => existsSync(agentFile("lead", "args")), "lead started");
+    expect(firstArgs("lead")).toEqual(["--append-system-prompt", renderTermRules("main")]);
+    const L = lead.data.instance;
+    const task = randomUUID();
+    const started = await inside("lead", ["term", "new", "w1", "--parent", L.toUpperCase(), "--task", task, "--", "codex"], "첫 과제");
+    expect(started).toMatchObject({ code: 0, out: { ok: true, data: { name: "w1", parentInstance: L, taskId: task, dispatch: { state: "submitted" } } } });
+    const attemptId = (started.out as { data: { attemptId: string } }).data.attemptId;
+    await until(() => pastes("w1").length === 1, "first input");
+    expect(pastes("w1")).toEqual([`\x1b[200~${buildWorkerInput({ parentInstance: L, taskId: task, attemptId }, "첫 과제")}\x1b[201~\r`]);
 
-    await ok("term", "new", "plain-claude", "--", "claude");
+    const result = JSON.stringify({ result: "요약 한 줄", evidence: "README 1행" });
+    expect(await inside("w1", ["term", "mail", "send", "--to", L, "--seq", "1", "--type", "done", "--attempt", attemptId, "--outcome", "succeeded", "--stdin"],
+      result)).toMatchObject({ code: 0, out: { ok: true, data: { status: "stored", attemptId } } });
+    expect(await inside("lead", ["term", "mail", "status", "--attempt", attemptId])).toMatchObject({ code: 0,
+      out: { ok: true, data: { stage: "review", outcome: "succeeded", data: { result: "요약 한 줄" } } } });
+    expect(await inside("lead", ["term", "mail", "status"])).toMatchObject({ code: 0, out: { ok: true, data: { role: "main", decisionCount: 0 } } });
+    // 검토는 사람만 — 총괄 안에서는 거절, 관리 PTY 밖 터미널의 CLI 는 받는다.
+    expect(await inside("lead", ["term", "mail", "review", "--attempt", attemptId, "--decision", "rework"])).toMatchObject({ code: 1,
+      err: { error: { code: "TERM_OWNER_REQUIRED" } } });
+    expect(personCli(["term", "mail", "review", "--attempt", attemptId, "--decision", "rework"])).toMatchObject({ ok: true, data: { decision: "rework" } });
+    const next = await inside("lead", ["term", "mail", "continue", "--task", task, "--attempt", attemptId, "--stdin"], "둘째 과제");
+    expect(next).toMatchObject({ code: 0, out: { ok: true, data: { previousAttemptId: attemptId, dispatch: { state: "submitted" } } } });
+    await until(() => pastes("w1").length === 2, "second input");
+
+    // 작업자는 일반 new 로 떨어지지 않는다 — 과제가 터미널이면(파이프 아님) 사용법 오류, 자유 인자는 거절.
+    expect(await inside("lead", ["term", "new", "w2", "--parent", L, "--task", randomUUID(), "--", "claude", "--resume"], "x")).toMatchObject({ code: 1,
+      err: { error: { code: "TERM_USAGE" } } });
+    expect((await sessions()).map((row) => row.name).sort()).toEqual(["keep", "lead", "w1"]);
+    // --no-rules·자유 인자는 원래 new 한 번(시작문 없음)
+    await ok("term", "new", "plain-claude", "--no-rules", "--", "claude");
     await until(() => existsSync(agentFile("plain-claude", "args")), "plain claude started");
     expect(firstArgs("plain-claude")).toEqual([]);
+  }, LONG);
+});
+
+describe.runIf(VERIFIED)("term 총괄 위임 — Codex 사용자 설정 확인(07d)", () => {
+  const codexLead = async (name: string, config: object | undefined): Promise<Record<string, any>> => {
+    if (config) writeFileSync(join(rig.home, "codex-config.json"), JSON.stringify(config));
+    else rmSync(join(rig.home, "codex-config.json"), { force: true });
+    const out = JSON.parse(await ok("--json", "term", "new", name, "--", "codex")) as { data: Record<string, any> };
+    await until(() => existsSync(agentFile(name, "args")), `${name} started`);
+    return out.data;
+  };
+
+  it("값이 없으면(null) -c developer_instructions 한 인자 · 사용자 값(빈 문자열 포함)이 있거나 판정 불가면 원래 codex 한 번", async () => {
+    await ok("term", "new", "keep", "--", "cat");
+    expect(await codexLead("c1", { model: null, developer_instructions: null })).toMatchObject({ role: "main", rules: { role: "main", applied: true } });
+    expect(firstArgs("c1")).toEqual(["-c", `developer_instructions=${tomlBasicString(renderTermRules("main"))}`]);
+    expect(JSON.parse(readFileSync(join(rig.home, "codex-read.json"), "utf8"))).toEqual({ cwd: rig.home });
+    expect(await codexLead("c2", { developer_instructions: "" })).toMatchObject({ role: "plain", rules: { applied: false, reason: "user-setting" } });
+    expect(firstArgs("c2")).toEqual([]);
+    expect(await codexLead("c3", { model: null })).toMatchObject({ role: "plain", rules: { reason: "unverified" } });
+    expect(await codexLead("c4", { error: { code: -32603, message: "legacy profile" } })).toMatchObject({ role: "plain", rules: { reason: "unverified" } });
+    expect(await codexLead("c5", undefined)).toMatchObject({ role: "plain", rules: { reason: "unverified" } });
+    for (const name of ["c3", "c4", "c5"]) expect(firstArgs(name)).toEqual([]);
+    // 조회는 생성 한 번당 한 번 — 다시 띄우지 않는다.
+    expect(readFileSync(join(rig.home, "codex-app-server.count"), "utf8")).toBe("11111");
+  }, LONG);
+});
+
+describe.runIf(VERIFIED)("term 총괄 위임 — 구판 조합(07d)", () => {
+  /** 0.20.0(05까지 · 07 없음) — 실제 구 코드. */
+  const OLD_COMMIT = "665e250";
+  let oldRoot = "";
+
+  beforeAll(async () => {
+    oldRoot = await mkdtemp(join(tmpdir(), "aterm-worker-old-"));
+    execFileSync("/bin/sh", ["-c", `git -C "${ROOT}" archive ${OLD_COMMIT} | tar -x -C "${oldRoot}"`]);
+    symlinkSync(join(ROOT, "node_modules"), join(oldRoot, "node_modules"));
+  });
+
+  afterAll(async () => {
+    if (oldRoot) await rm(oldRoot, { recursive: true, force: true });
+  });
+
+  it("새 CLI·새 바깥 + 구 holder — 표지 없음 · 작업자는 보내기 전 거절(만든 것 0) · 표준 new 는 시작문 없이 한 번 · 04 우편 유지", async () => {
+    const child = spawn(process.execPath, ["--import", TSX, `--conditions=${rig.marker}`, join(oldRoot, "src/bin/ainecto.ts"), "term", "holder", "--ready-fd", "3"], {
+      cwd: rig.home, env: rig.env, stdio: ["ignore", "ignore", "ignore", "pipe"], detached: true,
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.stdio[3]!.once("data", () => resolve());
+      child.once("exit", (code) => reject(new Error(`old holder exited ${code}`)));
+    });
+    child.unref();
+    await ok("term", "new", "lead", "--", "claude");
+    expect(holderPids()).toEqual([child.pid]);
+    const caps = await daemonCaps(termPaths(rig.home));
+    expect(caps.daemon && caps.caps).toMatchObject({ holder: expect.any(String) });
+    expect(caps.daemon && (caps.caps?.workerV1 ?? caps.caps?.agyMainV1)).toBeUndefined();
+    await until(() => existsSync(agentFile("lead", "args")), "lead started");
+    expect(firstArgs("lead")).toEqual([]);
+    const listed = await sessions() as unknown as { name: string; instance: string }[];
+    const L = listed.find((row) => row.name === "lead")!.instance;
+    expect(await inside("lead", ["term", "new", "w1", "--parent", L, "--task", randomUUID(), "--", "codex"], "과제")).toMatchObject({ code: 1,
+      err: { error: { code: "TERM_MAIL_UNSUPPORTED" } } });
+    expect(await inside("lead", ["term", "mail", "status"])).toMatchObject({ code: 0, out: { ok: true, data: { address: L } } });
+    expect((await sessions()).map((row) => row.name)).toEqual(["lead"]);
+  }, LONG * 2);
+
+  it("구 CLI + 새 바깥·holder — 구 new 는 역할 추가 없이 원래 명령 · 04 우편 그대로", async () => {
+    await ok("term", "new", "keep", "--", "cat");
+    const old = (...args: string[]): string => execFileSync(process.execPath, ["--import", TSX, `--conditions=${rig.marker}`, join(oldRoot, "src/bin/ainecto.ts"),
+      ...args], { env: rig.env, encoding: "utf8" });
+    old("term", "new", "lead", "--", "claude");
+    await until(() => existsSync(agentFile("lead", "args")), "lead started");
+    expect(firstArgs("lead")).toEqual([]);
+    const rows = await sessions() as unknown as { name: string; role?: string }[];
+    expect(rows.find((row) => row.name === "lead")).toMatchObject({ role: "plain" });
   }, LONG);
 });

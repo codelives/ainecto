@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agyMainReady, HOLDER_TALK, supportsWorkerV1, type OuterCaps } from "../src/core/term/holderTalk";
+import { agyMainReady, HOLDER_TALK, holderCaps, outerWorkerMarks, supportsWorkerV1, type HolderCaps, type OuterCaps } from "../src/core/term/holderTalk";
 import { parseClientMessage } from "../src/core/term/protocol";
 
 /**
@@ -75,5 +75,18 @@ describe("07 작업자 기능 판정 — 바깥 표지와 실제 holder 말이 �
     expect(agyMainReady({ ...full, agyMainV1: true })).toBe(true);
     expect(agyMainReady({ ...full, agyMainV1: true, workerV1: undefined })).toBe(false);
     expect(supportsWorkerV1({ ...full, agyMainV1: undefined })).toBe(true);
+  });
+
+  it("바깥의 표지(07d) — 실제 holder 말이 완전할 때만 workerV1, agyMainV1 은 holder 가 선언했을 때만 덧붙인다(구 holder 는 둘 다 없음)", () => {
+    const holder: HolderCaps = { holder: "h", pid: 1, version: "0.21.0", talk: HOLDER_TALK as Record<string, string[]>, lease: null };
+    expect(outerWorkerMarks(holder)).toEqual({ workerV1: true });
+    expect(outerWorkerMarks({ ...holder, agyMainV1: true })).toEqual({ workerV1: true, agyMainV1: true });
+    for (const [op, field] of [["worker-review", undefined], ["mail-check", "caller"], ["submit", "check"], ["rules-new", "deadline"]] as const) {
+      expect({ op, field, marks: outerWorkerMarks({ ...holder, agyMainV1: true, talk: without(op, field) }) }).toEqual({ op, field, marks: {} });
+    }
+    // holder 의 caps 답이 선언을 싣고 읽힌다 — 틀린 값은 버린다.
+    expect(holderCaps({ ...holder, agyMainV1: true })?.agyMainV1).toBe(true);
+    expect(holderCaps({ ...holder, agyMainV1: "yes" })?.agyMainV1).toBeUndefined();
+    expect(supportsWorkerV1({ ...full, ...outerWorkerMarks(holder) })).toBe(true);
   });
 });
