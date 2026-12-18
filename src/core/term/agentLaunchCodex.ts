@@ -1,6 +1,7 @@
 import { codexAuthFromAccount, codexInitializeParams } from "../agent/codexArgs";
 import { CLI_VERSION } from "../version";
-import { isLaunchValue, MODE_MINE, type AgentLaunchAdapter, type AgentMode, type AgentModel, type AgentOptions } from "./agentLaunchModel";
+import { isLaunchValue, MODE_MINE, screenLinesFromBottom, type AgentActualReader, type AgentLaunchAdapter, type AgentMode, type AgentModel,
+  type AgentOptions } from "./agentLaunchModel";
 import { stoppedOptions, superviseChild, type ChildIo } from "./agentLaunchRun";
 
 /**
@@ -160,12 +161,31 @@ function start(io: ChildIo, cwd: string): { line(line: string): void; done: Prom
   return { line: (line) => rpc.onLine(line), done: Promise.race([listed, exited]) };
 }
 
+/**
+ * 첫 입력 전 판독(순수) — TUI 입력 칸 아래 상태줄 «<표시명> <단계> · <폴더>»(실측 0.178.0: 기본 «GPT-6.3-Astra high · ~/…» ·
+ * `-m gpt-6.1-sol -c model_reasoning_effort=low` 이면 «GPT-6.1-Sol low · ~/…»). 표시명은 이번 조회의 displayName(=label)과 가장 긴 일치로 잇는다
+ * (공백 든 표시명 포함 · 같은 표시명 둘이면 못 읽음). ★권한(샌드박스·승인)은 화면·로그 어디에도 첫 입력 전에 나오지 않아 읽지 않는다.
+ */
+export const codexReadActual: AgentActualReader = (screen, { models }) => {
+  for (const line of screenLinesFromBottom(screen)) {
+    const text = line.trimStart();
+    const matches = models.filter((model) => text.startsWith(`${model.label} `));
+    if (matches.length === 0) continue;
+    const longest = Math.max(...matches.map((model) => model.label.length));
+    const best = matches.filter((model) => model.label.length === longest);
+    const rest = /^(?:(\S+) )?· /.exec(text.slice(longest + 1));
+    if (!rest) continue;
+    if (best.length !== 1) return {};
+    return { model: best[0]!.id, ...(rest[1] ? { effort: rest[1] } : {}) };
+  }
+  return undefined;
+};
+
 export const codexLaunchAdapter: AgentLaunchAdapter = {
   agent: "codex",
   async query(program, run) {
     const result = await superviseChild(run, program.path, ["app-server"], (io) => start(io, run.cwd));
     return result.ok ? result.value : stoppedOptions(result.stopped);
   },
-  // 첫 입력 전 같은 PTY 에서 모델·단계·권한을 읽는 수단이 아직 입증되지 않았다(설계 7절 — App Server config/read 는 보조 자료).
-  readActual: null,
+  readActual: codexReadActual,
 };

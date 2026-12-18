@@ -252,20 +252,65 @@ describe("argv 생성(순수) — 프로그램 · 권한 · 선택한 한 행", 
 });
 
 describe("적용 판정(순수)과 판독 수단", () => {
-  it("제약 없는 기본 실행 = started · 판독값 없음 = unverified · 다르면 mismatch(첫 차이) · 같으면 verified", () => {
+  it("제약 없는 기본 실행 = started · 판독값 없음·못 읽은 칸 = unverified · 읽었는데 다르면 mismatch · 같으면 verified", () => {
     expect(judgeAgentLaunch({ mode: "mine" }, undefined)).toEqual({ state: "started" });
     expect(judgeAgentLaunch({ mode: "readOnly" }, undefined)).toEqual({ state: "unverified" });
     expect(judgeAgentLaunch({ mode: "mine", selection: { model: "m", effort: "low" } }, { model: "m", effort: "medium" }))
       .toEqual({ state: "mismatch", field: "effort", requested: "low", actual: "medium" });
-    expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m" } }, { model: "m" }))
-      .toEqual({ state: "mismatch", field: "mode", requested: "readOnly", actual: undefined });
+    expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m" } }, { model: "m" })).toEqual({ state: "unverified", field: "mode" });
+    expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m" } }, { model: "z", mode: "readOnly" }))
+      .toEqual({ state: "mismatch", field: "model", requested: "m", actual: "z" });
     expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m" } }, { model: "m", mode: "readOnly" }))
       .toEqual({ state: "verified", actual: { model: "m", mode: "readOnly" } });
   });
 
-  it("세 Agent 모두 첫 입력 전 판독 수단이 아직 없다 — 조합 광고는 비워 둔다(설계 7절)", () => {
-    expect(Object.values(AGENT_LAUNCH_ADAPTERS).map((a) => [a.agent, a.readActual])).toEqual([
-      ["claude-code", null], ["codex", null], ["antigravity", null]]);
+  // 아래 화면 글은 2026-12-18 이 Mac 에서 새 PTY(node-pty + @xterm/headless)에 띄우고 입력 0 으로 읽은 줄(앞뒤 줄 일부 · 개인 값 뺌).
+  const screen = (...lines: string[]) => ["", "  some banner", ...lines, ""].join("\n");
+
+  it("agy — 상태줄 «모드 · 계열 · 단계»를 후보와 이어 원본 변형·권한을 읽는다(신뢰 대화상자 뒤에도) · 없으면 undefined", () => {
+    const options = ready(agyOptionsFrom(["g-hydro-high\tG Hydro (High)", "g-hydro-low\tG Hydro (Low)", "solo-max\tSolo (Max)"]));
+    const read = AGENT_LAUNCH_ADAPTERS.antigravity.readActual!;
+    const trust = ["Do you trust the contents of this project?", "> Yes, I trust this folder", "  No, exit", "  ↑/↓ Navigate · enter Confirm"];
+    expect(read(screen(...trust, `${" ".repeat(90)}plan · G Hydro · low`), options)).toEqual({ mode: "plan", model: "g-hydro-high", effort: "low" });
+    expect(read(screen(`${" ".repeat(90)}auto · G Hydro · high`), options)).toEqual({ model: "g-hydro-high", effort: "high" });
+    expect(read(screen("accept-edits · Solo · Max"), options)).toEqual({ mode: "acceptEdits", model: "solo-max" });
+    expect(read(screen("plan · Other · low"), options)).toEqual({ mode: "plan" });
+    expect(read(screen(...trust), options)).toBeUndefined();
+    expect(judgeAgentLaunch({ mode: "plan", selection: { model: "g-hydro-high", effort: "low" } },
+      read(screen(`plan · G Hydro · high`), options))).toEqual({ state: "mismatch", field: "effort", requested: "low", actual: "high" });
+  });
+
+  it("Codex — 상태줄 «표시명 단계 · 폴더»를 가장 긴 표시명으로 잇는다 · 권한은 읽지 않아 명시 권한은 unverified", () => {
+    const options = ready(codexOptionsFrom([
+      { id: "m-sol", model: "m-sol", displayName: "M-6.1-Sol", supportedReasoningEfforts: [{ reasoningEffort: "low" }] },
+      { id: "m-6", model: "m-6", displayName: "M-6", supportedReasoningEfforts: [] },
+      { id: "m-61", model: "m-61", displayName: "M-6.1", supportedReasoningEfforts: [] },   // «M-6.1 Terra» 의 앞부분
+      { id: "m-terra", model: "m-terra", displayName: "M-6.1 Terra", supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
+    ], null));
+    const read = AGENT_LAUNCH_ADAPTERS.codex.readActual!;
+    const tail = ["› Ask Codex to do anything", "─".repeat(40)];
+    expect(read(screen(...tail, "  M-6.1-Sol low · ~/project/workspace/codelive", "  ← for agents · ? for shortcuts"), options))
+      .toEqual({ model: "m-sol", effort: "low" });
+    expect(read(screen("  M-6.1 Terra high · ~/w"), options)).toEqual({ model: "m-terra", effort: "high" });
+    expect(read(screen("  M-6 · ~/w"), options)).toEqual({ model: "m-6" });
+    expect(read(screen(...tail), options)).toBeUndefined();
+    const actual = read(screen("  M-6.1-Sol low · ~/w"), options);
+    expect(judgeAgentLaunch({ mode: "mine", selection: { model: "m-sol", effort: "low" } }, actual)).toEqual({ state: "verified", actual });
+    expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m-sol", effort: "low" } }, actual)).toEqual({ state: "unverified", field: "mode" });
+  });
+
+  it("Claude — 권한 줄 네 가지를 권한 id 로 · auto(목록 밖)는 칸 없음 · 줄이 없으면 undefined", async () => {
+    const w = world("ok");
+    const options = await queryAgentOptions(AGENT_LAUNCH_ADAPTERS["claude-code"], w.program("claude-code"), w.run());
+    const modes = options.state === "unsupported" ? options.modes : [];
+    const read = AGENT_LAUNCH_ADAPTERS["claude-code"].readActual!;
+    const at = (line: string) => read(screen("❯ Try \"fix lint errors\"", "  codelive · Opus ctx - me", line), { modes, models: [] });
+    expect(at("  ⏸ plan mode on (shift+tab to cycle)")).toEqual({ mode: "plan" });
+    expect(at("  ⏵⏵ accept edits on (shift+tab to cycle)")).toEqual({ mode: "acceptEdits" });
+    expect(at("  ⏸ manual mode on")).toEqual({ mode: "manual" });
+    expect(at("  ⏵⏵ bypass permissions on (shift+tab to cycle)")).toEqual({ mode: "bypassPermissions" });
+    expect(at("  ⏵⏵ auto mode on (shift+tab to cycle)")).toEqual({});
+    expect(read(screen("❯ Try"), { modes, models: [] })).toBeUndefined();
   });
 });
 

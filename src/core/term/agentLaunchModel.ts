@@ -73,12 +73,21 @@ export interface AgentActual {
 
 export type AgentLaunchVerdict =
   | { state: "started" }
-  | { state: "unverified" }
+  /** field = 요청했지만 판독값에서 읽지 못한 칸(«확인할 수 없음») · 판독값 자체가 없으면 비운다. */
+  | { state: "unverified"; field?: keyof AgentActual }
   | { state: "verified"; actual: AgentActual }
   | { state: "mismatch"; field: keyof AgentActual; requested: string; actual: string | undefined };
 
-/** 첫 입력 전 판독 — 화면 글에서 실제 값을 읽는다. 판독 수단이 입증되지 않은 Agent 는 null(그 조합은 광고하지 않는다). */
-export type AgentActualReader = (screen: string) => AgentActual | undefined;
+/**
+ * 첫 입력 전 판독 — 같은 PTY 화면 글(줄을 \n 으로 이은 것)에서 실제 값을 읽는다. 표시 글 → 원본 ID 는 이번 조회 후보로만 잇는다(이름 목록 없음).
+ * 판독 줄이 아직 없으면 undefined. 읽은 줄에서 못 읽은 칸은 비운다. 판독 수단이 입증되지 않은 Agent 는 null(그 조합은 광고하지 않는다).
+ */
+export type AgentActualReader = (screen: string, candidates: { modes: readonly AgentMode[]; models: readonly AgentModel[] }) => AgentActual | undefined;
+
+/** 화면 글의 줄을 아래부터(상태줄은 화면 아래에 있다). */
+export function screenLinesFromBottom(screen: string): string[] {
+  return screen.split("\n").reverse();
+}
 
 /**
  * 기본 Agent 어댑터 하나 — ★실제 환경 해석(agentLaunchRun.resolveAgentProgram) · 읽기 전용 후보 조회({@link query}) ·
@@ -119,7 +128,8 @@ export function agentLaunchArgv(program: string, modes: readonly AgentMode[], mo
 
 /**
  * 요청값과 판독값 대조(순수) — 제약 없는 기본 실행은 started(모델을 확인했다고 하지 않는다) · 판독값이 없으면 unverified ·
- * 요청한 칸(권한 · 모델 · 단계)이 하나라도 다르거나 못 읽혔으면 첫 차이의 mismatch · 모두 같으면 verified. 명시한 권한도 대조한다.
+ * 요청한 칸(권한 · 모델 · 단계)을 차례로 보고, 읽었는데 다르면 mismatch · 못 읽었으면 그 칸의 unverified · 모두 같으면 verified.
+ * 명시한 권한도 대조한다.
  */
 export function judgeAgentLaunch(request: AgentLaunchRequest, actual: AgentActual | undefined): AgentLaunchVerdict {
   if (request.mode === MODE_MINE && !request.selection) return { state: "started" };
@@ -130,7 +140,9 @@ export function judgeAgentLaunch(request: AgentLaunchRequest, actual: AgentActua
     ["effort", request.selection?.effort],
   ];
   for (const [field, value] of requested) {
-    if (value !== undefined && actual[field] !== value) return { state: "mismatch", field, requested: value, actual: actual[field] };
+    if (value === undefined) continue;
+    if (actual[field] === undefined) return { state: "unverified", field };
+    if (actual[field] !== value) return { state: "mismatch", field, requested: value, actual: actual[field] };
   }
   return { state: "verified", actual };
 }

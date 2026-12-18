@@ -1,4 +1,4 @@
-import { MODE_MINE, type AgentLaunchAdapter, type AgentMode } from "./agentLaunchModel";
+import { MODE_MINE, screenLinesFromBottom, type AgentActualReader, type AgentLaunchAdapter, type AgentMode } from "./agentLaunchModel";
 
 /**
  * Claude Code 기본 Agent 어댑터(KAN-2042 순서 1) — ★모델 조회를 하지 않는다. 명세 경로(Agent SDK supportedModels())의 허용 인증·
@@ -16,9 +16,24 @@ const CLAUDE_MODES: readonly AgentMode[] = [
   { id: "bypassPermissions", args: ["--permission-mode", "bypassPermissions"], danger: true },
 ];
 
+/**
+ * 첫 입력 전 판독(순수) — 입력 칸 아래 권한 줄 «⏸ plan mode on» · «⏵⏵ accept edits on» · «⏸ manual mode on» · «⏵⏵ bypass permissions on»
+ * (실측 2.1.352 · 기본은 사용자 설정대로 «⏵⏵ auto mode on»). 낱말을 붙이고 끝의 «mode» 를 뗀 글을 권한 id 와 대소문자 무시로 잇는다.
+ * 모델·단계는 고를 수 없으므로(조회 안 함) 읽지 않는다.
+ */
+export const claudeReadActual: AgentActualReader = (screen, { modes }) => {
+  for (const line of screenLinesFromBottom(screen)) {
+    const status = /^\s*(?:⏸|⏵⏵)\s+(.+?) on\b/.exec(line);
+    if (!status) continue;
+    const key = status[1]!.replace(/\s+/g, "").toLowerCase().replace(/mode$/, "");
+    const mode = modes.find((candidate) => candidate.id.toLowerCase() === key);
+    return mode ? { mode: mode.id } : {};
+  }
+  return undefined;
+};
+
 export const claudeLaunchAdapter: AgentLaunchAdapter = {
   agent: "claude-code",
   query: async () => ({ state: "unsupported", modes: CLAUDE_MODES, reason: "sdkUnverified" }),
-  // 첫 입력 전 같은 PTY 에서 별칭이 가리키는 실제 모델·effort·권한을 독립적으로 읽는 수단이 아직 입증되지 않았다(설계 7절).
-  readActual: null,
+  readActual: claudeReadActual,
 };

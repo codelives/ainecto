@@ -1,4 +1,5 @@
-import { isLaunchValue, MODE_MINE, type AgentLaunchAdapter, type AgentMode, type AgentModel, type AgentOptions } from "./agentLaunchModel";
+import { isLaunchValue, MODE_MINE, screenLinesFromBottom, type AgentActual, type AgentActualReader, type AgentLaunchAdapter, type AgentMode, type AgentModel,
+  type AgentOptions } from "./agentLaunchModel";
 import { stoppedOptions, superviseChild } from "./agentLaunchRun";
 
 /**
@@ -69,6 +70,32 @@ export function agyOptionsFrom(lines: readonly string[]): AgentOptions {
   return models.length === 0 ? { state: "unsupported", modes: AGY_MODES, reason: "noModels" } : { state: "ready", modes: AGY_MODES, models };
 }
 
+/** 표시명 대조 — 대소문자·공백 차이만 무시. */
+const sameLabel = (a: string, b: string) => a.replace(/\s+/g, " ").trim().toLowerCase() === b.replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * 첫 입력 전 판독(순수) — TUI 상태줄 «<모드> · <계열 표시명> · <단계>»(실측 1.6.0: 기본 «auto · Gemini 4 Hydrogen · high» ·
+ * `--model …-low --mode plan` 이면 «plan · Gemini 4 Hydrogen · low» · 폴더 신뢰 대화상자 뒤에도 같은 줄). 모드 낱말은 권한 args 의 값과,
+ * 계열·단계는 이번 조회 후보(묶음 표시명 + 그 단계 · 또는 «계열 (단계)» 원본 행)와 잇는다. 후보에 없으면 그 칸은 비운다.
+ */
+export const agyReadActual: AgentActualReader = (screen, { modes, models }) => {
+  for (const line of screenLinesFromBottom(screen)) {
+    const status = /^\s*(\S+) · (.+?) · (\S+)\s*$/.exec(line);
+    if (!status) continue;
+    const [, modeWord, family, effortWord] = status as unknown as [string, string, string, string];
+    const effort = effortWord.toLowerCase();
+    const actual: AgentActual = {};
+    const mode = modes.find((candidate) => candidate.args.length > 0 && candidate.args[candidate.args.length - 1] === modeWord);
+    if (mode) actual.mode = mode.id;
+    const grouped = models.filter((model) => sameLabel(model.label, family) && model.choices.some((choice) => choice.effort === effort));
+    const raw = models.filter((model) => sameLabel(model.label, `${family} (${effortWord})`));
+    if (grouped.length === 1) Object.assign(actual, { model: grouped[0]!.id, effort });
+    else if (grouped.length === 0 && raw.length === 1) actual.model = raw[0]!.id;
+    return actual;
+  }
+  return undefined;
+};
+
 export const agyLaunchAdapter: AgentLaunchAdapter = {
   agent: "antigravity",
   async query(program, run) {
@@ -86,6 +113,5 @@ export const agyLaunchAdapter: AgentLaunchAdapter = {
     });
     return result.ok ? result.value : stoppedOptions(result.stopped);
   },
-  // 첫 입력 전 같은 PTY 에서 원본 변형(High/Low)과 실행 모드를 읽는 수단이 아직 입증되지 않았다(설계 7절).
-  readActual: null,
+  readActual: agyReadActual,
 };
