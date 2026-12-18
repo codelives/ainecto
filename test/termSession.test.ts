@@ -11,7 +11,7 @@ import { pasteBytes } from "../src/core/term/keys";
 import { Mailbox } from "../src/core/term/mailbox";
 import { foregroundProcesses, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
 import { TermSession, type AgentInputHold, type SessionSink } from "../src/core/term/session";
-import { AUTO_MODE, CLAUDE_PROMPT, claudeIdle, codexIdle } from "./fixtures/fullScreenPrompts";
+import { AUTO_MODE, CLAUDE_PROMPT, PROBED, claudeIdle, codexIdle } from "./fixtures/fullScreenPrompts";
 
 /** 세션 하나를 데몬 없이 직접 — 진짜 PTY + 헤드리스 화면 + 직렬화(설계 2-2·2-3). */
 async function until(check: () => Promise<boolean> | boolean, what: string): Promise<void> {
@@ -424,7 +424,44 @@ describe("TermSession (real PTY)", () => {
     }
     await rm(dir, { recursive: true, force: true });
   }, 60_000);
+  it("전체 화면 입력란 — 12-18 탐침 실측 하단(Claude 모드 줄 끝 공백 · Codex 글이 든 뒤 단축키 안내가 사라짐)이면 본문+Enter · Claude `/` 목록이 뜨면 Enter 0회(partial)", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-probed-"));
+    const shot = (name: string): string => PROBED.find((item) => item.name === name)!.output;
+    const PASTE = pasteBytes("BODY", true);
+    const cases = [
+      { name: "claude", first: "claude blank (measured footer)", after: "claude typed short", outcome: "written" },
+      { name: "codex", first: "codex blank (singular warning)", after: "codex typed short (shortcuts gone)", outcome: "written" },
+      { name: "slash", first: "claude blank (measured footer)", after: "claude / list (selected row)", outcome: "partial" },
+    ] as const;
+    const started = await Promise.all(cases.map(async (item) => {
+      const first = join(dir, `${item.name}.first`);
+      const after = join(dir, `${item.name}.after`);
+      await writeFile(first, shot(item.first));
+      await writeFile(after, shot(item.after));
+      const out = join(dir, `${item.name}.got`);
+      const session = await TermSession.start({ name: item.name, cwd: dir, env: ENV, createdAt: new Date().toISOString(), cols: 80, rows: 24,
+        command: ["/bin/sh", "-c", `stty raw -echo; cat '${first}'; printf '\\033]7501;state=idle\\007'; head -c ${Buffer.byteLength(PASTE)} > '${out}'; cat '${after}'; cat >> '${out}'`] },
+      () => undefined);
+      return { ...item, out, session };
+    }));
+    for (const { session } of started) await until(() => session.info().agentState === "idle", "idle report");
+    await sleep(200);
+    const results = await Promise.allSettled(started.map(({ session }) => session.submit(["BODY"], ORIGIN)));
+    await sleep(400);
+    for (const [index, { name, out, session, outcome }] of started.entries()) {
+      if (outcome === "written") {
+        expect(results[index], name).toMatchObject({ status: "fulfilled" });
+        expect(await readFile(out, "utf8"), name).toBe(`${PASTE}\r`);
+      } else {
+        expect(results[index], name).toMatchObject({ status: "rejected", reason: { code: "TERM_SUBMIT_PARTIAL" } });
+        expect(await readFile(out, "utf8"), name).toBe(PASTE);
+      }
+      session.kill();
+    }
+    await rm(dir, { recursive: true, force: true });
+  }, 60_000);
 });
+
 
 /**
  * 우편 넣기(term 우편함 05b · 설계 05 «5.3·5.4»·«8 시험 계획» 전송·전경·대화상자·미확정 줄) — 진짜 PTY 에 가짜 전경 관찰을 끼운다.

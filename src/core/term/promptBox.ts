@@ -19,13 +19,17 @@ const FORMS = {
     items: [/^\d+ background tasks$/, /^esc to interrupt$/, /^↓ to manage$/],
     /** 하단 작업 목록의 줄머리. */
     tasks: ["⏺", "◯"],
+    /** 완성 목록(12-18 탐침 실측) — `/` 목록의 선택 행은 들여쓴 화살표, `@` 목록은 입력란 바로 위 네 칸 들여쓴 `+`(파일)·`*`(에이전트). */
+    selection: /^ +❯ /,
+    mention: /^ {4}[+*] \S/,
   },
   codex: {
     /** 화살표 + 공백. */
     prompt: "› ",
     placeholder: "Ask Codex to do anything",
     shortcuts: "← for agents · ? for shortcuts",
-    warnings: /^⚠ \d+ warnings · f2 to view$/,
+    /** 경고 표시 — 한 개면 단수(12-18 탐침 실측 «⚠ 1 warning · f2 to view»). */
+    warnings: /^⚠ \d+ warnings? · f2 to view$/,
   },
   /** 승인·목록 거절 표지 — 화살표 뒤 번호+마침표 선택 행 · 취소·수정·확인 안내(대소문자는 이 안내에만 무시). */
   menu: {
@@ -45,7 +49,7 @@ export function fullScreenPromptState(screen: StyledScreen, cols: number, rows: 
   const { lines, cursor } = screen;
   const line = (row: number): string => lines[row] ?? "";
   if (cursor === undefined || cursor.row < 0 || cursor.row >= rows) return "unknown";
-  if (lines.some(isMenu)) return "unknown";
+  if (lines.some(isMenu) || lines.some((text) => FORMS.claude.selection.test(text))) return "unknown";
   const borderish = (row: number): boolean => line(row).startsWith("─");
   const fullRule = (row: number): boolean => line(row).length === cols && /^─+$/.test(line(row));
   if (borderish(cursor.row)) return "unknown";
@@ -65,10 +69,21 @@ export function fullScreenPromptState(screen: StyledScreen, cols: number, rows: 
   for (let row = top + 1; row < bottom; row += 1) {
     if (hidden(screen, row)) return "unknown";
   }
-  const footerOk = tool === "claude" ? claudeFooter(screen, bottom + 1, rows) : codexFooter(screen, bottom + 1, rows);
-  if (!footerOk) return "unknown";
-  if (bottom !== top + 2 || cursor.row !== top + 1 || cursor.col !== 2) return "draft";
-  return blankShape(screen, top + 1, tool) ? "blank" : "draft";
+  if (tool === "claude" && mentionList(screen, top)) return "unknown";
+  const footer = tool === "claude" ? (claudeFooter(screen, bottom + 1, rows) ? "idle" : undefined) : codexFooter(screen, bottom + 1, rows);
+  if (footer === undefined) return "unknown";
+  const blank = bottom === top + 2 && cursor.row === top + 1 && cursor.col === 2 && blankShape(screen, top + 1, tool);
+  // 글이 든 뒤의 하단(Codex 단축키 안내가 사라짐)인데 입력란이 비어 보이면 서로 어긋난다.
+  if (footer === "typed") return blank ? "unknown" : "draft";
+  return blank ? "blank" : "draft";
+}
+
+/** Claude `@` 완성 목록 — 위 선 바로 위로 이어진(빈 줄 전까지) 줄에 목록 항목 양식이 있다. */
+function mentionList(screen: StyledScreen, top: number): boolean {
+  for (let row = top - 1; row >= 0 && (screen.lines[row] ?? "").trim() !== ""; row -= 1) {
+    if (FORMS.claude.mention.test(screen.lines[row] ?? "")) return true;
+  }
+  return false;
 }
 
 function isMenu(text: string): boolean {
@@ -104,13 +119,13 @@ function teammatesRule(screen: StyledScreen, row: number, cols: number, rule: Ce
 function claudeFooter(screen: StyledScreen, from: number, rows: number): boolean {
   const line = (row: number): string => screen.lines[row] ?? "";
   let row = from;
-  while (row < rows && !modeLine(line(row).trimStart())) {
+  while (row < rows && !modeLine(line(row).trim())) {
     if (!statusRow(screen, row)) return false;
     row += 1;
   }
   if (row === from || row >= rows || hidden(screen, row)) return false;
   for (row += 1; row < rows; row += 1) {
-    const text = line(row).trimStart();
+    const text = line(row).trim();
     if (text === "") continue;
     if (!FORMS.claude.tasks.some((head) => text.startsWith(head)) || hidden(screen, row)) return false;
   }
@@ -127,17 +142,22 @@ function modeLine(text: string): boolean {
     .every((item) => FORMS.claude.items.some((pattern) => pattern.test(item)));
 }
 
-/** Codex 하단 — 상태 줄(한 줄 이상) 뒤 화면 마지막 줄이 단축키 안내(오른쪽에 경고 표시가 붙을 수 있다). */
-function codexFooter(screen: StyledScreen, from: number, rows: number): boolean {
+/**
+ * Codex 하단 — 상태 줄(한 줄 이상) 뒤 화면 마지막 줄. idle = 단축키 안내(오른쪽에 경고 표시가 붙을 수 있다),
+ * typed = 글이 든 뒤 단축키 안내가 사라지고 경고 표시만 남은 줄(12-18 탐침 실측 전환 쌍). 그 밖(완성 목록 때의 빈 줄 등)은 undefined.
+ */
+function codexFooter(screen: StyledScreen, from: number, rows: number): "idle" | "typed" | undefined {
   const last = rows - 1;
-  if (last <= from) return false;
+  if (last <= from) return undefined;
   for (let row = from; row < last; row += 1) {
-    if (!statusRow(screen, row)) return false;
+    if (!statusRow(screen, row)) return undefined;
   }
-  const text = (screen.lines[last] ?? "").trimStart();
-  if (!text.startsWith(FORMS.codex.shortcuts) || hidden(screen, last)) return false;
+  const text = (screen.lines[last] ?? "").trim();
+  if (hidden(screen, last)) return undefined;
+  if (FORMS.codex.warnings.test(text)) return "typed";
+  if (!text.startsWith(FORMS.codex.shortcuts)) return undefined;
   const rest = text.slice(FORMS.codex.shortcuts.length).trim();
-  return rest === "" || FORMS.codex.warnings.test(rest);
+  return rest === "" || FORMS.codex.warnings.test(rest) ? "idle" : undefined;
 }
 
 /** 상태 줄 — 내용은 보지 않는다(모델·경로·사용량은 신원 증거가 아니다). 비어 있거나 선이거나 숨김·역상이면 아니다. */

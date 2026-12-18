@@ -95,3 +95,82 @@ export const DESIGNATED: readonly Shot[] = [
   { name: "codex 80x24 two status rows (history prompts)", cols: 80, rows: 24,
     output: codexIdle(80, 24, 18, ["  model-y high · /work", "  synthetic context 0% left"], 3, { 1: "› synthetic question", 10: "› synthetic follow-up" }) },
 ];
+
+/**
+ * 12-18 탐침 실측(일회용 세션 fs-probe-claude · fs-probe-codex, 80×24 · Claude Code 2.1.352 · Codex 0.178.0) — 익명 재구성본.
+ * 경로·모델명·스킬 이름·설명은 합성 글. 실측 그대로 둔 것: Claude 모드 줄 끝 공백 한 칸 · Claude 시작 안내(회색) · `/` 목록의 들여쓴 선택 화살표 ·
+ * `@` 목록의 네 칸 들여쓴 `+`/`*` 항목(입력란 바로 위) · Codex 단수 경고 «⚠ 1 warning» · Codex 글이 든 뒤 단축키 안내가 사라지고 경고만 남는 마지막 줄 ·
+ * Codex 완성 목록 때 마지막 줄이 공백 한 칸.
+ */
+const PROBE_STATUS = `  ${fg("#7f7f7f")}cwd${OFF} · model-x · devs`;
+const PROBE_MODE = `  ${fg("#804c00")}⏵⏵ auto mode on${OFF}${fg(SUGGEST)} (shift+tab to cycle) ${OFF}`;
+const PROBE_WARN = `${fg("#c4a767")}⚠ 1 warning${OFF} · ${BOLD}f2${OFF} to view`;
+const probeCodexLast = (typed: boolean): string =>
+  typed ? `${" ".repeat(55)}${PROBE_WARN}` : `  ${BOLD}←${OFF} for agents · ${BOLD}?${OFF} for shortcuts${" ".repeat(23)}${PROBE_WARN}`;
+
+/** Claude 탐침 화면 — 입력 줄들(첫 줄은 화살표 포함) · 위쪽 목록 줄 · 커서. */
+function probeClaude(input: string[], above: Record<number, string>, cursor: [number, number]): string {
+  const top = 20 - input.length;
+  const lines: Record<number, string> = { 1: "Claude Code (synthetic banner)", ...above, [top]: claudeRule(80), 21: claudeRule(80), 22: PROBE_STATUS, 23: PROBE_MODE };
+  input.forEach((text, index) => { lines[top + 1 + index] = text; });
+  return paint(80, 24, lines, cursor);
+}
+
+/** Codex 탐침 화면 — 커서는 부르는 쪽이 뒤에 붙인 CUP 로 둔다. */
+function probeCodex(input: string[], last: string, above: Record<number, string> = {}): { output: string } {
+  const top = 19 - input.length;
+  const lines: Record<number, string> = { 1: "OpenAI Codex (synthetic banner)", ...above, [top]: codexRule(80), 20: codexRule(80),
+    21: `  ${fg("#f6e2b7")}model-y high${OFF} · /work/synthetic/probe/`, 22: `  ${fg("#abdfa7")}cwd${OFF}`, 23: last };
+  input.forEach((text, index) => { lines[top + 1 + index] = text; });
+  return { output: paint(80, 24, lines, [19, 0]) };
+}
+const codexAt = (input: string[], last: string, col: number, above: Record<number, string> = {}): string =>
+  `${probeCodex(input, last, above).output}\x1b[20;${col + 1}H`;
+
+const LONG = ["probe text 000 probe text 001 probe text 002 probe text 003 probe text 004", "probe text 005 probe text 006 probe text 007 probe text 008 probe text 009",
+  "probe text 010 probe text 011 probe text 012 probe text 013 probe text 014", "probe text 015 probe text 016 probe text 017 probe text 018 probe text 019"];
+
+export interface ProbedShot extends Shot { expected: "blank" | "draft" | "unknown" }
+
+/** 탐침 화면 — 기대 판정과 함께. */
+export const PROBED: readonly ProbedShot[] = [
+  { name: "claude blank (measured footer)", cols: 80, rows: 24, expected: "blank", output: probeClaude([CLAUDE_PROMPT], {}, [20, 2]) },
+  { name: "claude start hint (gray)", cols: 80, rows: 24, expected: "draft",
+    output: probeClaude([`${CLAUDE_PROMPT}${fg(SUGGEST)}Try "synthetic hint…"${OFF}`], {}, [20, 2]) },
+  { name: "claude typed short", cols: 80, rows: 24, expected: "draft", output: probeClaude([`${CLAUDE_PROMPT}hello probe one line`], {}, [20, 22]) },
+  { name: "claude typed multi-line", cols: 80, rows: 24, expected: "draft",
+    output: probeClaude([`${CLAUDE_PROMPT}line one`, "  line two", "  line three"], {}, [20, 12]) },
+  { name: "claude typed 300 chars", cols: 80, rows: 24, expected: "draft",
+    output: probeClaude([`${CLAUDE_PROMPT}${LONG[0]}`, ...LONG.slice(1).map((text) => `  ${text}`)], {}, [20, 77]) },
+  { name: "claude typed «1.» (P1 — menu false positive, recorded only)", cols: 80, rows: 24, expected: "unknown",
+    output: probeClaude([`${CLAUDE_PROMPT}1. 첫째 항목입니다`], {}, [20, 13]) },
+  { name: "claude @ list above the box", cols: 80, rows: 24, expected: "unknown", output: probeClaude([`${CLAUDE_PROMPT}@`], {
+    14: `    ${fg(SUGGEST)}+ alpha.txt${OFF}`, 15: `    ${fg(SUGGEST)}+ beta.md${OFF}`,
+    16: `    ${fg(SUGGEST)}* sample-agent (agent)        Synthetic agent description that is lo…${OFF}`,
+    17: `    ${fg(SUGGEST)}* other-agent (agent)         Another synthetic agent description th…${OFF}`,
+    18: `    ${fg(SUGGEST)}* third-agent (agent)         Third synthetic agent description for …${OFF}`,
+  }, [20, 3]) },
+  { name: "claude / list (selected row)", cols: 80, rows: 24, expected: "unknown", output: probeClaude([`${CLAUDE_PROMPT}/`], {
+    15: `  ${fg("#4c4cee")}❯ /sample-skill                   Synthetic skill description line one${OFF}`,
+    16: `  ${fg("#4c4cee")}                                  synthetic description line two…${OFF}`,
+    17: `    ${fg(SUGGEST)}/other-skill                    Another synthetic skill description${OFF}`,
+    18: `    ${fg(SUGGEST)}                                second line of it…${OFF}`,
+  }, [20, 3]) },
+  { name: "codex blank (singular warning)", cols: 80, rows: 24, expected: "blank", output: codexAt([CODEX_BLANK], probeCodexLast(false), 2) },
+  { name: "codex typed short (shortcuts gone)", cols: 80, rows: 24, expected: "draft",
+    output: codexAt([`${BOLD}›${OFF} hello probe one line`], probeCodexLast(true), 22) },
+  { name: "codex typed multi-line", cols: 80, rows: 24, expected: "draft",
+    output: `${probeCodex([`${BOLD}›${OFF} line one`, "  line two", "  line three"], probeCodexLast(true)).output}\x1b[20;13H` },
+  { name: "codex typed 300 chars", cols: 80, rows: 24, expected: "draft",
+    output: `${probeCodex([`${BOLD}›${OFF} ${LONG[0]}`, ...LONG.slice(1).map((text) => `  ${text}`)], probeCodexLast(true)).output}\x1b[20;78H` },
+  { name: "codex typed «1.» (P1 — recorded only)", cols: 80, rows: 24, expected: "unknown",
+    output: codexAt([`${BOLD}›${OFF} 1. 첫째 항목입니다`], probeCodexLast(true), 13) },
+  { name: "codex blank box with the typed footer (mismatch)", cols: 80, rows: 24, expected: "unknown", output: codexAt([CODEX_BLANK], probeCodexLast(true), 2) },
+  { name: "codex @ list (last row blank)", cols: 80, rows: 24, expected: "unknown", output: codexAt([`${BOLD}›${OFF} @`], " ", 3, {
+    15: "  Synthetic Plugin      Synthetic plugin description                      Plugin",
+    16: "↓", 17: "  enter/tab insert · esc close · ↑/↓ select · ←/→ filter",
+  }) },
+  { name: "codex / list (last row blank)", cols: 80, rows: 24, expected: "unknown", output: codexAt([`${BOLD}›${OFF} /`], " ", 3, {
+    16: "  /model         choose what model and reasoning effort to use", 17: "  /status        show current session configuration",
+  }) },
+];

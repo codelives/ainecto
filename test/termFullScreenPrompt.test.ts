@@ -3,7 +3,7 @@ import { compute } from "../src/core/term/compute";
 import { trackScreenFlags } from "../src/core/term/screen";
 import {
   AUTO_MODE, CLAUDE_PROMPT, CODEX_BLANK, DESIGNATED, SUGGESTION, WORKING_MODE, WORKING_PROMPT, claudeDone, claudeIdle, claudeRule, claudeWorking,
-  codexIdle, codexRule, codexShortcuts, paint, teamRule, teammatesRule,
+  codexIdle, codexRule, codexShortcuts, paint, PROBED, teamRule, teammatesRule,
 } from "./fixtures/fullScreenPrompts";
 
 /** 고정본 한 장을 그려 새 판독(inspectPrompt)과 옛 판독(prompt)을 함께 돌려준다. */
@@ -83,6 +83,21 @@ describe("전체 화면 입력란 판독(0.21.1 웹 보내기 03)", () => {
     // 숨은 커서 · 커서가 상자 밖.
     expect(await claude(`${claudeIdle(AUTO_MODE)}\x1b[?25l`)).toBe("unknown");
     expect(await claude(`${claudeIdle(AUTO_MODE)}\x1b[1;1H`)).toBe("unknown");
+  });
+
+  it("12-18 탐침 실측 — 모드 줄 끝 공백·Codex 단수 경고는 빈칸 · 글이 든 뒤 하단(Codex 단축키 사라짐)은 초안 · Claude `@`·`/` 완성 목록과 Codex 완성 목록은 판정 불가", async () => {
+    for (const shot of PROBED) {
+      expect(await inspect(shot.cols, shot.rows, shot.output), shot.name).toBe(shot.expected);
+    }
+  });
+
+  it("P0 — Claude 완성 목록(`@` 항목 · `/` 선택 행)이 입력란 위에 뜨면 하단이 정상이어도 판정 불가(고치기 전 초안 = 본문 뒤 Enter 허용)", async () => {
+    const mention = { 16: "    + alpha.txt", 17: "    + beta.md", 18: "    * sample-agent (agent)        Synthetic description" };
+    const slash = { 17: "  ❯ /sample-skill                   Synthetic description", 18: "    /other-skill                    Another description" };
+    expect(await claude(claudeIdle(AUTO_MODE, mention, `${CLAUDE_PROMPT}@`, 3))).toBe("unknown");
+    expect(await claude(claudeIdle(AUTO_MODE, slash, `${CLAUDE_PROMPT}/`, 3))).toBe("unknown");
+    // 대화에 «+»로 시작하는 줄이 있어도 입력란과 빈 줄로 떨어져 있으면 목록이 아니다.
+    expect(await claude(claudeIdle(AUTO_MODE, { 10: "    + added line in history" }, `${CLAUDE_PROMPT}BODY`, 6))).toBe("draft");
   });
 
   it("일반 화면은 옛 판독 규칙 그대로(새 판독 = 옛 판독)", async () => {
