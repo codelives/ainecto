@@ -3,7 +3,7 @@ import { connect, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { processTable, windowsProcessTableScript, type Probe } from "../src/core/os/launch";
-import { lineageOf, matchCaller, parseProcessTable } from "../src/core/term/caller";
+import { lineageOf, mainCaller, matchCaller, parseProcessTable, workerCaller } from "../src/core/term/caller";
 import { parsePeerCredentials, peerPid } from "../src/core/term/ipc";
 import { parseClientMessage } from "../src/core/term/protocol";
 
@@ -166,5 +166,34 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("�
     const own = parseProcessTable(text(await processTable(process.pid, 5_000))).get(process.pid);
     const stat = (await readFile(`/proc/${process.pid}/stat`, "utf8")).slice((await readFile(`/proc/${process.pid}/stat`, "utf8")).lastIndexOf(")") + 2).split(" ");
     expect(own).toEqual({ ppid: Number(stat[1]), started: stat[19] });
+  });
+});
+
+/** 총괄·작업자 호출자 구분(term 우편함 07b · 설계 07 «5.1») — 이름·환경변수가 아니라 holder 가 정한 역할과 실제 인스턴스로. */
+describe("역할 판정(07b)", () => {
+  const MAIN = "515b0d28-c37b-4719-b5ff-58b37ec42b6f";
+  const facts = { instance: MAIN, role: "main" as const, kind: "user" as const, accepting: true, alive: true };
+
+  it("살아 있는 자기 총괄만 MAIN · 다른 총괄 지정·작업자·일반·PC 연결·수신 닫힘·끝남은 TERM_MAIN_REQUIRED", () => {
+    expect(mainCaller(facts, MAIN)).toBeUndefined();
+    for (const [label, wrong, parent] of [
+      ["다른 부모", facts, "11111111-1111-4111-8111-111111111111"],
+      ["작업자", { ...facts, role: "sub" }, MAIN],
+      ["일반", { ...facts, role: "plain" }, MAIN],
+      ["PC 연결", { ...facts, kind: "pc-bridge" }, MAIN],
+      ["수신 닫힘", { ...facts, accepting: false }, MAIN],
+      ["끝남", { ...facts, alive: false }, MAIN],
+    ] as const) {
+      expect(mainCaller(wrong, parent), label).toMatchObject({ code: "TERM_MAIN_REQUIRED" });
+    }
+  });
+
+  it("작업자 전용은 그 시도의 현재 작업자만 · 총괄·일반·다른 작업자는 TERM_MAIL_WORKER_ONLY", () => {
+    const worker = { ...facts, instance: "a12d41f9-fbc8-44ea-b8c9-07b9d68e3430", role: "sub" as const };
+    expect(workerCaller(worker, worker.instance)).toBeUndefined();
+    expect(workerCaller(worker, MAIN)).toMatchObject({ code: "TERM_MAIL_WORKER_ONLY" });
+    expect(workerCaller({ ...worker, role: "main" }, worker.instance)).toMatchObject({ code: "TERM_MAIL_WORKER_ONLY" });
+    expect(workerCaller({ ...worker, role: "plain" }, worker.instance)).toMatchObject({ code: "TERM_MAIL_WORKER_ONLY" });
+    expect(workerCaller({ ...worker, alive: false }, worker.instance)).toMatchObject({ code: "TERM_MAIL_WORKER_ONLY" });
   });
 });

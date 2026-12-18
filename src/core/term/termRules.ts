@@ -1,4 +1,5 @@
 import { encodeAgentData } from "./agentPaste";
+import { isWellFormedText } from "./mailbox";
 import { TermError } from "./errors";
 import { INPUT_QUEUE_MAX_BYTES, MAIL_MAX_BYTES } from "./limits";
 
@@ -56,15 +57,13 @@ export interface WorkerAssignment {
   attemptId: string;
 }
 
-/** 짝 없는 서로게이트 — UTF-8 로 옮길 수 없는 글(잘못된 UTF-8 을 받은 흔적). */
-const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 /** 조립 결과에 날로 남으면 안 되는 글자 — C0·DEL·C1·방향 제어·줄 구분자(직렬화기가 이스케이프했어야 한다). */
 const RAW_CONTROL = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 
 /** 과제 원문 검사(설계 «6.4») — 공백뿐·잘못된 UTF-8·MAIL_MAX_BYTES 초과를 거절한다(과제 전용 수치 상수 0개 · Ryan 12-17). CLI·holder 가 같이 쓴다. */
 export function checkWorkerBrief(brief: string): void {
   if (brief.trim().length === 0) throw new TermError("TERM_MAIL_EMPTY", "The task (standard input) is empty; no worker was started.");
-  if (LONE_SURROGATE.test(brief)) throw new TermError("TERM_BAD_REQUEST", "The task is not valid UTF-8 text; no worker was started.");
+  if (!isWellFormedText(brief)) throw new TermError("TERM_BAD_REQUEST", "The task is not valid UTF-8 text; no worker was started.");
   const bytes = Buffer.byteLength(brief, "utf8");
   if (bytes > MAIL_MAX_BYTES) {
     throw new TermError("TERM_MAIL_TOO_LARGE", `The task is ${bytes} bytes; the limit is ${MAIL_MAX_BYTES}. Summarize long material and point to where it is.`);

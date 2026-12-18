@@ -2,6 +2,7 @@ import type { Socket } from "node:net";
 import { processTable } from "../os/launch";
 import { TermError } from "./errors";
 import { peerPid } from "./ipc";
+import type { SessionKind } from "./protocol";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 
 /**
@@ -84,4 +85,28 @@ export async function processStarted(pid: number): Promise<{ started?: string; r
   if (!table.ok) return { reason: `process table: ${table.reason}` };
   const started = parseProcessTable(table.text).get(pid)?.started;
   return started === undefined ? { reason: `pid ${pid} is not running` } : { started };
+}
+
+/** 세션의 역할(07) — holder 가 만들 때 정한다. 표준 실행의 총괄(main)·작업자(sub)·그 밖(plain). 이름·환경변수·호출자 주장으로 바꾸지 않는다. */
+export type SessionRole = "main" | "sub" | "plain";
+
+/** 호출자 세션(matchCaller 결과)의 역할 판정 재료. */
+export interface RoleFacts {
+  instance: string;
+  role: SessionRole;
+  kind?: SessionKind;
+  accepting: boolean;
+  alive: boolean;
+}
+
+/** 살아 있는 자기 총괄인가(07 «5.1» 2) — instance 가 지정한 부모와 같고 role=main·kind=user·수신·생존. 아니면 TERM_MAIN_REQUIRED. 순수 함수. */
+export function mainCaller(caller: RoleFacts, parentInstance: string): TermError | undefined {
+  if (caller.role === "main" && caller.kind === "user" && caller.instance === parentInstance && caller.accepting && caller.alive) return undefined;
+  return new TermError("TERM_MAIN_REQUIRED", "Only the live coordinator session named as --parent can do this; nothing was started or changed.");
+}
+
+/** 그 시도의 현재 작업자인가 — role=sub·같은 인스턴스·수신·생존. 아니면 TERM_MAIL_WORKER_ONLY. 순수 함수. */
+export function workerCaller(caller: RoleFacts, workerInstance: string): TermError | undefined {
+  if (caller.role === "sub" && caller.instance === workerInstance && caller.accepting && caller.alive) return undefined;
+  return new TermError("TERM_MAIL_WORKER_ONLY", "Only the current worker of this attempt can send this; nothing was stored.");
 }

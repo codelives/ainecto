@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { MAIL_MAX_BYTES, MAILBOX_MAX_ITEMS } from "../src/core/term/limits";
-import { encodeMailJson, Mailbox, type Letter } from "../src/core/term/mailbox";
+import { TermError } from "../src/core/term/errors";
+import { encodeMailJson, Mailbox, type Letter, type Notice, type ResultRef } from "../src/core/term/mailbox";
 
 /**
  * 세션 우편함(term 우편함 04) — 설계 «11 시험 상황표»의 ‘저장’·‘읽음’·‘자료’·‘용량’·‘수명’ 줄을 holder 메모리의 우편함 한 벌로.
@@ -256,5 +257,162 @@ describe("우편 출력 — 자료로만", () => {
     expect(text).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
     expect(JSON.parse(text)).toEqual({ kind: "report", trusted: false, data: { body } });
     expect(Object.keys(JSON.parse(text) as object)).toEqual(["kind", "trusted", "data"]);
+  });
+});
+
+/**
+ * 작업자 결과·사람 결정·포화(term 우편함 07b · 설계 07 «8.1·8.2»·«10.1 용량·결정»). holder 가 정한 시도 메타데이터만 싣는다 — 송신 번호 한 순서를 공유.
+ */
+describe("우편함 — 결정 질문(07b)", () => {
+  const ATTEMPT = randomUUID();
+  const TASK = randomUUID();
+  const ask = (main: Mailbox, seq: number, body = "어느 쪽으로 고칠까요?") =>
+    ({ to: main.address, seq, type: "question" as const, needsUser: true as const, taskId: TASK, attemptId: ATTEMPT, body });
+
+  it("needs-user 만 열린 결정 · ack 해도 남고(점유 1·미확인 0) · 일반 --reply-to 는 닫지 못한다 · 같은 송신 번호 순서를 일반 글과 공유", () => {
+    const [main, worker] = [box(), box()];
+    worker.send(main, letter(main, 1, "진행 중"));
+    const stored = worker.send(main, ask(main, 2));
+    expect(worker.send(main, ask(main, 2))).toEqual(stored);
+    expect(() => worker.send(main, { ...ask(main, 2), body: "다른 질문" })).toThrow(expect.objectContaining({ code: "TERM_MAIL_SEQ_CONFLICT" }));
+    const progress = main.check();
+    if ("empty" in progress) throw new Error("expected mail");
+    main.ack(progress.receipt);
+    const question = main.check();
+    expect(question).toMatchObject({ kind: "question", needsUser: true, taskId: TASK, attemptId: ATTEMPT, mailId: stored.mailId, data: { body: "어느 쪽으로 고칠까요?" } });
+    if ("empty" in question) throw new Error("expected mail");
+    main.ack(question.receipt);
+    expect(main.status().pending).toBe(0);
+    expect(main.decisions()).toEqual([{ mailId: stored.mailId, version: 1, from: worker.address, taskId: TASK, attemptId: ATTEMPT, unread: false,
+      trusted: false, data: { body: "어느 쪽으로 고칠까요?" } }]);
+    main.send(worker, { to: worker.address, seq: 1, type: "report", body: "일반 답", replyTo: stored.mailId });
+    expect(main.decisions()).toHaveLength(1);
+    expect(main.snapshot().droppable).toBe(0);
+  });
+
+  it("사람 답 — 작업자 수신함 저장과 질문 종료를 한 번에 · 읽은 질문은 제거 · 다시 답하면 GONE · dismiss 는 답장 0건", () => {
+    const [main, worker] = [box(), box()];
+    const stored = worker.send(main, ask(main, 1));
+    const read = main.check();
+    if ("empty" in read) throw new Error("expected mail");
+    main.ack(read.receipt);
+    const answered = main.resolveDecision(stored.mailId, { kind: "answer", body: "A 안으로" }, worker, ATTEMPT);
+    expect(answered).toEqual({ mailId: stored.mailId, status: "answered", replyId: expect.any(String) });
+    expect(worker.check()).toMatchObject({ kind: "report", source: "owner", from: main.address, replyTo: stored.mailId, attemptId: ATTEMPT,
+      trusted: false, data: { body: "A 안으로" } });
+    expect(main.decisions()).toEqual([]);
+    expect(() => main.resolveDecision(stored.mailId, { kind: "dismiss" }, worker, ATTEMPT)).toThrow(expect.objectContaining({ code: "TERM_MAIL_GONE" }));
+
+    const second = worker.send(main, ask(main, 2, "둘째"));
+    expect(main.resolveDecision(second.mailId, { kind: "dismiss" }, undefined, ATTEMPT)).toEqual({ mailId: second.mailId, status: "dismissed" });
+    expect(worker.status().pending).toBe(1);
+  });
+
+  it("미확인 질문을 닫으면 닫힘으로 남아 check 가 보여 준다 · 판본·수령표 교체 · 옛 표는 gone · 시도가 다르거나 작업자가 꽉 차면 열린 채", () => {
+    const [main, worker] = [box(), box()];
+    const stored = worker.send(main, ask(main, 1));
+    const before = main.check();
+    if ("empty" in before) throw new Error("expected mail");
+    expect(() => main.resolveDecision(stored.mailId, { kind: "answer", body: "답" }, worker, randomUUID())).toThrow(expect.objectContaining({ code: "TERM_ATTEMPT_STALE" }));
+    expect(() => main.resolveDecision(stored.mailId, { kind: "answer", body: "답" }, undefined, ATTEMPT)).toThrow(expect.objectContaining({ code: "TERM_MAIL_NO_RECIPIENT" }));
+    const filler = box();
+    for (let seq = 1; seq <= MAILBOX_MAX_ITEMS; seq += 1) filler.send(worker, letter(worker, seq));
+    expect(() => main.resolveDecision(stored.mailId, { kind: "answer", body: "답" }, worker, ATTEMPT)).toThrow(expect.objectContaining({ code: "TERM_MAIL_FULL" }));
+    expect(main.decisions()).toHaveLength(1);
+    main.resolveDecision(stored.mailId, { kind: "dismiss" }, worker, ATTEMPT);
+    const after = main.check();
+    expect(after).toMatchObject({ kind: "question", mailId: stored.mailId, decision: "closed" });
+    if ("empty" in after) throw new Error("expected mail");
+    expect(after.receipt).not.toBe(before.receipt);
+    expect(main.ack(before.receipt)).toEqual({ status: "gone" });
+    expect(main.ack(after.receipt)).toMatchObject({ status: "acked", remaining: 0 });
+  });
+});
+
+describe("우편함 — 작업자 결과(07b)", () => {
+  const ATTEMPT = randomUUID();
+  const TASK = randomUUID();
+  const done = (main: Mailbox, seq: number, body = '{"result":"원인 확인","evidence":"empty-path 재현"}', outcome: "succeeded" | "failed" = "succeeded") =>
+    ({ to: main.address, seq, type: "done" as const, taskId: TASK, attemptId: ATTEMPT, outcome, body });
+
+  it("결과 한 건 — 가드 통과 뒤에만 참조 저장 · 영수증에 시도와 queued · check 는 kind done 과 두 문자열 · 같은 번호 재요청은 처음 영수증", () => {
+    const [main, worker] = [box(), box()];
+    const seen: Array<{ mailId: string; delivery: string }> = [];
+    expect(() => worker.send(main, done(main, 1), () => {
+      throw new TermError("TERM_ATTEMPT_STALE", "old attempt");
+    })).toThrow(expect.objectContaining({ code: "TERM_ATTEMPT_STALE" }));
+    expect(worker.status().nextSeq).toBe(1);
+    expect(main.status()).toMatchObject({ pending: 0, revision: 0 });
+    const stored = worker.send(main, done(main, 1), (notice) => notice && seen.push(notice));
+    expect(stored).toEqual({ status: "stored", mailId: seen[0]!.mailId, to: main.address, seq: 1, attemptId: ATTEMPT, delivery: "queued" });
+    expect(worker.send(main, done(main, 1), () => {
+      throw new Error("not called for a retry");
+    })).toEqual(stored);
+    expect(main.check()).toEqual({ kind: "done", mailId: stored.mailId, from: worker.address, taskId: TASK, attemptId: ATTEMPT, outcome: "succeeded",
+      receipt: expect.any(String), trusted: false, data: { result: "원인 확인", evidence: "empty-path 재현" }, remaining: 0 });
+    expect(main.snapshot().droppable).toBe(0);
+  });
+
+  it("결과 본문은 정확히 result·evidence 두 비지 않은 문자열의 JSON 객체 하나 · 중복 키·추가 키·배열·공백뿐·잘못된 UTF-8·초과는 거절(번호 그대로)", () => {
+    const [main, worker] = [box(), box()];
+    const big = "가".repeat(Math.ceil(MAIL_MAX_BYTES / 3));
+    for (const body of ['{"result":"a","evidence":"b","extra":"c"}', '{"result":"a","result":"b","evidence":"c"}', '{"result":"a"}', '["a","b"]',
+      '{"result":" ","evidence":"b"}', '{"result":"a","evidence":1}', "{\"result\":\"\\ud800\",\"evidence\":\"b\"}", "not json",
+      JSON.stringify({ result: big, evidence: "b" })]) {
+      expect(() => worker.send(main, done(main, 1, body)), body.slice(0, 40)).toThrow(expect.objectContaining({ code: expect.stringMatching(/^TERM_(BAD_REQUEST|MAIL_TOO_LARGE)$/) }));
+    }
+    expect(worker.status().nextSeq).toBe(1);
+    expect(worker.send(main, done(main, 1, ' { "evidence" : "b" , "result" : "a" } ')).delivery).toBe("queued");
+  });
+
+  it("포화 — 미확인 128건이면 결과는 deferred(우편 0·배지 0) · 일반 글은 FULL · ack 로 빈자리가 나면 이른 순서의 결과부터 같은 ID 로 승격(새 글보다 먼저)", () => {
+    const [main, worker, other, sender] = [box(), box(), box(), box()];
+    for (let seq = 1; seq <= MAILBOX_MAX_ITEMS; seq += 1) sender.send(main, letter(main, seq));
+    const deferred: Array<{ notice: Notice; ref: ResultRef }> = [];
+    const promoted: string[] = [];
+    const cleared: string[] = [];
+    main.results = {
+      deferred: () => deferred.filter((entry) => entry.notice.delivery === "deferred"),
+      promoted: (mailId) => {
+        promoted.push(mailId);
+        const entry = deferred.find((candidate) => candidate.notice.mailId === mailId);
+        if (entry) entry.notice = { ...entry.notice, delivery: "queued" };
+      },
+      cleared: (mailId) => cleared.push(mailId),
+    };
+    const keep = (from: Mailbox) => (notice: Notice | undefined): void => {
+      if (notice) deferred.push({ notice, ref: { from: from.address, taskId: TASK, attemptId: ATTEMPT, finding: { kind: "done", outcome: "succeeded", data: { result: "r", evidence: "e" } } } });
+    };
+    const first = worker.send(main, done(main, 1), keep(worker));
+    expect(first.delivery).toBe("deferred");
+    // 보고 없는 종료(holder 출처)도 같은 순서·같은 보류.
+    const exit = main.deliverResult({ from: other.address, taskId: TASK, attemptId: randomUUID(), finding: { kind: "unconfirmed", reason: "missing-result" } },
+      (notice) => deferred.push({ notice, ref: { from: other.address, taskId: TASK, attemptId: ATTEMPT, finding: { kind: "unconfirmed", reason: "missing-result" } } }));
+    expect(exit).toMatchObject({ delivery: "deferred" });
+    expect(exit.order).toBeGreaterThan(deferred[0]!.notice.order);
+    expect(main.status().pending).toBe(MAILBOX_MAX_ITEMS);
+    expect(() => sender.send(main, letter(main, MAILBOX_MAX_ITEMS + 1))).toThrow(expect.objectContaining({ code: "TERM_MAIL_FULL" }));
+    expect(sender.status().nextSeq).toBe(MAILBOX_MAX_ITEMS + 1);
+
+    const read = main.check();
+    if ("empty" in read) throw new Error("expected mail");
+    main.ack(read.receipt);
+    expect(promoted).toEqual([first.mailId]);
+    expect(main.status().pending).toBe(MAILBOX_MAX_ITEMS);
+    expect(() => sender.send(main, letter(main, MAILBOX_MAX_ITEMS + 1))).toThrow(expect.objectContaining({ code: "TERM_MAIL_FULL" }));
+    for (let index = 0; index < MAILBOX_MAX_ITEMS - 1; index += 1) {
+      const next = main.check();
+      if ("empty" in next) throw new Error("expected mail");
+      main.ack(next.receipt);
+    }
+    expect(promoted).toEqual([first.mailId, exit.mailId]);
+    expect(main.check()).toMatchObject({ kind: "done", mailId: first.mailId });
+    const head = main.check();
+    if ("empty" in head) throw new Error("expected mail");
+    main.ack(head.receipt);
+    expect(main.check()).toMatchObject({ kind: "report", source: "holder", reason: "missing-result", from: other.address, mailId: exit.mailId,
+      data: { body: expect.any(String) } });
+    // 결과 참조를 읽으면(ack) 시도 기록에 cleared 를 알린다 — 일반 글 ack 는 알리지 않는다.
+    expect(cleared).toEqual([first.mailId]);
   });
 });
