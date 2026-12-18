@@ -207,22 +207,24 @@ export interface OutdatedHolder {
 }
 
 /**
- * holder 가 이전 세대인가 — {@link talkLacking} 하나로 판정한다(holder 갈기와 같은 조건). 아니면 undefined.
- * CLI 명령 거절·`term ls`·웹 목록이 모두 이 판정과 {@link outdatedHolderText} 를 쓴다. 순수 함수.
+ * holder 가 이전 세대인가 — 말이 모자라거나({@link talkLacking}) holder 판이 이 CLI 판보다 낮다({@link newerVersion} — 0.21.1 처럼 말은 같고
+ * holder 안 코드만 고친 판도 갈리게). 아니면 undefined. ★판정 한 곳: holder 갈기(pcSession.daemonPlan retire)·CLI 명령 거절·`term ls`·웹 목록이
+ * 모두 이것과 {@link outdatedHolderText} 를 쓴다. holder 판은 바깥 판(caps.version)이 아니라 caps.holderVersion. 순수 함수.
  */
-export function outdatedHolder(caps: Pick<OuterCaps, "talk" | "holderVersion">, cli?: Readonly<Record<string, readonly string[]>>): OutdatedHolder | undefined {
-  return talkLacking(caps.talk, cli) ? { holderVersion: caps.holderVersion } : undefined;
+export function outdatedHolder(caps: Pick<OuterCaps, "talk" | "holderVersion">, cliVersion: string,
+  cli?: Readonly<Record<string, readonly string[]>>): OutdatedHolder | undefined {
+  return talkLacking(caps.talk, cli) || newerVersion(cliVersion, caps.holderVersion) ? { holderVersion: caps.holderVersion } : undefined;
 }
 
 /** 옛 holder 세대 안내 한 줄 — 세션은 그대로 두고, 모두 닫은 뒤 다시 실행하면 새 판으로 바뀐다(retire 길 — pcCommand.upgradeDaemon). */
 export function outdatedHolderText(holderVersion: string): string {
-  return `This PC runs an older AiNecto terminal service (${holderVersion}), so mail and coordinator delegation are not available in its sessions. `
+  return `This PC runs an older AiNecto terminal service (${holderVersion}), so its sessions may not have this version's features and fixes. `
     + "It switches to the new version once you close all terminal sessions and run `ainecto` again.";
 }
 
 /** 07 명령을 보내지 않고 거절하는 문구 — holder 가 이전 세대면 그 안내, 아니면(바깥이 낮은 판 등) 기존 문구. nothing 은 «무엇이 안 일어났나». */
-export function delegationRefusal(caps: OuterCaps | undefined, nothing: string): string {
-  const outdated = caps && outdatedHolder(caps);
+export function delegationRefusal(caps: OuterCaps | undefined, nothing: string, cliVersion: string): string {
+  const outdated = caps && outdatedHolder(caps, cliVersion);
   return outdated ? `${outdatedHolderText(outdated.holderVersion)} Nothing ${nothing}.`
     : `The running term daemon or holder does not support coordinator delegation yet; nothing ${nothing}.`;
 }

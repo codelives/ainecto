@@ -97,10 +97,19 @@ describe("옛 holder 세대 — 한 판정·한 문구", () => {
   const caps = (holderTalk: Record<string, string[]>): OuterCaps => ({ outer: "o", version: "0.21.0", holder: "h", holderVersion: "0.20.0", holderPid: 1, talk: holderTalk });
 
   it("이 CLI 가 아는 op 를 holder 가 모르면 그 판 · 다 알면 없음 · 거절 문구는 세대 안내(아니면 기존 문구)", () => {
-    expect(outdatedHolder(caps(older))).toEqual({ holderVersion: "0.20.0" });
-    expect(outdatedHolder(caps(talk))).toBeUndefined();
-    expect(delegationRefusal(caps(older), "was started")).toMatch(/older AiNecto terminal service \(0\.20\.0\).*close all terminal sessions.*Nothing was started\.$/);
-    expect(delegationRefusal(caps(talk), "was started")).toBe("The running term daemon or holder does not support coordinator delegation yet; nothing was started.");
-    expect(delegationRefusal(undefined, "was started")).toContain("does not support coordinator delegation yet");
+    expect(outdatedHolder(caps(older), "0.20.0")).toEqual({ holderVersion: "0.20.0" });
+    expect(outdatedHolder(caps(talk), "0.20.0")).toBeUndefined();
+    expect(delegationRefusal(caps(older), "was started", "0.20.0")).toMatch(/older AiNecto terminal service \(0\.20\.0\).*close all terminal sessions.*Nothing was started\.$/);
+    expect(delegationRefusal(caps(talk), "was started", "0.20.0")).toBe("The running term daemon or holder does not support coordinator delegation yet; nothing was started.");
+    expect(delegationRefusal(undefined, "was started", "0.20.0")).toContain("does not support coordinator delegation yet");
+  });
+
+  it("말은 같아도 holder 판 < CLI 판이면 이전 세대(holder 갈기와 같은 기준) · 같은/높은 판·판 모름(dev)은 아님 · 바깥 판(version)은 보지 않는다", () => {
+    expect(outdatedHolder(caps(talk), "0.20.1")).toEqual({ holderVersion: "0.20.0" });
+    expect(outdatedHolder(caps(talk), "0.20.1-dev+abc1234")).toEqual({ holderVersion: "0.20.0" });   // 다리가 넘기는 판 표시
+    expect(outdatedHolder(caps(talk), "0.19.9")).toBeUndefined();
+    expect(outdatedHolder(caps(talk), "dev")).toBeUndefined();
+    expect(outdatedHolder({ ...caps(talk), holderVersion: "0.21.0" }, "0.21.0")).toBeUndefined();   // 바깥(0.21.0)·holder 같은 판
+    expect(delegationRefusal(caps(talk), "was started", "0.20.1")).toMatch(/older AiNecto terminal service \(0\.20\.0\).*Nothing was started\.$/);
   });
 });

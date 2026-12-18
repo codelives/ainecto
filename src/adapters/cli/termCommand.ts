@@ -187,7 +187,7 @@ async function newWorker(paths: TermPaths, request: { name: string; kind: Extrac
   try {
     result = await termRequestAfterCaps(paths, { start: false }, (caps) => {
       if (!caps || !supportsWorkerV1(caps)) {
-        throw new TermError("TERM_MAIL_UNSUPPORTED", delegationRefusal(caps, "was started"));
+        throw new TermError("TERM_MAIL_UNSUPPORTED", delegationRefusal(caps, "was started", CLI_VERSION));
       }
       return { op: "worker-start", holder: caps.holder, parentInstance: kind.parent, taskId: kind.task, name: request.name, tool: kind.tool, brief,
         ...(typeof request.cwd === "string" ? { cwd: resolve(request.cwd) } : {}), ...(request.project ? { project: request.project } : {}),
@@ -224,7 +224,7 @@ async function listSessions(paths: TermPaths, argv: string[], input: TermCommand
   // holder 가 이전 세대면 그 안내(옛 holder 세대 · 세션은 그대로) — 옛 구조 데몬·그 사이 끝난 데몬이면 없음.
   //   안내일 뿐이라 기능 묻기가 거절돼도 목록은 그대로 보인다(그 요청·응답 줄은 데몬 로그에 남는다).
   const found = result.daemon ? await daemonCaps(paths).catch(() => undefined) : undefined;
-  const outdated = found?.daemon && found.caps ? outdatedHolder(found.caps) : undefined;
+  const outdated = found?.daemon && found.caps ? outdatedHolder(found.caps, CLI_VERSION) : undefined;
   const sessions = listedSessions(data);
   const human = sessions.length === 0
     ? "No term sessions."

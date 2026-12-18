@@ -1553,7 +1553,7 @@ async function holderSubmits(deps: BridgeDeps): Promise<boolean> {
 async function holderGeneration(deps: BridgeDeps): Promise<OutdatedHolder | null> {
   try {
     const answer = await daemonCaps(deps.paths);
-    return (answer.daemon && answer.caps && outdatedHolder(answer.caps)) || null;
+    return (answer.daemon && answer.caps && outdatedHolder(answer.caps, deps.cliVersion)) || null;
   } catch (error) {
     daemonFailed(deps, "caps", undefined, error);
     return null;

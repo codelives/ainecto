@@ -206,7 +206,7 @@ export type DaemonUpgrade = "ready" | "kept-old";
 /**
  * term 데몬을 이 판으로 맞춘다({@link daemonPlan} — 세션 유지 구조 3-4·3-6·5절). 판·구조는 살아 있는 바깥에게 묻는다(G4).
  *   handover — 이 판의 바깥을 띄우면 옛 바깥에게서 넘겨받는다. 세션은 닫히지 않아 묻지 않는다.
- *   retire   — holder 말이 모자라고 사용자 세션 0: PC 연결 세션을 끄고 holder 가 스스로 끝나기를 기다린다(복원 대기 항목 그대로). 뒤의 pcAction 이 새 판으로 다시 띄운다.
+ *   retire   — holder 가 이전 세대(말 모자람 또는 holder 판 < CLI 판)이고 사용자 세션 0: PC 연결 세션을 끄고 holder 가 스스로 끝나기를 기다린다(복원 대기 항목 그대로). 뒤의 pcAction 이 새 판으로 다시 띄운다.
  *   switch   — 옛 구조 첫 전환: 열린 세션이 모두 한 번 닫힌다. ★대화형 «유지할까요?»에 Enter 로 끝난 n 으로만(세션 0 이어도 — 설계 5절 · 리뷰 r1 P0-2 ·
  *              첫 전환 리뷰 r1 P0 — {@link readKeepAnswer}). 비대화·유지(Enter·Y)·모르는 답 두 번·Enter 없는 EOF 면 kept-old. 묻는 동안 새 세션이 생겼으면 그것까지 보여 다시 묻는다(리뷰 r1 P0-3).
  *   옛 구조인데 터미널 세션 안(keep)도 kept-old — 첫 전환을 하지 않으니 연결도 갈지 않는다.

@@ -213,6 +213,22 @@ describe("daemonPlan — term 데몬을 이 판으로(세션 유지 구조 3-4·
     expect(plan(older, [pc], true)).toEqual({ kind: "handover" });
   });
 
+  it("새 구조: holder 판 < CLI 판(말은 같음 — 0.21.1 처럼 holder 안 코드만 고친 판) + 사용자 세션 0 → retire · 사용자 세션 있음·판 같음·터미널 세션 안 → 지금 동작 · 바깥 판과 섞지 않는다", () => {
+    const lowHolder = { ...caps("0.16.8"), holderVersion: "0.16.7" };   // 바깥은 이 판(넘기기 끝) · holder 만 낮다
+    expect(plan(lowHolder, [pc])).toEqual({ kind: "retire" });
+    expect(plan(lowHolder, [])).toEqual({ kind: "retire" });
+    expect(plan(lowHolder, [pc, shell])).toEqual({ kind: "keep" });
+    expect(plan(lowHolder, [pc, { name: "no-kind" }])).toEqual({ kind: "keep" });
+    expect(plan(lowHolder, [pc], true)).toEqual({ kind: "keep" });
+    expect(plan(caps("0.16.8"), [pc])).toEqual({ kind: "keep" });
+    expect(plan({ ...caps("0.16.8"), holderVersion: "0.16.9" }, [pc])).toEqual({ kind: "keep" });
+    expect(plan({ ...caps("0.16.8"), holderVersion: "dev" }, [pc])).toEqual({ kind: "keep" });
+    // 바깥만 낮고 holder 판은 같다 → 넘기기(retire 아님) · 둘 다 낮고 사용자 0 → retire · 사용자 있으면 넘기기
+    expect(plan({ ...caps("0.16.7"), holderVersion: "0.16.8" }, [pc])).toEqual({ kind: "handover" });
+    expect(plan(caps("0.16.7"), [pc])).toEqual({ kind: "retire" });
+    expect(plan(caps("0.16.7"), [pc, shell])).toEqual({ kind: "handover" });
+  });
+
   it("옛 구조: 모든 세션(PC 연결 세션 포함 · 종류로 가려내지 않는다)으로 switch · 세션 0 도 switch · 터미널 세션 안 → keep", () => {
     expect(plan("old", [pc, shell, { name: "old-cli" }])).toEqual({ kind: "switch",
       sessions: [{ name: "ainecto-pc", kind: "pc-bridge" }, { name: "work", kind: "user" }, { name: "old-cli" }] });
