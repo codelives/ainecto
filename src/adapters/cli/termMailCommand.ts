@@ -1,6 +1,6 @@
 import { termRequest, termRequestAfterCaps } from "../../core/term/client";
 import { TermError } from "../../core/term/errors";
-import { supportsWorkerV1, type OuterCaps } from "../../core/term/holderTalk";
+import { delegationRefusal, supportsWorkerV1, type OuterCaps } from "../../core/term/holderTalk";
 import { MAIL_MAX_BYTES } from "../../core/term/limits";
 import { encodeMailJson, parseResultBody } from "../../core/term/mailbox";
 import type { TermPaths } from "../../core/term/paths";
@@ -74,7 +74,7 @@ function workerBody(command: Exclude<MailCommand, { op: "mail-check" | "mail-ack
   const supported = caps !== undefined && supportsWorkerV1(caps);
   if (command.op === "mail-status") return supported ? { op: "worker-status", holder: caps.holder, query: { kind: "summary" } } : { op: "mail-status" };
   if (!supported) {
-    throw new TermError("TERM_MAIL_UNSUPPORTED", "The running term daemon or holder does not support coordinator delegation yet; nothing was sent or changed.");
+    throw new TermError("TERM_MAIL_UNSUPPORTED", delegationRefusal(caps, "was sent or changed"));
   }
   // 지원을 확인한 뒤 CLI 와 holder 가 같은 파서·검사로 본다 — 틀리면 보내지 않는다.
   if (command.op === "worker-done") parseResultBody(body ?? "");

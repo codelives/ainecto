@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agyMainReady, HOLDER_TALK, holderCaps, outerWorkerMarks, supportsWorkerV1, type HolderCaps, type OuterCaps } from "../src/core/term/holderTalk";
+import { agyMainReady, delegationRefusal, HOLDER_TALK, holderCaps, outdatedHolder, outerWorkerMarks, supportsWorkerV1, type HolderCaps, type OuterCaps } from "../src/core/term/holderTalk";
 import { parseClientMessage } from "../src/core/term/protocol";
 
 /**
@@ -88,5 +88,19 @@ describe("07 작업자 기능 판정 — 바깥 표지와 실제 holder 말이 �
     expect(holderCaps({ ...holder, agyMainV1: true })?.agyMainV1).toBe(true);
     expect(holderCaps({ ...holder, agyMainV1: "yes" })?.agyMainV1).toBeUndefined();
     expect(supportsWorkerV1({ ...full, ...outerWorkerMarks(holder) })).toBe(true);
+  });
+});
+
+describe("옛 holder 세대 — 한 판정·한 문구", () => {
+  const talk = Object.fromEntries(Object.entries(HOLDER_TALK).map(([op, fields]) => [op, [...fields]]));
+  const { "worker-start": _start, ...older } = talk;
+  const caps = (holderTalk: Record<string, string[]>): OuterCaps => ({ outer: "o", version: "0.21.0", holder: "h", holderVersion: "0.20.0", holderPid: 1, talk: holderTalk });
+
+  it("이 CLI 가 아는 op 를 holder 가 모르면 그 판 · 다 알면 없음 · 거절 문구는 세대 안내(아니면 기존 문구)", () => {
+    expect(outdatedHolder(caps(older))).toEqual({ holderVersion: "0.20.0" });
+    expect(outdatedHolder(caps(talk))).toBeUndefined();
+    expect(delegationRefusal(caps(older), "was started")).toMatch(/older AiNecto terminal service \(0\.20\.0\).*close all terminal sessions.*Nothing was started\.$/);
+    expect(delegationRefusal(caps(talk), "was started")).toBe("The running term daemon or holder does not support coordinator delegation yet; nothing was started.");
+    expect(delegationRefusal(undefined, "was started")).toContain("does not support coordinator delegation yet");
   });
 });

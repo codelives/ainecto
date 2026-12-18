@@ -8,7 +8,7 @@ import { FULL_TERMINAL_RESET } from "../../core/term/screen";
 import { noSession, TermError } from "../../core/term/errors";
 import { KEY_NAMES } from "../../core/term/keys";
 import { isUuid, termPaths, type TermPaths } from "../../core/term/paths";
-import { agyMainReady, supportsWorkerV1 } from "../../core/term/holderTalk";
+import { agyMainReady, delegationRefusal, outdatedHolder, outdatedHolderText, supportsWorkerV1 } from "../../core/term/holderTalk";
 import { listedSessions, type TermRequestBody } from "../../core/term/protocol";
 import { checkWorkerBrief, renderTermRules, TERM_RULES_VERSION } from "../../core/term/termRules";
 import { lookupTarget } from "../../core/term/target";
@@ -187,7 +187,7 @@ async function newWorker(paths: TermPaths, request: { name: string; kind: Extrac
   try {
     result = await termRequestAfterCaps(paths, { start: false }, (caps) => {
       if (!caps || !supportsWorkerV1(caps)) {
-        throw new TermError("TERM_MAIL_UNSUPPORTED", "The running term daemon or holder does not support coordinator delegation yet; no worker was started.");
+        throw new TermError("TERM_MAIL_UNSUPPORTED", delegationRefusal(caps, "was started"));
       }
       return { op: "worker-start", holder: caps.holder, parentInstance: kind.parent, taskId: kind.task, name: request.name, tool: kind.tool, brief,
         ...(typeof request.cwd === "string" ? { cwd: resolve(request.cwd) } : {}), ...(request.project ? { project: request.project } : {}),
@@ -221,6 +221,10 @@ async function listSessions(paths: TermPaths, argv: string[], input: TermCommand
   splitArgs(argv, {});
   const result = await termRequest(paths, { op: "ls" }, { start: false, scope: LOCAL_SCOPE });
   const data = result.daemon ? result.data : { sessions: [] };
+  // holder 가 이전 세대면 그 안내(옛 holder 세대 · 세션은 그대로) — 옛 구조 데몬·그 사이 끝난 데몬이면 없음.
+  //   안내일 뿐이라 기능 묻기가 거절돼도 목록은 그대로 보인다(그 요청·응답 줄은 데몬 로그에 남는다).
+  const found = result.daemon ? await daemonCaps(paths).catch(() => undefined) : undefined;
+  const outdated = found?.daemon && found.caps ? outdatedHolder(found.caps) : undefined;
   const sessions = listedSessions(data);
   const human = sessions.length === 0
     ? "No term sessions."
@@ -237,7 +241,8 @@ async function listSessions(paths: TermPaths, argv: string[], input: TermCommand
       command: session.command ? session.command.join(" ") : "(login shell)",
     })), { columns: ["name", "uuid", "kind", "label", "pid", "clients", "size", "cwd", "command"] }) ?? "";
   // --json 은 읽어 낸 줄을 싣는다 — 구 holder 가 보내지 않은 agentState 도 "unknown" 으로 채워진다(protocol.listedSessions 한 곳).
-  return print(input, data && typeof data === "object" ? { ...data, sessions } : { sessions }, human);
+  return print(input, { ...(data && typeof data === "object" ? data : {}), sessions, ...(outdated ? { holderOutdated: outdated } : {}) },
+    outdated ? `${human}\n${outdatedHolderText(outdated.holderVersion)}` : human);
 }
 
 async function waitCommand(paths: TermPaths, argv: string[], input: TermCommandInput): Promise<number> {

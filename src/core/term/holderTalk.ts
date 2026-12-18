@@ -200,3 +200,29 @@ export function newerVersion(a: string, b: string): boolean {
 export function talkLacking(holder: Readonly<Record<string, readonly string[]>>, cli: Readonly<Record<string, readonly string[]>> = HOLDER_TALK): boolean {
   return Object.entries(cli).some(([op, fields]) => holder[op] === undefined || fields.some((field) => !holder[op]!.includes(field)));
 }
+
+/** 옛 holder 세대(Edwin 3947 · Ryan «안내만») — 그 holder 의 판. 웹 목록의 holderOutdated 칸 모양도 이것이다. */
+export interface OutdatedHolder {
+  holderVersion: string;
+}
+
+/**
+ * holder 가 이전 세대인가 — {@link talkLacking} 하나로 판정한다(holder 갈기와 같은 조건). 아니면 undefined.
+ * CLI 명령 거절·`term ls`·웹 목록이 모두 이 판정과 {@link outdatedHolderText} 를 쓴다. 순수 함수.
+ */
+export function outdatedHolder(caps: Pick<OuterCaps, "talk" | "holderVersion">, cli?: Readonly<Record<string, readonly string[]>>): OutdatedHolder | undefined {
+  return talkLacking(caps.talk, cli) ? { holderVersion: caps.holderVersion } : undefined;
+}
+
+/** 옛 holder 세대 안내 한 줄 — 세션은 그대로 두고, 모두 닫은 뒤 다시 실행하면 새 판으로 바뀐다(retire 길 — pcCommand.upgradeDaemon). */
+export function outdatedHolderText(holderVersion: string): string {
+  return `This PC runs an older AiNecto terminal service (${holderVersion}), so mail and coordinator delegation are not available in its sessions. `
+    + "It switches to the new version once you close all terminal sessions and run `ainecto` again.";
+}
+
+/** 07 명령을 보내지 않고 거절하는 문구 — holder 가 이전 세대면 그 안내, 아니면(바깥이 낮은 판 등) 기존 문구. nothing 은 «무엇이 안 일어났나». */
+export function delegationRefusal(caps: OuterCaps | undefined, nothing: string): string {
+  const outdated = caps && outdatedHolder(caps);
+  return outdated ? `${outdatedHolderText(outdated.holderVersion)} Nothing ${nothing}.`
+    : `The running term daemon or holder does not support coordinator delegation yet; nothing ${nothing}.`;
+}

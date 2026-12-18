@@ -53,6 +53,8 @@ export class FakeRemoteServer {
   submitV1: unknown;
   /** PC 가 마지막으로 올린 sessions 본문의 mailV1 칸(term 우편함 05c 사용 의사). */
   mailV1: unknown;
+  /** PC 가 마지막으로 올린 sessions 본문의 holderOutdated 칸(옛 holder 세대 안내). */
+  holderOutdated: unknown;
   /** 참이면 mailV1 을 실은 sessions 를 400 INVALID 로 거절한다(옛 모양만 받는 서버 · 설계 «7.1 5»). */
   refuseMail = false;
   /** npm 꼬리표(계약 1절) — 있으면 OPEN poll 응답에 cli 칸으로. */
@@ -159,6 +161,7 @@ export class FakeRemoteServer {
         this.listed = body.sessions as Array<Record<string, unknown>>;
         this.submitV1 = undefined;
         this.mailV1 = undefined;
+        this.holderOutdated = undefined;
         reply(201, { linkId: this.linkId, linkToken: this.linkToken,
           limits: { pollHoldSeconds: 1, frameMaxBytes: 1024 * 1024, bodyMaxBytes: this.bodyMaxBytes },
           ...(this.features ? { features: this.features } : {}), ...(this.principal ? { principal: this.principal } : {}) });
@@ -180,6 +183,7 @@ export class FakeRemoteServer {
         this.listed = body.sessions as Array<Record<string, unknown>>;
         this.submitV1 = body.submitV1;
         this.mailV1 = body.mailV1;
+        this.holderOutdated = body.holderOutdated;
         reply(200, {});
         return;
       case "poll": {

@@ -10,7 +10,7 @@ import { acquireOuterStartLock } from "./daemonLock";
 import { DaemonLog } from "./daemonLog";
 import { errorCode, errorMessage, inputExpired, TermError } from "./errors";
 import { NO_LEASE_CODE, requestMeta, type DaemonReadiness } from "./holder";
-import { HOLDER_TALK, holderCaps, newerVersion, outerWorkerMarks, type HolderCaps, type OuterCaps } from "./holderTalk";
+import { HOLDER_TALK, holderCaps, newerVersion, outdatedHolderText, outerWorkerMarks, type HolderCaps, type OuterCaps } from "./holderTalk";
 import {
   afterListen,
   connectAddress,
@@ -568,7 +568,7 @@ class CliLink {
     }
     if (request.op === "mail-action" && this.outer.holder.talk["mail-action"] === undefined) {
       // 구 holder 는 모르는 op 에 연결을 끊는다 — 보내지 않고 거절한다(미실행 확정 · term 우편함 05c). 다리는 holder 말을 먼저 보므로 보통 오지 않는다.
-      fail("TERM_MAIL_UNSUPPORTED", "The running term holder is older than web mail actions; nothing was changed.");
+      fail("TERM_MAIL_UNSUPPORTED", `${outdatedHolderText(this.outer.holder.version)} Nothing was changed.`);
       return true;
     }
     if (request.op === "submit" && this.outer.holder.talk.submit === undefined) {
@@ -590,9 +590,8 @@ class CliLink {
    */
   private forwardMail(request: TermMailRequestBody & { id: string }, startedAt: number): void {
     if (this.outer.holder.talk[request.op] === undefined) {
-      this.reply(request, { id: request.id, ok: false, error: { code: "TERM_MAIL_UNSUPPORTED", message: "The running term holder is older than "
-        + "session mailboxes, so its sessions have no mailbox. Sessions get one after the holder is replaced (it is replaced when no session needs it)." } },
-      startedAt);
+      this.reply(request, { id: request.id, ok: false, error: { code: "TERM_MAIL_UNSUPPORTED",
+        message: `${outdatedHolderText(this.outer.holder.version)} Nothing was sent or changed.` } }, startedAt);
       return;
     }
     this.forwardWithCaller(request, startedAt);
@@ -605,8 +604,8 @@ class CliLink {
    */
   private forwardWorker(request: TermWorkerRequestBody & { id: string }, startedAt: number): void {
     if (this.outer.holder.talk[request.op] === undefined) {
-      this.reply(request, { id: request.id, ok: false, error: { code: "TERM_MAIL_UNSUPPORTED", message: "The running term holder is older than coordinator "
-        + "delegation; nothing was started or changed. It is replaced when no session needs it." } }, startedAt);
+      this.reply(request, { id: request.id, ok: false, error: { code: "TERM_MAIL_UNSUPPORTED",
+        message: `${outdatedHolderText(this.outer.holder.version)} Nothing was started or changed.` } }, startedAt);
       return;
     }
     const person = request.op === "worker-decide" || request.op === "worker-review" || (request.op === "worker-status" && request.query.ownerMain !== undefined);

@@ -94,7 +94,7 @@ const VERIFIED = process.platform === "darwin" || process.platform === "linux";
 
 describe.runIf(VERIFIED)("웹 우편 조작(05c) — 가짜 서버 한 바퀴", () => {
   it("묶인 두 세션 · 세 건 송신 → 출력 없이 건수 3 → 넣기 한 번(본문+Enter 한 번) → 3→2건 · 같은 opId 다시 보내도 0회 · 다른 탭의 옛 표 폐기는 stale → 폐기 2건 → 잠금(partial) → 풀기·폐기로 복구", async () => {
-    fake.features = ["submitV1", "mailV1"];
+    fake.features = ["submitV1", "mailV1", "holderOutdatedV1"];
     fake.principal = { userId: USER_ID, callerAgentUuid: null, pcId: PC_ID };
     const { w, out } = await boundPair();
     const browser = await FakeWeb.create(fake, ids());
@@ -102,6 +102,7 @@ describe.runIf(VERIFIED)("웹 우편 조작(05c) — 가짜 서버 한 바퀴", 
       JSON.stringify({ keysPath: keysPath(), accountKey: accountKey(fake.endpoint, USER_ID), userId: USER_ID.toUpperCase() })]);
     await until(() => fake.mailV1 === true && listedRow("w")?.mailPending === 0, "mailV1 + w mailPending 0");
     expect(fake.calls.find((call) => call.op === "open")?.raw, "open 은 늘 옛 모양").not.toMatch(/mailV1|mailPending/);
+    expect(fake.holderOutdated, "새 holder 면 옛 holder 세대 칸 없음").toBeUndefined();
     expect(listedRow("b")).toMatchObject({ bound: true, mailPending: 0 });
     expect(listedRow("keep"), "일반 줄에는 칸 없음").not.toHaveProperty("mailPending");
 
@@ -242,7 +243,7 @@ describe.runIf(VERIFIED)("웹 우편 조작(05c) — 구 holder(05b)", () => {
     if (oldRoot) await rm(oldRoot, { recursive: true, force: true });
   });
 
-  it("새 바깥·새 다리 + 구 holder — 다리는 mailV1 을 알리지 않는다(묶인 줄은 05a 그대로) · mail-action 은 바깥이 보내지 않고 TERM_MAIL_UNSUPPORTED", async () => {
+  it("새 바깥·새 다리 + 구 holder — 다리는 mailV1 을 알리지 않는다(묶인 줄은 05a 그대로) · mail-action 은 바깥이 보내지 않고 TERM_MAIL_UNSUPPORTED · 서버가 holderOutdatedV1 을 알리면 목록에 옛 holder 세대 칸", async () => {
     const child = spawn(process.execPath, ["--import", TSX, `--conditions=${rig.marker}`, join(oldRoot, "src/bin/ainecto.ts"), "term", "holder", "--ready-fd", "3"], {
       cwd: rig.home, env: rig.env, stdio: ["ignore", "ignore", "ignore", "pipe"], detached: true,
     });
@@ -251,7 +252,7 @@ describe.runIf(VERIFIED)("웹 우편 조작(05c) — 구 holder(05b)", () => {
       child.once("exit", (code) => reject(new Error(`old holder exited ${code}`)));
     });
     child.unref();
-    fake.features = ["submitV1", "mailV1"];
+    fake.features = ["submitV1", "mailV1", "holderOutdatedV1"];
     fake.principal = { userId: USER_ID, callerAgentUuid: null, pcId: PC_ID };
     await boundPair();
     expect(holderPids()).toEqual([child.pid]);
@@ -263,6 +264,8 @@ describe.runIf(VERIFIED)("웹 우편 조작(05c) — 구 holder(05b)", () => {
     await until(() => fake.submitV1 === true && listedRow("w")?.bound === true, "w bound via old holder");
     expect(fake.mailV1).toBeUndefined();
     expect(listedRow("w")).not.toHaveProperty("mailPending");
+    // 옛 holder 세대 안내 — 서버가 holderOutdatedV1 을 알렸으니 목록에 그 holder 의 판(소스 실행은 dev)을 싣는다.
+    expect(fake.holderOutdated).toEqual({ holderVersion: "dev" });
     expect((await sessions()).map((session) => session.name).sort()).toEqual(["ainecto-pc", "b", "keep", "w"]);
     await ok("term", "kill", "ainecto-pc");
   }, LONG * 2);

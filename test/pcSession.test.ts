@@ -206,8 +206,8 @@ describe("daemonPlan — term 데몬을 이 판으로(세션 유지 구조 3-4·
 
   it("새 구조: holder 말이 모자람 + 사용자 세션 0 → retire(그 holder) · 사용자 세션이 있거나(종류 비면 user) 터미널 세션 안이면 retire 하지 않음", () => {
     const older = caps("0.16.7", { ...HOLDER_TALK, retire: [] } as Record<string, string[]>);   // retire 의 holder 칸을 모르는 holder
-    expect(plan(older, [pc])).toEqual({ kind: "retire", holder: "h" });
-    expect(plan(older, [])).toEqual({ kind: "retire", holder: "h" });
+    expect(plan(older, [pc])).toEqual({ kind: "retire" });
+    expect(plan(older, [])).toEqual({ kind: "retire" });
     expect(plan(older, [pc, shell])).toEqual({ kind: "handover" });
     expect(plan(older, [pc, { name: "no-kind" }])).toEqual({ kind: "handover" });
     expect(plan(older, [pc], true)).toEqual({ kind: "handover" });

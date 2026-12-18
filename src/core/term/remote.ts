@@ -9,7 +9,7 @@ import { transcriptUserId } from "./e2e";
 import { TermError } from "./errors";
 import { isUuid, webSessionFolder, type TermPaths } from "./paths";
 import { appliedSize, listedEnded, listedSessions, RETRY_CODE, sessionInstance, type SessionOwner, type TermRequestBody } from "./protocol";
-import { HOLDER_TALK, relays } from "./holderTalk";
+import { HOLDER_TALK, outdatedHolder, relays, type OutdatedHolder } from "./holderTalk";
 import {
   answerCodeOf,
   ChannelBook,
@@ -246,6 +246,8 @@ interface Link extends ViewerLink {
   submitV1: boolean;
   /** 서버가 open 답 features 로 웹 우편 조작(mailV1 — term 우편함 05c)을 안다고 알렸나. 옛 서버면 false. */
   mailV1: boolean;
+  /** 서버가 open 답 features 로 옛 holder 세대 안내(holderOutdatedV1 — 목록의 holderOutdated 칸)를 안다고 알렸나. 옛 서버면 false. */
+  holderOutdatedV1: boolean;
   /** open 답의 principal(05a — 이 링크의 인증 주체) 원문. 옛 서버면 undefined. */
   principal: unknown;
 }
@@ -322,6 +324,8 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     let holderSubmit: boolean | undefined;
     /** 지금 바깥·holder 가 웹 우편 조작(mail-action · read.channel)을 모든 칸까지 아나 — undefined = 아직 모름(holderSubmit 과 같은 수명). */
     let holderMail: boolean | undefined;
+    /** 지금 holder 가 이전 세대인가(옛 holder 세대 — null 은 아님 · undefined 는 아직 모름 · holderMail 과 같은 수명). */
+    let holderGen: OutdatedHolder | null | undefined;
     /** 이 링크가 mailV1 을 실은 목록을 400 으로 거절했다 — 이 링크 동안 끈다(같은 실패를 매 poll 되풀이하지 않는다 · 설계 «7.1 5»). */
     let mailRefused = false;
     /**
@@ -355,16 +359,21 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         if (!current) {
           holderSubmit = undefined;
           holderMail = undefined;
+          holderGen = undefined;
           return;   // 답한 데몬 없음 — 직전에 올린 목록 그대로(다음 poll·알림 때 다시 본다)
         }
         if (link.submitV1 && holderSubmit === undefined) holderSubmit = await holderSubmits(deps);
         if (link.mailV1 && access.scope !== undefined && holderMail === undefined) holderMail = await holderMails(deps);
+        if (link.holderOutdatedV1 && holderGen === undefined) holderGen = await holderGeneration(deps);
         // ★서버가 알렸고 지금 holder 도 아는 기능만 이 링크에 쓴다고 알린다(사용 의사) — 첫 open 은 늘 옛 모양이다.
         const submit = link.submitV1 && holderSubmit === true;
         const mail = mailOn();
         const sessions = uploadSessions(current.sessions, mail);
-        const key = uploadKey(sessions, submit, mail);
-        const base = { linkId: link.linkId, sessions, ...(submit ? { submitV1: true } : {}), ...(mail ? { mailV1: true } : {}) };
+        // 옛 holder 세대 안내 — 서버가 알렸을 때만 싣는다(구 서버가 모르는 칸으로 거절하지 않게).
+        const outdated = link.holderOutdatedV1 && holderGen ? holderGen : undefined;
+        const key = uploadKey(sessions, submit, mail, outdated);
+        const base = { linkId: link.linkId, sessions, ...(submit ? { submitV1: true } : {}), ...(mail ? { mailV1: true } : {}),
+          ...(outdated ? { holderOutdated: outdated } : {}) };
         // 상한 안에 들어가는 앞쪽 끝 기록만 — 나머지는 책에 남아 다음 poll 에 이어서(리뷰 0.16.6 P1-1).
         const ended = current.ended.slice(0, endedThatFit(base, current.ended, bodyMax));
         if (key === uploaded && ended.length === 0) {
@@ -424,6 +433,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         listWatch = undefined;
         holderSubmit = undefined;   // 바깥이 갈렸다 — holder 말을 다시 묻는다
         holderMail = undefined;
+        holderGen = undefined;
         deps.log.write({ event: "remote_list_watch_reconnect" });
         void watchSessions().then(() => syncList());
       });
@@ -672,6 +682,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             uploaded = enabled && answered ? uploadKey(uploadSessions(current.sessions, false), false, false) : undefined;
             holderSubmit = undefined;
             holderMail = undefined;
+            holderGen = undefined;
             mailRefused = false;
           } catch (reopenError) {
             if (ending) break;
@@ -830,7 +841,7 @@ async function openLink(deps: BridgeDeps, access: TermAccess, generation: number
   await settle(deps, access, current, sent);
   const known = serverFeatures(opened.features);
   return { linkId: opened.linkId, generation, ...limits, submitV1: known.includes("submitV1"), mailV1: known.includes("mailV1"),
-    principal: opened.principal };
+    holderOutdatedV1: known.includes("holderOutdatedV1"), principal: opened.principal };
 }
 
 /** 답한 데몬이 없을 때 여는 목록 — 세션도 끝 기록도 모른다(known: false — 끝 기록은 다루지 않는다). */
@@ -1520,8 +1531,8 @@ function serverFeatures(value: unknown): string[] {
 }
 
 /** 올린 목록의 열쇠 — ★실제 보낸 모양(세션 + 사용 의사 칸)으로 견준다(설계 «7 연동 순서» 3). 순수 함수. */
-function uploadKey(sessions: Listing["sessions"], submit: boolean, mail: boolean): string {
-  return `${sessionsKey(sessions)}${submit ? "\u0000submitV1" : ""}${mail ? "\u0000mailV1" : ""}`;
+function uploadKey(sessions: Listing["sessions"], submit: boolean, mail: boolean, outdated?: OutdatedHolder): string {
+  return `${sessionsKey(sessions)}${submit ? "\u0000submitV1" : ""}${mail ? "\u0000mailV1" : ""}${outdated ? `\u0000holderOutdated:${outdated.holderVersion}` : ""}`;
 }
 
 /**
@@ -1535,6 +1546,17 @@ async function holderSubmits(deps: BridgeDeps): Promise<boolean> {
   } catch (error) {
     daemonFailed(deps, "caps", undefined, error);
     return false;
+  }
+}
+
+/** 지금 holder 가 이전 세대인가(holderTalk.outdatedHolder 한 판정) — 아니거나 데몬이 없거나 옛 구조·못 물으면 null(남기고). */
+async function holderGeneration(deps: BridgeDeps): Promise<OutdatedHolder | null> {
+  try {
+    const answer = await daemonCaps(deps.paths);
+    return (answer.daemon && answer.caps && outdatedHolder(answer.caps)) || null;
+  } catch (error) {
+    daemonFailed(deps, "caps", undefined, error);
+    return null;
   }
 }
 

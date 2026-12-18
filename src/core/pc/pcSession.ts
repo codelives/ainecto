@@ -105,7 +105,7 @@ export type DaemonPlan =
   /** 새 구조 · 바깥이 이 CLI 보다 낮은 판 — 새 바깥을 띄워 넘겨받는다(세션은 닫히지 않는다 · 묻지 않는다). */
   | { kind: "handover" }
   /** 새 구조 · holder 말이 이 CLI 보다 모자라고 사용자 세션 0 — holder 를 갈아 끼운다(PC 연결 세션째 · 다음 시작이 새 판). */
-  | { kind: "retire"; holder: string }
+  | { kind: "retire" }
   /** 옛 구조(0.16.x 데몬) — 첫 전환. 세션이 있으면 한 번 묻는다(모두 닫힌다 — 종류로 가려내지 않는다). */
   | { kind: "switch"; sessions: Array<{ name: string; kind?: SessionKind }> };
 
@@ -131,7 +131,7 @@ export function daemonPlan(input: {
   }
   const users = sessions.filter((session) => (session.kind ?? "user") === "user");
   if (!insideTermSession && users.length === 0 && talkLacking(structure.talk, input.cliTalk)) {
-    return { kind: "retire", holder: structure.holder };
+    return { kind: "retire" };
   }
   return newerVersion(input.cliVersion, structure.version) ? { kind: "handover" } : { kind: "keep" };
 }
