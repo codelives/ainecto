@@ -6,9 +6,9 @@ import type { SerializeAddon } from "@xterm/addon-serialize";
 import type { Terminal } from "@xterm/headless";
 import type { IPty } from "node-pty";
 import { defaultShellCommand, foregroundProcesses, planLaunch, type ForegroundProbe } from "../os/launch";
-import { evaluateAgentInput, foregroundOf, encodeAgentData, type ReporterIdentity, type Sight } from "./agentPaste";
+import { agentInputResult, evaluateAgentInput, foregroundOf, encodeAgentData, type ReporterIdentity, type Sight } from "./agentPaste";
 import { compute as builtInCompute, type ComputeModule, type ComputeView, type ScreenModes } from "./compute";
-import { errorCode, TermError } from "./errors";
+import { errorCode, inputCancelled, inputExpired, screenCheck, TermError } from "./errors";
 import { InputQueue, type UserInput } from "./inputQueue";
 import { pasteBytes } from "./keys";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
@@ -72,6 +72,13 @@ export interface MailInsertRequest {
   revision: number;
   checkNo: number;
   opId: string;
+}
+
+/** 넣기 호출자의 실행권(05 우편·07 시도 가드) — check: 본문 직전(던지면 미실행) · written: 본문 진입 한 번 · enter: Enter 직전(던지면 partial). */
+export interface AgentInputHold {
+  check(): void;
+  written(): void;
+  enter?(): void;
 }
 
 /** 넣기 결과 — stale 은 요청이 낡음(판·번호가 다름·다른 요청이 넣는 중·이미 넣은 판본). code = 거절·실패 사유(TermError 코드 또는 claim 사유). */
@@ -141,7 +148,14 @@ export class TermSession {
    * 입력 실행자(inputQueue.ts) — send·key·attach raw·제출·에이전트 넣기의 PTY 쓰기 순서를 여기 한 곳이 정한다.
    * ★PTY 에 쓰는 곳은 {@link writePty} 하나 — 이 실행자와 터미널 응답(질의 답)만 부른다.
    */
-  private readonly queue = new InputQueue({ settled: () => this.settled(), checkChanged: () => this.notifyWatchers() });
+  private readonly queue = new InputQueue({
+    settled: () => this.settled(),
+    checkChanged: () => {
+      this.notifyWatchers();
+      this.wake();
+    },
+    accepted: () => this.wake(),
+  });
   /**
    * 보고한 도구의 신원(term 우편함 05b) — 루트 보고가 새로 시작될 때(보고 세대의 시작) 한 번 본 전경 그룹과 그 구성원. 같은 세대 안의 상태 변화(done 등)로는
    * 다시 정하지 않고, 루트 보고가 사라지면(clear·리셋·셸 프롬프트·상실) 비운다. 넣기는 그때의 우두머리가 지금도 같은 전경 그룹의 우두머리여야 하고, 보고 뒤에 들어왔을 수 있는 비우두머리 구성원이 없어야 한다.
@@ -153,6 +167,8 @@ export class TermSession {
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
   private readonly headlessAnswers: boolean[] = [];
   private exited = false;
+  /** 작업자 첫 입력의 준비 대기(07a) — 상태 변화·입력 접수·붙음·잠금·끝에서 한 번씩 다시 본다. */
+  private readonly wakers = new Set<() => void>();
   /** 보이는 이름 — label op 가 바꾼다. */
   label: string | undefined;
   /** 마지막 출력 시각(ISO) — 원격 웹 목록의 «마지막 활동». */
@@ -338,9 +354,9 @@ export class TermSession {
    * 에이전트에 자료 한 줄(term 우편함 05b · 설계 05 «5.4» — 05 우편·07 첫 입력 공통). 같은 큐의 한 항목에서 감싼 본문을 bracketed paste 로 한 번 쓰고,
    * 반영 대기 뒤 Enter 를 따로 한 번 쓴다. 두 쓰기 직전마다 같은 두 확인(agentPaste.evaluateAgentInput) — 전경 관찰을 기다린 뒤 최신 상태로 동기 판정.
    * 본문 전 거절은 미실행(0바이트·새 잠금 없음), Enter 전 거절은 partial, 쓰기가 던지면 unknown — 둘 다 화면 확인 잠금(입력 실행자). 재시도·지우기는 없다.
-   * `hold` — 호출자의 실행권: check 는 본문 직전에 던질 수 있고(대상이 사라짐), written 은 본문 쓰기에 들어서는 순간 한 번.
+   * `hold` — 호출자의 실행권: check 는 본문 직전에 던질 수 있고(대상이 사라짐), written 은 본문 쓰기에 들어서는 순간 한 번, enter 는 Enter 직전에 던질 수 있다(partial).
    */
-  submitAgentInput(line: string, origin: InputOrigin, hold?: { check(): void; written(): void }): Promise<void> {
+  submitAgentInput(line: string, origin: InputOrigin, hold?: AgentInputHold): Promise<void> {
     const body = pasteBytes(line, true);
     /** 본문 직전에 읽은 보고 세대의 신원 — Enter 직전에도 이것과 비교한다(그 사이 다른 프로그램이 보고해도 바꾸지 않는다). */
     let identity: ReporterIdentity | undefined;
@@ -374,8 +390,78 @@ export class TermSession {
         since = this.trouble;
         this.writePty(body);
       },
-      enter: { inspect: look, check: verify, write: () => this.writeEnter() },
+      enter: {
+        inspect: look,
+        check: () => {
+          hold?.enter?.();
+          verify();
+        },
+        write: () => this.writeEnter(),
+      },
     });
+  }
+
+  /**
+   * 작업자 첫 입력의 준비 대기(term 우편함 07a · 설계 07 «7.2» 3·4) — 도구의 첫 루트 상태 보고와 그때 본 신원을 사건(상태 변화·입력 접수·붙음·잠금·끝·취소)으로만
+   * 기다린다. 폴링·별도 대기 상수 없음 — 남은 요청 기한(데몬 응답 기한 이하)이 지나면 미실행. 큐를 점유하지 않는다. 경합({@link contention})·취소면 쓰지 않고 거절한다.
+   * 준비되면 그때의 화면 확인 번호와 입력 누계 — {@link submitWorkerInput} 에 그대로 넘긴다. 전경·대화상자 판정은 넣기 직전의 05 두 확인이 한다.
+   */
+  awaitAgentReady(remaining: number, signal: AbortSignal): Promise<{ checkNo: number; mark: number }> {
+    const mark = this.queue.accepted();
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const refusal = (): TermError | undefined => (signal.aborted ? inputCancelled("its connection closed") : this.contention(mark, false));
+      const finish = (error: TermError | undefined): void => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.wakers.delete(look);
+        signal.removeEventListener("abort", look);
+        if (error) reject(error);
+        else resolve({ checkNo: this.queue.screenCheck().no, mark });
+      };
+      const look = (): void => {
+        const refused = refusal();
+        if (refused) return finish(refused);
+        const identity = this.identity;
+        if (identity) void identity.then(() => this.identity === identity && finish(refusal()));
+      };
+      const timer = setTimeout(() => finish(inputExpired()), Math.max(0, Math.min(remaining, DAEMON_RESPONSE_TIMEOUT_MS)));
+      this.wakers.add(look);
+      signal.addEventListener("abort", look);
+      look();
+    });
+  }
+
+  /**
+   * 작업자 첫 입력 한 건(07a · 설계 07 «7.2» 5·«7.3») — 05 공통 넣기({@link submitAgentInput}) 그대로, 넣기 전과 본문 직전에 경합을 한 번 더 본다.
+   * mark = 준비 대기가 돌려준 입력 누계. hold = 07 의 시도 가드(본문 직전 check · 본문 진입 written · Enter 직전 enter).
+   */
+  submitWorkerInput(line: string, origin: InputOrigin, mark: number, hold: AgentInputHold): Promise<void> {
+    const refused = this.contention(mark, false);
+    if (refused) return Promise.reject(refused);
+    return this.submitAgentInput(line, origin, {
+      ...hold,
+      check: () => {
+        const late = this.contention(mark, true);
+        if (late) throw late;
+        hold.check();
+      },
+    });
+  }
+
+  /**
+   * 위임을 지금 쓰면 안 되는 경합(07 «7.2» 4) — 끝·붙은 로컬 터미널·화면 확인 잠금·mark 뒤에 받은 다른 입력·(own 이 아니면) 먼저 줄 선 입력. 없으면 undefined.
+   * own = 이 넣기 한 건이 이미 줄에 섰다(누계 +1 은 자기 것).
+   */
+  private contention(mark: number, own: boolean): TermError | undefined {
+    if (this.exited) return new TermError("TERM_SESSION_ENDED", "The session ended before the task was typed; nothing was sent.");
+    if (this.attached.size > 0) {
+      return new TermError("TERM_SUBMIT_ATTACHED", "This session is attached in a local terminal, so the task was not typed automatically. Nothing was sent.");
+    }
+    if (this.queue.screenCheck().needed) return screenCheck("an earlier submit may have left text on the screen");
+    if (this.queue.accepted() !== mark + (own ? 1 : 0) || (!own && this.queue.busy())) return inputCancelled("another input reached this session first");
+    return undefined;
   }
 
   /**
@@ -387,21 +473,14 @@ export class TermSession {
     const claimed = this.mailbox.claim(request.revision, request.opId);
     if (!claimed.ok) return { result: "stale", code: claimed.reason };
     const { mailId } = claimed;
-    let result: InsertResult = "submitted";
-    let code: string | undefined;
-    try {
-      await this.submitAgentInput(encodeAgentData(claimed.value), { ...origin, checkNo: request.checkNo }, {
-        check: () => {
-          if (!this.mailbox.holds(mailId, request.opId)) throw new TermError("TERM_MAIL_GONE", "the mail was read or dropped before it was typed; nothing was sent.");
-        },
-        written: () => this.mailbox.markWritten(mailId, request.opId),
-      });
-    } catch (error) {
-      code = errorCode(error);
-      result = code === "TERM_SUBMIT_PARTIAL" ? "partial" : code === "TERM_SUBMIT_UNKNOWN" ? "unknown" : "not-sent";
-    }
-    this.mailbox.finish(mailId, request.opId, result);
-    return code === undefined ? { result } : { result, code };
+    const outcome = await this.submitAgentInput(encodeAgentData(claimed.value), { ...origin, checkNo: request.checkNo }, {
+      check: () => {
+        if (!this.mailbox.holds(mailId, request.opId)) throw new TermError("TERM_MAIL_GONE", "the mail was read or dropped before it was typed; nothing was sent.");
+      },
+      written: () => this.mailbox.markWritten(mailId, request.opId),
+    }).then(() => agentInputResult(undefined), (error: unknown) => agentInputResult(error));
+    this.mailbox.finish(mailId, request.opId, outcome.result);
+    return outcome;
   }
 
   /** 지금까지 받은 출력을 모두 그린 뒤의 글자. watch 중인 쪽이 읽으면 다음 알림을 다시 켠다. */
@@ -430,6 +509,7 @@ export class TermSession {
   attach(sink: SessionSink, cols: number, rows: number): void {
     const state: AttachState = { pending: [], cols, rows, filter: this.boundary.forkForNewReader() };
     this.attached.set(sink, state);
+    this.wake();
     this.takeSize(sink, state);
     this.writeScreen("", false, () => {
       sink.send({ event: "screen", d: Buffer.from(this.serializer.serialize(), "utf8").toString("base64") });
@@ -561,6 +641,7 @@ export class TermSession {
       this.identity = this.foreground(this.pty.pid).then((probe) => ({ reportedAt, sight: foregroundOf(probe, this.pty.pid) }),
         (error: unknown) => ({ reportedAt, sight: { ok: false as const, reason: errorCode(error) } }));
     }
+    this.wake();
   }
 
   /** 헤드리스 화면의 질의 응답 — 지금 그리는 덩어리를 흘릴 때 주인이 없었으면 PTY 로 돌려준다. */
@@ -618,6 +699,11 @@ export class TermSession {
     });
   }
 
+  /** 준비 대기를 깨운다 — 각자 지금 상태를 다시 본다(끝나면 스스로 빠진다). */
+  private wake(): void {
+    for (const look of [...this.wakers]) look();
+  }
+
   private notifyWatchers(): void {
     for (const [sink, armed] of this.watchers) {
       if (armed) {
@@ -631,6 +717,7 @@ export class TermSession {
     this.exited = true;
     this.queue.close();
     this.mailbox.close();
+    this.wake();
     const reset = Buffer.from(this.resetSequence(), "utf8").toString("base64");
     for (const sink of new Set([...this.attached.keys(), ...this.watchers.keys()])) {
       sink.send({ event: "exit", exitCode, signal, reset });

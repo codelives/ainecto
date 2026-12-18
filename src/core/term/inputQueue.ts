@@ -66,6 +66,8 @@ export interface InputQueueHost {
   settled(): Promise<void>;
   /** 화면 확인 상태·번호가 바뀌었다 — 화면을 보는 쪽(웹 frame)에 새 번호를 알린다. */
   checkChanged?(): void;
+  /** 입력 한 건을 줄에 세웠다 — 작업자 첫 입력의 준비 대기가 «다른 입력 접수»를 사건으로 본다(07 «7.2» 4). */
+  accepted?(): void;
 }
 
 interface Pending {
@@ -91,6 +93,8 @@ export class InputQueue {
   private checkNeeded = false;
   /** 마지막 사용자 쓰기의 단조 시각 — 본문이 있는 제출은 이때부터 반영 대기가 지난 뒤에 검사한다. */
   private lastWriteAt = Number.NEGATIVE_INFINITY;
+  /** 줄에 세운 입력의 누계 — 값이 같으면 그 사이 받은 입력이 없다(07 경합 차단). */
+  private acceptedCount = 0;
 
   constructor(private readonly host: InputQueueHost) {}
 
@@ -125,8 +129,20 @@ export class InputQueue {
     return new Promise<void>((resolve, reject) => {
       this.user.push({ input, deadline: performance.now() + remaining, resolve, reject });
       this.queuedBytes += input.bytes;
+      this.acceptedCount += 1;
+      this.host.accepted?.();
       this.drain();
     });
+  }
+
+  /** 줄에 세운 입력의 누계(07 경합 차단 — 표시값 비교만). */
+  accepted(): number {
+    return this.acceptedCount;
+  }
+
+  /** 쓰는 중이거나 기다리는 입력이 있다(07 — 먼저 줄 선 입력이 있으면 위임을 쓰지 않는다). */
+  busy(): boolean {
+    return this.running !== undefined || this.user.length > 0;
   }
 
   /** 화면 확인 상태 — 화면(웹 frame)에 실어 보낸다. */

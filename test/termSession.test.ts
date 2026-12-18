@@ -4,11 +4,13 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import headless from "@xterm/headless";
 import type { TermEvent } from "../src/core/term/protocol";
-import { encodeAgentData, foregroundOf } from "../src/core/term/agentPaste";
+import { agentInputResult, encodeAgentData, foregroundOf } from "../src/core/term/agentPaste";
+import { TermError } from "../src/core/term/errors";
+import { buildWorkerInput } from "../src/core/term/termRules";
 import { pasteBytes } from "../src/core/term/keys";
 import { Mailbox } from "../src/core/term/mailbox";
 import { foregroundProcesses, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
-import { TermSession, type SessionSink } from "../src/core/term/session";
+import { TermSession, type AgentInputHold, type SessionSink } from "../src/core/term/session";
 
 /** 세션 하나를 데몬 없이 직접 — 진짜 PTY + 헤드리스 화면 + 직렬화(설계 2-2·2-3). */
 async function until(check: () => Promise<boolean> | boolean, what: string): Promise<void> {
@@ -636,4 +638,135 @@ describe.skipIf(process.platform === "win32")("TermSession — 실기 전경 관
   it("Windows 처럼 수단이 없는 플랫폼은 확인 불가", async () => {
     expect(await foregroundProcesses(process.pid, 10_000, "win32")).toMatchObject({ ok: false });
   });
+});
+
+/**
+ * 작업자 첫 입력(term 우편함 07a · 설계 07 «7.2 준비 대기·경합 차단»·«7.3»·«10.2») — 05 공통 넣기 위에 준비 대기와 경합 차단만 더한다.
+ * PTY 의 /bin/sh 가 «작업자 도구»다(상태 보고는 printf). 전경은 늘 그 도구(가짜 관찰) — 전경·대화상자 판정은 05b 시험이 본다.
+ */
+describe("TermSession — 작업자 첫 입력(07a)", () => {
+  const LINE = buildWorkerInput({ parentInstance: "515b0d28-c37b-4719-b5ff-58b37ec42b6f", taskId: "55309d5a-e24c-4f99-b012-521f252dccde",
+    attemptId: "fc2482af-932b-491e-9952-11ea63906744" }, "빈 경로 오류를 재현한다.\n근거를 남긴다.");
+  const PASTE = pasteBytes(LINE, true);
+  const IDLE = "printf '\\033]7501;state=idle\\007'";
+  const agent = (pid: number): ForegroundProbe => ({ ok: true, rows: [{ pid, ppid: 1, pgid: pid, tpgid: pid, started: "T0", startedBy: 0, exe: "agent" }] });
+  const pass: AgentInputHold = { check: () => undefined, written: () => undefined };
+
+  async function workerRig(dir: string, name: string, script: string) {
+    const out = join(dir, name);
+    const session = await TermSession.start(
+      { name, cwd: dir, command: ["/bin/sh", "-c", script.replaceAll("OUT", `'${out}'`)], env: ENV, createdAt: new Date().toISOString() },
+      () => undefined, undefined, async (pid) => agent(pid));
+    const got = async (): Promise<string> => await readFile(out, "utf8").catch(() => "");
+    /** 준비 대기 → 공통 넣기 한 건. 어느 단계든 거절이면 그 코드. */
+    const dispatch = async (hold = pass, remaining = 5_000, signal = new AbortController().signal) => {
+      try {
+        const ready = await session.awaitAgentReady(remaining, signal);
+        await session.submitWorkerInput(LINE, { ...ORIGIN, checkNo: ready.checkNo }, ready.mark, hold);
+        return agentInputResult(undefined);
+      } catch (error) {
+        return agentInputResult(error);
+      }
+    };
+    return { session, got, dispatch };
+  }
+
+  it("늦게 뜬 도구 — 첫 상태 보고 전 0바이트 · 보고 뒤 규칙+과제 한 줄을 붙여넣기 한 번과 Enter 한 번", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-worker-late-"));
+    const r = await workerRig(dir, "late", `stty raw -echo; sleep 1; ${IDLE}; cat > OUT`);
+    const done = r.dispatch();
+    await sleep(600);
+    expect(await r.got(), "보고 전에는 쓰지 않는다").toBe("");
+    expect(await done).toEqual({ result: "submitted" });
+    await until(async () => (await r.got()) === `${PASTE}\r`, "paste + enter once");
+    await sleep(400);
+    expect(await r.got()).toBe(`${PASTE}\r`);
+    r.session.kill();
+    await rm(dir, { recursive: true, force: true });
+  }, 30_000);
+
+  it("보고 없음·기한 지남·연결 취소·세션 끝은 0바이트 not-sent · 잠금 없음", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-worker-none-"));
+    const silent = await workerRig(dir, "silent", "stty raw -echo; cat > OUT");
+    const abort = new AbortController();
+    const aborted = await workerRig(dir, "aborted", "stty raw -echo; cat > OUT");
+    const ended = await workerRig(dir, "ended", "stty raw -echo; cat > OUT");
+    const results = Promise.all([silent.dispatch(pass, 500), aborted.dispatch(pass, 5_000, abort.signal), ended.dispatch()]);
+    await sleep(200);
+    abort.abort();
+    ended.session.kill();
+    expect(await results).toEqual([
+      { result: "not-sent", code: "TERM_INPUT_CANCELLED" },
+      { result: "not-sent", code: "TERM_INPUT_CANCELLED" },
+      { result: "not-sent", code: "TERM_SESSION_ENDED" },
+    ]);
+    for (const r of [silent, aborted]) {
+      expect(await r.got()).toBe("");
+      expect(r.session.screenCheck().needed).toBe(false);
+      r.session.kill();
+    }
+    await rm(dir, { recursive: true, force: true });
+  }, 30_000);
+
+  it("경합 — 붙은 터미널·기다리는 중 붙음·다른 입력 접수·먼저 줄 선 입력·본문 직전 접수는 위임을 쓰지 않는다(사람 입력은 그대로)", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-worker-race-"));
+    const script = `stty raw -echo; sleep 0.5; ${IDLE}; cat > OUT`;
+    const [attached, attaching, typed, queued, late] = await Promise.all([workerRig(dir, "attached", script), workerRig(dir, "attaching", script),
+      workerRig(dir, "typed", script), workerRig(dir, "queued", script), workerRig(dir, "late", script)]);
+    attached.session.attach(new RecordingSink(), 80, 24);
+    const results = [attached.dispatch(), attaching.dispatch(), typed.dispatch()];
+    await sleep(100);
+    attaching.session.attach(new RecordingSink(), 80, 24);
+    void typed.session.send("사람", false, ORIGIN);
+    // 먼저 줄 선 입력 — 준비가 끝난 뒤 넣기 전에 다른 입력이 줄에 있다.
+    await until(() => queued.session.info().agentState === "idle", "idle report");
+    const ready = await queued.session.awaitAgentReady(5_000, new AbortController().signal);
+    const human = queued.session.send("앞선", false, ORIGIN);
+    results.push(queued.session.submitWorkerInput(LINE, { ...ORIGIN, checkNo: ready.checkNo }, ready.mark, pass).then(
+      () => agentInputResult(undefined), (error: unknown) => agentInputResult(error)));
+    await human;
+    // 본문 직전 접수 — 넣기가 줄을 쥔 뒤(화면·전경 관찰 중) 사람이 친다.
+    await until(() => late.session.info().agentState === "idle", "idle report");
+    const lateReady = await late.session.awaitAgentReady(5_000, new AbortController().signal);
+    results.push(late.session.submitWorkerInput(LINE, { ...ORIGIN, checkNo: lateReady.checkNo }, lateReady.mark, pass).then(
+      () => agentInputResult(undefined), (error: unknown) => agentInputResult(error)));
+    void late.session.send("늦은", false, ORIGIN);
+    expect(await Promise.all(results)).toEqual([
+      { result: "not-sent", code: "TERM_SUBMIT_ATTACHED" },
+      { result: "not-sent", code: "TERM_SUBMIT_ATTACHED" },
+      { result: "not-sent", code: "TERM_INPUT_CANCELLED" },
+      { result: "not-sent", code: "TERM_INPUT_CANCELLED" },
+      { result: "not-sent", code: "TERM_INPUT_CANCELLED" },
+    ]);
+    await sleep(400);
+    expect(await typed.got()).toBe("사람");
+    expect(await queued.got()).toBe("앞선");
+    expect(await late.got()).toBe("늦은");
+    for (const r of [attached, attaching, typed, queued, late]) {
+      expect(await r.got()).not.toContain("<<<");
+      r.session.kill();
+    }
+    await rm(dir, { recursive: true, force: true });
+  }, 30_000);
+
+  it("가드 — 본문 직전 거절은 0바이트 · Enter 직전 거절(총괄 종료)은 Enter 0회와 03 잠금 · 잠긴 세션은 준비에서 거절", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-worker-guard-"));
+    const before = await workerRig(dir, "before", `stty raw -echo; ${IDLE}; cat > OUT`);
+    const enter = await workerRig(dir, "enter", `stty raw -echo; ${IDLE}; cat > OUT`);
+    const gone = (): void => {
+      throw new TermError("TERM_MAIN_REQUIRED", "the coordinator ended");
+    };
+    expect(await before.dispatch({ check: gone, written: () => undefined })).toEqual({ result: "not-sent", code: "TERM_MAIN_REQUIRED" });
+    let written = 0;
+    expect(await enter.dispatch({ check: () => undefined, written: () => void (written += 1), enter: gone })).toEqual({ result: "partial", code: "TERM_SUBMIT_PARTIAL" });
+    expect(written).toBe(1);
+    await sleep(400);
+    expect(await before.got()).toBe("");
+    expect(await enter.got()).toBe(PASTE);
+    expect(enter.session.screenCheck().needed).toBe(true);
+    expect(await enter.dispatch()).toEqual({ result: "not-sent", code: "TERM_SCREEN_CHECK" });
+    expect(await enter.got()).toBe(PASTE);
+    for (const r of [before, enter]) r.session.kill();
+    await rm(dir, { recursive: true, force: true });
+  }, 30_000);
 });

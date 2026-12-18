@@ -1,5 +1,6 @@
 import type { ForegroundProbe } from "../os/launch";
-import { encodeMailJson } from "./mailbox";
+import { errorCode } from "./errors";
+import { encodeMailJson, type InsertResult } from "./mailbox";
 import type { AgentState } from "./programStatus";
 
 /**
@@ -130,4 +131,14 @@ export function evaluateAgentInput(facts: AgentInputFacts): AgentVerdict {
   if (facts.state === "error") return { ok: false, code: "TERM_SUBMIT_APP_ERROR", why: "the app reported an error" };
   if (facts.state === "unknown" || facts.lost) return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: "the app state could not be confirmed" };
   return { ok: true };
+}
+
+/**
+ * 넣기 한 건의 끝 → 결과(05 우편 넣기·07 작업자 첫 입력 공통 · 설계 05 «5.4»·07 «7.3»). 오류 없음 = submitted · 본문 뒤 Enter 못 씀 = partial ·
+ * 쓰기가 던짐 = unknown · 그 밖(쓰기 전 거절·준비 실패) = not-sent. 순수 함수.
+ */
+export function agentInputResult(error: unknown): { result: InsertResult; code?: string } {
+  if (error === undefined) return { result: "submitted" };
+  const code = errorCode(error);
+  return { result: code === "TERM_SUBMIT_PARTIAL" ? "partial" : code === "TERM_SUBMIT_UNKNOWN" ? "unknown" : "not-sent", code };
 }
