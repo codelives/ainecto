@@ -394,6 +394,7 @@ export class TermSession {
     const verify = (): void => {
       if (!now) throw new TermError("TERM_AGENT_NOT_FRONT", "the program in front was not checked; nothing more was typed.");
       const verdict = evaluateAgentInput({ identity, now, ...(this.spec.command === null ? { shellRoot: this.pty.pid } : {}),
+        ...(this.spec.launch !== undefined ? { launchRoot: this.pty.pid } : {}),
         state: this.status.agentState(), lost: this.status.lost(), troubled: this.trouble !== since, ended: this.exited });
       if (!verdict.ok) throw new TermError(verdict.code, `${verdict.why}; nothing more was typed.`);
     };

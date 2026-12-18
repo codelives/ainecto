@@ -133,4 +133,29 @@ describe("넣기 직전 두 확인(05b) — 전경 에이전트인가 · 권한 
   ])("%s → 거절", (_name, extra, code) => {
     expect(evaluateAgentInput(facts(extra))).toMatchObject({ ok: false, code });
   });
+
+  /**
+   * 0.21.0 실물 확인(12-18) — 실제 Claude 는 보고 뒤에도 자기 전경 그룹에 자식을 둔다(실측: `caffeinate -i -t 300` 이 claude 와 같은 pgid ·
+   * 훅·상태줄 명령도 같은 그룹 후보). holder 가 도구를 셸·포장 없이 직접 실행한 세션(07 역할 생성 — launch)은 PTY 자식이 곧 도구라
+   * 그 아래 늦게 든 구성원은 도구 자신의 자식이다 → 거절 사유가 아니다. 직접 실행이 아니면(사용자 세션 · sh -c 포장) 지금처럼 거절.
+   */
+  describe("holder 가 직접 실행한 도구(launchRoot)", () => {
+    const tool = (extra: Partial<TtyProcess> = {}): TtyProcess => proc(PTY, { ppid: 1, pgid: PTY, tpgid: PTY, ...extra });
+    const child = proc(301, { ppid: PTY, pgid: PTY, tpgid: PTY, exe: "caffeinate", startedBy: 10_500 });
+    const direct = (rows: TtyProcess[]): Sight => front({ ok: true, rows });
+    const identity = reportedBy(direct([tool()]));
+
+    it("보고 뒤에 든 도구의 자식은 통과 · 직접 실행 표지가 없으면 지금처럼 거절", () => {
+      expect(evaluateAgentInput(facts({ identity, now: direct([tool(), child]), launchRoot: PTY }))).toEqual({ ok: true });
+      expect(evaluateAgentInput(facts({ identity, now: direct([tool(), child]) }))).toMatchObject({ ok: false, code: "TERM_AGENT_NOT_FRONT" });
+    });
+
+    it("직접 실행이어도 우두머리 바뀜(exec 교체)·다른 그룹·관찰 실패·차단은 그대로 거절", () => {
+      expect(evaluateAgentInput(facts({ identity, now: direct([tool({ exe: "other" }), child]), launchRoot: PTY }))).toMatchObject({ code: "TERM_AGENT_NOT_FRONT" });
+      expect(evaluateAgentInput(facts({ identity, now: direct([tool({ tpgid: 300 }), proc(300, { ppid: PTY, pgid: 300, tpgid: 300, exe: "vim" })]), launchRoot: PTY })))
+        .toMatchObject({ code: "TERM_AGENT_NOT_FRONT" });
+      expect(evaluateAgentInput(facts({ identity, now: { ok: false, reason: "ps failed" }, launchRoot: PTY }))).toMatchObject({ code: "TERM_AGENT_NOT_FRONT" });
+      expect(evaluateAgentInput(facts({ identity, now: direct([tool(), child]), launchRoot: PTY, state: "blocked" }))).toMatchObject({ code: "TERM_SUBMIT_BLOCKED" });
+    });
+  });
 });

@@ -769,4 +769,30 @@ describe("TermSession — 작업자 첫 입력(07a)", () => {
     for (const r of [before, enter]) r.session.kill();
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
+
+  /**
+   * 0.21.0 실물 확인(12-18) — 실제 Claude 작업자의 첫 제출이 TERM_AGENT_NOT_FRONT 였다. 위 시험들은 전경을 «도구 하나뿐»으로 꾸며(가짜 관찰)
+   * 도구가 보고 뒤에 자기 그룹에 자식을 두는 경우(실측: claude 의 caffeinate)를 보지 못했다. 여기는 실기 OS 관찰 — 도구(sh)가 보고 뒤에 같은 그룹에 자식을 둔다.
+   */
+  it("실기 전경 — holder 가 직접 실행한 도구(launch)가 보고 뒤에 자기 그룹에 자식을 두어도 넣는다 · 직접 실행이 아니면 지금처럼 거절", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-worker-child-"));
+    const start = async (name: string, direct: boolean) => {
+      const out = join(dir, name);
+      const argv = ["/bin/sh", "-c", `stty raw -echo; ${IDLE}; sleep 5 & cat > '${out}'`];
+      const session = await TermSession.start({ name, cwd: dir, command: argv, ...(direct ? { launch: argv, role: "sub" as const } : {}), env: ENV,
+        createdAt: new Date().toISOString() }, () => undefined);
+      const ready = await session.awaitAgentReady(5_000, new AbortController().signal);
+      await sleep(300);
+      const result = await session.submitWorkerInput(LINE, { ...ORIGIN, checkNo: ready.checkNo }, ready.mark, pass).then(() => agentInputResult(undefined), agentInputResult);
+      return { session, result, got: async () => await readFile(out, "utf8").catch(() => "") };
+    };
+    const direct = await start("direct", true);
+    const plain = await start("plain", false);
+    expect(direct.result).toEqual({ result: "submitted" });
+    await until(async () => (await direct.got()) === `${PASTE}\r`, "paste + enter once");
+    expect(plain.result).toEqual({ result: "not-sent", code: "TERM_AGENT_NOT_FRONT" });
+    expect(await plain.got()).toBe("");
+    for (const r of [direct, plain]) r.session.kill();
+    await rm(dir, { recursive: true, force: true });
+  }, 30_000);
 });

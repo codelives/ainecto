@@ -88,6 +88,11 @@ export interface AgentInputFacts {
   now: Sight;
   /** 셸로 연 세션(명령 없음)의 PTY 자식 pid — 그 셸이 든 그룹은 신원이 될 수 없다. 명령으로 연 세션은 undefined. */
   shellRoot?: number;
+  /**
+   * holder 가 도구를 셸·포장 없이 직접 실행한 세션(07 역할 생성 — SessionSpec.launch)의 PTY 자식 pid. 우두머리가 이 프로세스면 그 아래 보고 뒤에 든
+   * 구성원은 도구 자신의 자식이다(실측 12-18: claude 의 caffeinate). 그 밖의 세션은 undefined(보고 뒤 구성원을 지금처럼 거절).
+   */
+  launchRoot?: number;
   /** OSC 7501 집계(ProgramStatus.agentState — 어느 id 든 blocked 면 blocked). */
   state: AgentState;
   /** 보고하던 앱의 상태를 잃었나(리셋·잘림·해석 불가). */
@@ -122,7 +127,8 @@ export function evaluateAgentInput(facts: AgentInputFacts): AgentVerdict {
   }
   // ★OSC 는 누가 냈는지 모른다 — 보고 뒤에 그룹에 들어왔을 수 있는 구성원(해상도 안 애매함 포함)이 있으면, 보고한 프로그램이 끝나고 같은 그룹의 다른
   //   프로그램(포장 아래 cat 등)이 남았을 수 있다. 우두머리는 그룹을 만든 프로세스라 늦게 든 손님일 수 없다.
-  const late = now.members.find((member) => member.pid !== now.group && member.startedBy > reportedAt);
+  //   ★holder 가 직접 실행한 도구가 우두머리면 포장이 없다 — 늦게 든 구성원은 그 도구의 자식이라 거절하지 않는다(0.21.0 실물: 작업자 첫 제출이 매번 거절될 수 있었다).
+  const late = leader.pid === facts.launchRoot ? undefined : now.members.find((member) => member.pid !== now.group && member.startedBy > reportedAt);
   if (late) {
     return { ok: false, code: "TERM_AGENT_NOT_FRONT", why: `process ${late.pid} may have joined the program in front after the app reported, so it cannot be told apart` };
   }
