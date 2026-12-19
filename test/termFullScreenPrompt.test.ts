@@ -92,13 +92,27 @@ describe("전체 화면 입력란 판독(0.21.1 웹 보내기 03)", () => {
     }
   });
 
-  it("12-19 실측(Claude 2.1.353 · 151×90) — 순환 안내 뒤 « · » 항목(작업 중)은 빈칸 · 모르는 항목·모드만 홀로·순환 안내 뒤 다른 글은 판정 불가", async () => {
-    expect(await claude(claudeIdle("⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt"))).toBe("blank");
+  it("12-19 실측(Claude 2.1.353) 모드 줄 8종 · 모르는 항목도 빈칸(앞부분만 본다) · 모드 없음·모르는 모드·모드만 홀로·순환 안내 뒤 다른 글은 판정 불가", async () => {
+    for (const mode of [
+      "⏵⏵ auto mode on (shift+tab to cycle)",
+      "⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt",
+      "⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+      "⏵⏵ auto mode on · 1 shell · ↓ to manage",
+      "⏵⏵ auto mode on · 1 shell · esc to interrupt · ↓ to manage",
+      "⏵⏵ auto mode on · 2 shells · ↓ to manage",
+      "⏵⏵ auto mode on · 2 shells · esc to interrupt · ↓ to manage",
+      "⏵⏵ auto mode on · 3 background tasks · ↓ to manage",
+      "⏵⏵ auto mode on · 9 widgets",
+      "⏵⏵ bypass permissions on (shift+tab to cycle) · 9 widgets",
+    ]) {
+      expect(await claude(claudeIdle(mode)), mode).toBe("blank");
+    }
     expect(await inspect(151, 90, paint(151, 90, { 85: claudeRule(151), 86: CLAUDE_PROMPT, 87: claudeRule(151), 88: "  model-x · 0% · /work",
-      89: "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt" }, [86, 2]))).toBe("blank");
-    expect(await claude(claudeIdle("⏵⏵ auto mode on (shift+tab to cycle) · press any key"))).toBe("unknown");
-    expect(await claude(claudeIdle("⏵⏵ auto mode on (shift+tab to cycle)x"))).toBe("unknown");
-    expect(await claude(claudeIdle("⏵⏵ auto mode on"))).toBe("unknown");
+      89: "  ⏵⏵ auto mode on · 2 shells · ↓ to manage" }, [86, 2]))).toBe("blank");
+    for (const mode of ["? for shortcuts", "⏵⏵ accept edits on · 1 shell", "⏵⏵ auto mode on", "⏵⏵ auto mode on (shift+tab to cycle)x",
+      "⏵⏵ auto mode on 1 shell", "⏵⏵ auto mode onward · 1 shell"]) {
+      expect(await claude(claudeIdle(mode)), mode).toBe("unknown");
+    }
   });
 
   it("P0 — Claude 완성 목록(`@` 항목 · `/` 선택 행)이 입력란 위에 뜨면 하단이 정상이어도 판정 불가(고치기 전 초안 = 본문 뒤 Enter 허용)", async () => {

@@ -14,9 +14,8 @@ const FORMS = {
     teammates: /^(─+) View teammates: `tmux -L claude-swarm-\d+ a` (─+)$/,
     modes: ["⏵⏵ auto mode on", "⏵⏵ bypass permissions on"],
     cycle: "(shift+tab to cycle)",
+    /** 모드 줄의 « · » 뒤 항목은 내용을 보지 않는다(Ryan 12-19 «앞부분만 보기» — Claude 가 판마다 항목을 바꾼다: `N shell(s)`·`← for agents`…). */
     separator: " · ",
-    /** 모드 줄의 « · » 뒤 항목 — 구조 확인용(단독으로 상태를 판정하지 않는다). */
-    items: [/^\d+ background tasks$/, /^esc to interrupt$/, /^↓ to manage$/],
     /** 하단 작업 목록의 줄머리. */
     tasks: ["⏺", "◯"],
     /** 완성 목록(12-18 탐침 실측) — `/` 목록의 선택 행은 들여쓴 화살표, `@` 목록은 입력란 바로 위 네 칸 들여쓴 `+`(파일)·`*`(에이전트). */
@@ -268,13 +267,11 @@ function modeLine(text: string): boolean {
   const mode = FORMS.claude.modes.find((name) => text.startsWith(name));
   if (mode === undefined) return false;
   const rest = text.slice(mode.length);
-  // 순환 안내 뒤에도 « · » 항목이 붙는다(12-19 실측 Claude 2.1.353 작업 중 `(shift+tab to cycle) · esc to interrupt`). 모드만 홀로는 아니다.
+  // 앞부분만 본다 — 모드 · 순환 안내(있으면 하나) 뒤는 끝이거나 « · » 와 아무 항목. 모드만 홀로는 아니다.
   const cycled = rest.startsWith(` ${FORMS.claude.cycle}`);
   const items = cycled ? rest.slice(FORMS.claude.cycle.length + 1) : rest;
   if (items === "") return cycled;
-  if (!items.startsWith(FORMS.claude.separator)) return false;
-  return items.slice(FORMS.claude.separator.length).split(FORMS.claude.separator)
-    .every((item) => FORMS.claude.items.some((pattern) => pattern.test(item)));
+  return items.startsWith(FORMS.claude.separator) && items.length > FORMS.claude.separator.length;
 }
 
 /**
