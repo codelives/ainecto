@@ -11,7 +11,7 @@ import { pasteBytes } from "../src/core/term/keys";
 import { Mailbox } from "../src/core/term/mailbox";
 import { foregroundProcesses, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
 import { TermSession, type AgentInputHold, type SessionSink } from "../src/core/term/session";
-import { AUTO_MODE, CLAUDE_PROMPT, PROBED, claudeIdle, codexIdle, paint } from "./fixtures/fullScreenPrompts";
+import { AUTO_MODE, PROBED, claudeIdle, paint } from "./fixtures/fullScreenPrompts";
 import { askShot } from "./fixtures/askPrompts";
 import { compute, type ComputeView } from "../src/core/term/compute";
 
@@ -215,40 +215,78 @@ describe("TermSession (real PTY)", () => {
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
 
-  it("사용자 제출(term 우편함 03) — 어느 id 든 blocked 면 지연 Enter 가 붙는 제출은 본문 전에 거절(0바이트) · 빈 제출도 거절(0.21.1 · 승인 메뉴에 Enter 0회)", async () => {
-    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-blocked-"));
-    const out = join(dir, "got");
-    const script = ["stty raw -echo", "printf '\\033]7501;state=blocked:kind=question\\007'", `head -c 1 > '${out}'`, "sleep 30"].join("; ");
-    const session = await TermSession.start(
-      { name: "blocked", cwd: dir, command: ["/bin/sh", "-c", script], env: ENV, createdAt: new Date().toISOString() },
-      () => undefined,
-    );
-    await until(() => session.info().agentState === "blocked", "blocked report");
-    await expect(session.submit(["yes"], ORIGIN)).rejects.toMatchObject({ code: "TERM_SUBMIT_BLOCKED" });
-    await expect(session.submit([], ORIGIN)).rejects.toMatchObject({ code: "TERM_SUBMIT_UNVERIFIED" });
+  it("막지 않는다(0.21.5 · Ryan 12-19) — 질문 보고·오류·상태 상실·초안·입력란 없음·보고 없는 대체 화면·승인 메뉴여도 본문+Enter · 본문 뒤 상태·화면이 바뀌어도 Enter · 빈 제출은 Enter 한 번 · 잠금 없음", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-open-"));
+    const file = async (name: string, text: string): Promise<string> => {
+      const path = join(dir, `${name}.screen`);
+      await writeFile(path, text);
+      return path;
+    };
+    const IDLE = "printf '\\033]7501;state=idle\\007'";
+    const ALT = "printf '\\033[?1049hfull screen'";
+    const menu = await file("menu", claudeIdle(AUTO_MODE, { 13: "Do you want to proceed?", 14: "❯ 1. Yes", 15: "  2. No", 17: "Esc to cancel · Tab to amend" }));
+    const probed = await file("probed", PROBED.find((item) => item.name === "claude blank (measured footer)")!.output);
+    const slash = await file("slash", PROBED.find((item) => item.name === "claude / list (selected row)")!.output);
+    const draft = `printf '\\033[2J\\033[H%s\\r\\n❯ DRAFT\\r\\n%s\\033[2;8H\\033]7501;state=idle\\007' '${RULE}' '${RULE}'`;
+    // before = 보내기 전 화면·보고 · after(있으면) = 본문을 받은 뒤 바꾸는 것(본문 바이트 수를 알아야 해 붙여넣기 모드를 적는다).
+    const cases: { name: string; before: string; after?: { change: string; bracketed: boolean }; parts?: string[] }[] = [
+      { name: "question", before: "printf '\\033]7501;state=blocked:kind=question\\007'" },
+      { name: "error", before: "printf '\\033]7501;state=error\\007'" },
+      { name: "lost", before: `${IDLE}; printf '\\033c'` },
+      { name: "draft", before: draft },
+      { name: "nobox", before: "printf '\\033[2J\\033[Hworking on it\\033]7501;state=idle\\007'" },
+      { name: "alt", before: ALT },
+      { name: "menu", before: `cat '${menu}'; ${IDLE}` },
+      { name: "blink-after", before: BLANK_PROMPT_IDLE, after: { change: "printf '\\033]7501;state=blocked:id=q\\007\\033]7501;state=clear:id=q\\007'", bracketed: false } },
+      { name: "reset-after", before: BLANK_PROMPT_IDLE, after: { change: "printf '\\033c'", bracketed: false } },
+      { name: "slash-after", before: `cat '${probed}'; ${IDLE}`, after: { change: `cat '${slash}'`, bracketed: true } },
+      { name: "empty-agent", before: BLANK_PROMPT_IDLE, parts: [] },
+      { name: "empty-alt", before: ALT, parts: [] },
+    ];
+    const started = await Promise.all(cases.map(async (item) => {
+      const out = join(dir, `${item.name}.got`);
+      const wait = item.after ? `head -c ${Buffer.byteLength(pasteBytes("BODY", item.after.bracketed))} > '${out}'; ${item.after.change}; cat >> '${out}'` : `cat > '${out}'`;
+      const session = await TermSession.start({ name: item.name, cwd: dir, env: ENV, createdAt: new Date().toISOString(), cols: 80, rows: 24,
+        command: ["/bin/sh", "-c", `stty raw -echo; ${item.before}; ${wait}`] }, () => undefined);
+      return { ...item, out, session };
+    }));
+    await sleep(600);
+    const results = await Promise.allSettled(started.map(async ({ session, parts }) => {
+      const bracketed = (await session.modes()).bracketedPaste;
+      await session.submit(parts ?? ["BODY"], ORIGIN);
+      return bracketed;
+    }));
     await sleep(400);
-    expect(await readFile(out, "utf8").catch(() => "")).toBe("");
-    session.kill();
+    for (const [index, { name, out, session, parts }] of started.entries()) {
+      const result = results[index]!;
+      expect(result, name).toMatchObject({ status: "fulfilled" });
+      const body = parts ?? ["BODY"];
+      const want = `${body.map((part) => pasteBytes(part, (result as PromiseFulfilledResult<boolean>).value)).join("")}\r`;
+      expect(await readFile(out, "utf8"), name).toBe(want);
+      expect(session.screenCheck().needed, name).toBe(false);
+      session.kill();
+    }
     await rm(dir, { recursive: true, force: true });
-  }, 30_000);
+  }, 60_000);
 
-  it("화면 확인(term 우편함 03 P0-1) — 본문 뒤 차단으로 partial 이면 다른 탭이 기다리던 Enter 는 미실행 거절(남은 글 제출 0) · 확인 전 새 입력 거절 · 웹 확인(번호가 맞을 때만)이 PTY 0바이트로 풀고 새 번호의 입력은 쓴다", async () => {
+  it("화면 확인(term 우편함 03 P0-1) — 본문 뒤 붙은 화면이 생겨 partial 이면 다른 탭이 기다리던 Enter 는 미실행 거절(남은 글 제출 0) · 확인 전 새 입력 거절 · 웹 확인(번호가 맞을 때만)이 PTY 0바이트로 풀고 새 번호의 입력은 쓴다", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-check-"));
     const out = join(dir, "got");
-    const script = ["stty raw -echo", BLANK_PROMPT_IDLE, `head -c 4 > '${out}'`,
-      "printf '\\033]7501;state=blocked:kind=question\\007'", `cat >> '${out}'`].join("; ");
     const session = await TermSession.start(
-      { name: "check", cwd: dir, command: ["/bin/sh", "-c", script], env: ENV, createdAt: new Date().toISOString() },
+      { name: "check", cwd: dir, command: ["/bin/sh", "-c", `stty raw -echo; head -c 4 > '${out}'; cat >> '${out}'`], env: ENV, createdAt: new Date().toISOString() },
       () => undefined,
     );
-    await until(() => session.info().agentState === "idle", "idle report");
+    await sleep(400);
     const tabA = { source: {}, valid: always };
     const tabB = { source: {}, valid: always };
     const a = session.submit(["abcd"], tabA);
-    await sleep(50);
+    await until(async () => (await readFile(out, "utf8").catch(() => "")) === "abcd", "body");
     const b = session.key("enter", tabB);
+    const sink = new RecordingSink();
+    session.attach(sink, 80, 24);
     await expect(a).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
     await expect(b).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    session.detach(sink);
     expect(session.screenCheck().needed).toBe(true);
     await expect(session.send("x", false, tabB)).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
     await sleep(300);
@@ -265,203 +303,6 @@ describe("TermSession (real PTY)", () => {
     session.kill();
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
-
-  it("본문 뒤 상태 변화(term 우편함 03 P0-2) — 일시 차단(blocked→idle)·오류·셸 복귀·화면 리셋이면 Enter 를 쓰지 않고 partial · 처음부터 오류이거나 상태를 잃은 지원 앱은 본문 전에 거절", async () => {
-    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-change-"));
-    const idle = "printf '\\033]7501;state=idle\\007'";
-    const changes: Record<string, string> = {
-      blink: "printf '\\033]7501;state=blocked:id=q\\007\\033]7501;state=clear:id=q\\007'",
-      error: "printf '\\033]7501;state=error\\007'",
-      shell: "printf '\\033]133;A\\007'",
-      reset: "printf '\\033c'",
-    };
-    const started = await Promise.all(Object.entries(changes).map(async ([name, change]) => {
-      const out = join(dir, name);
-      const script = ["stty raw -echo", BLANK_PROMPT_IDLE, `head -c 4 > '${out}'`, change, `cat >> '${out}'`].join("; ");
-      const session = await TermSession.start(
-        { name, cwd: dir, command: ["/bin/sh", "-c", script], env: ENV, createdAt: new Date().toISOString() }, () => undefined);
-      return { name, out, session };
-    }));
-    for (const { session } of started) await until(() => session.info().agentState === "idle", "idle report");
-    const results = await Promise.allSettled(started.map(({ session }) => session.submit(["BODY"], ORIGIN)));
-    await sleep(300);
-    for (const [index, { name, out, session }] of started.entries()) {
-      expect(results[index], name).toMatchObject({ status: "rejected", reason: { code: "TERM_SUBMIT_PARTIAL" } });
-      expect(await readFile(out, "utf8"), name).toBe("BODY");
-      session.kill();
-    }
-
-    const before = async (name: string, script: string, code: string) => {
-      const out = join(dir, `${name}-before`);
-      const session = await TermSession.start(
-        { name, cwd: dir, command: ["/bin/sh", "-c", `stty raw -echo; ${script}; cat > '${out}'`], env: ENV, createdAt: new Date().toISOString() }, () => undefined);
-      await sleep(400);
-      await expect(session.submit(["x"], ORIGIN), name).rejects.toMatchObject({ code });
-      await sleep(400);
-      expect(await readFile(out, "utf8").catch(() => ""), name).toBe("");
-      session.kill();
-    };
-    await before("error", "printf '\\033]7501;state=error\\007'", "TERM_SUBMIT_APP_ERROR");
-    await before("lost", `${idle}; printf '\\033c'`, "TERM_SUBMIT_UNVERIFIED");
-    await rm(dir, { recursive: true, force: true });
-  }, 60_000);
-  it("재확인 P0-4 — 상태를 보고하는 앱: 입력칸에 직접 친 초안이 있거나 입력칸을 판정할 수 없으면 본문 전에 거절(0바이트) · 빈칸에서 본문 뒤 대체 화면·질문 화면으로 바뀌면 Enter 를 쓰지 않고 partial", async () => {
-    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-prompt-"));
-    const start = async (name: string, script: string) => TermSession.start(
-      { name, cwd: dir, command: ["/bin/sh", "-c", `stty raw -echo; ${script}`], env: ENV, createdAt: new Date().toISOString() }, () => undefined);
-    const draft = `printf '\\033[2J\\033[H%s\\r\\n❯ DRAFT\\r\\n%s\\033[2;8H\\033]7501;state=idle\\007' '${RULE}' '${RULE}'`;
-    const noBox = "printf '\\033[2J\\033[Hworking on it\\033]7501;state=idle\\007'";
-    for (const [name, script, code] of [["draft", draft, "TERM_SUBMIT_DRAFT"], ["nobox", noBox, "TERM_SUBMIT_UNVERIFIED"]] as const) {
-      const out = join(dir, name);
-      const session = await start(name, `${script}; cat > '${out}'`);
-      await until(() => session.info().agentState === "idle", `${name} idle`);
-      await expect(session.submit(["BODY"], ORIGIN), name).rejects.toMatchObject({ code });
-      await sleep(400);
-      expect(await readFile(out, "utf8").catch(() => ""), name).toBe("");
-      session.kill();
-    }
-    const after: Record<string, string> = {
-      alt: "printf '\\033[?1049h'",
-      question: "printf '\\033[2J\\033[HAllow this action? (y/n)'",
-      same: "true",
-    };
-    const started = await Promise.all(Object.entries(after).map(async ([name, change]) => {
-      const out = join(dir, name);
-      const session = await start(name, `${BLANK_PROMPT_IDLE}; head -c 4 > '${out}'; ${change}; cat >> '${out}'`);
-      return { name, out, session };
-    }));
-    for (const { session } of started) await until(() => session.info().agentState === "idle", "idle report");
-    const results = await Promise.allSettled(started.map(({ session }) => session.submit(["BODY"], ORIGIN)));
-    await sleep(300);
-    for (const [index, { name, out, session }] of started.entries()) {
-      if (name === "same") {
-        expect(results[index], name).toMatchObject({ status: "fulfilled" });
-        expect(await readFile(out, "utf8"), name).toBe("BODY\r");
-      } else {
-        expect(results[index], name).toMatchObject({ status: "rejected", reason: { code: "TERM_SUBMIT_PARTIAL" } });
-        expect(await readFile(out, "utf8"), name).toBe("BODY");
-        expect(session.screenCheck().needed, name).toBe(true);
-      }
-      session.kill();
-    }
-    await rm(dir, { recursive: true, force: true });
-  }, 60_000);
-
-  it("빈 제출(0.21.1 · 설계 «6» 4) — 상태를 보고하는 앱(대기 중 빈 입력란)·보고 없는 대체 화면은 Enter 0회로 거절 · 보고 없는 일반 셸만 Enter 한 번", async () => {
-    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-empty-"));
-    const cases = [
-      ["agent", BLANK_PROMPT_IDLE, "TERM_SUBMIT_UNVERIFIED"],
-      ["alt", "printf '\\033[?1049hfull screen'", "TERM_SUBMIT_UNVERIFIED"],
-      ["shell", "true", undefined],
-    ] as const;
-    for (const [name, script, code] of cases) {
-      const out = join(dir, name);
-      const session = await TermSession.start(
-        { name, cwd: dir, command: ["/bin/sh", "-c", `stty raw -echo; ${script}; head -c 1 > '${out}'; sleep 30`], env: ENV, createdAt: new Date().toISOString() },
-        () => undefined);
-      await sleep(400);
-      if (code === undefined) {
-        await session.submit([], ORIGIN);
-        await until(async () => (await readFile(out, "utf8").catch(() => "")).length === 1, `${name} one byte`);
-        expect(await readFile(out, "utf8"), name).toBe("\r");
-      } else {
-        await expect(session.submit([], ORIGIN), name).rejects.toMatchObject({ code });
-        await sleep(400);
-        expect(await readFile(out, "utf8").catch(() => ""), name).toBe("");
-      }
-      session.kill();
-    }
-    await rm(dir, { recursive: true, force: true });
-  }, 30_000);
-
-  it("전체 화면 입력란(0.21.1 웹 보내기 03) — Claude·Codex 대체 화면의 빈 입력란이면 본문+Enter · 승인 메뉴가 보이면 본문 전 0바이트 · 본문 뒤 승인 메뉴가 뜨면 Enter 0회(partial)", async () => {
-    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-full-"));
-    const file = async (name: string, text: string): Promise<string> => {
-      const path = join(dir, `${name}.screen`);
-      await writeFile(path, text);
-      return path;
-    };
-    const IDLE = "printf '\\033]7501;state=idle\\007'";
-    const PASTE = pasteBytes("BODY", true);
-    const menu = { 13: "Do you want to proceed?", 14: "❯ 1. Yes", 15: "  2. No", 17: "Esc to cancel · Tab to amend" };
-    const screens = {
-      claude: await file("claude", claudeIdle(AUTO_MODE)),
-      claudeDraft: await file("claude-draft", claudeIdle(AUTO_MODE, {}, `${CLAUDE_PROMPT}BODY`, 6)),
-      claudeMenu: await file("claude-menu", claudeIdle(AUTO_MODE, menu)),
-      codex: await file("codex", codexIdle(80, 24, 19, ["  model-y high · /work"], 2)),
-      codexDraft: await file("codex-draft", codexIdle(80, 24, 19, ["  model-y high · /work"], 2, {}, "› BODY", 6)),
-    };
-    const start = (name: string, script: string) => TermSession.start(
-      { name, cwd: dir, command: ["/bin/sh", "-c", `stty raw -echo; ${script}`], env: ENV, createdAt: new Date().toISOString(), cols: 80, rows: 24 },
-      () => undefined);
-    const cases = [
-      { name: "claude", first: screens.claude, after: screens.claudeDraft, expect: "written" },
-      { name: "codex", first: screens.codex, after: screens.codexDraft, expect: "written" },
-      { name: "menu-before", first: screens.claudeMenu, after: screens.claudeDraft, expect: "not-sent" },
-      { name: "menu-after", first: screens.claude, after: screens.claudeMenu, expect: "partial" },
-    ] as const;
-    const started = await Promise.all(cases.map(async (item) => {
-      const out = join(dir, `${item.name}.got`);
-      const session = await start(item.name,
-        `cat '${item.first}'; ${IDLE}; head -c ${Buffer.byteLength(PASTE)} > '${out}'; cat '${item.after}'; cat >> '${out}'`);
-      return { ...item, out, session };
-    }));
-    for (const { session } of started) await until(() => session.info().agentState === "idle", "idle report");
-    await sleep(200);
-    const results = await Promise.allSettled(started.map(({ session }) => session.submit(["BODY"], ORIGIN)));
-    await sleep(400);
-    for (const [index, { name, out, session, expect: outcome }] of started.entries()) {
-      const got = await readFile(out, "utf8").catch(() => "");
-      if (outcome === "written") {
-        expect(results[index], name).toMatchObject({ status: "fulfilled" });
-        expect(got, name).toBe(`${PASTE}\r`);
-      } else if (outcome === "not-sent") {
-        expect(results[index], name).toMatchObject({ status: "rejected", reason: { code: "TERM_SUBMIT_UNVERIFIED" } });
-        expect(got, name).toBe("");
-      } else {
-        expect(results[index], name).toMatchObject({ status: "rejected", reason: { code: "TERM_SUBMIT_PARTIAL" } });
-        expect(got, name).toBe(PASTE);
-      }
-      session.kill();
-    }
-    await rm(dir, { recursive: true, force: true });
-  }, 60_000);
-  it("전체 화면 입력란 — 12-18 탐침 실측 하단(Claude 모드 줄 끝 공백 · Codex 글이 든 뒤 단축키 안내가 사라짐)이면 본문+Enter · Claude `/` 목록이 뜨면 Enter 0회(partial)", async () => {
-    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-probed-"));
-    const shot = (name: string): string => PROBED.find((item) => item.name === name)!.output;
-    const PASTE = pasteBytes("BODY", true);
-    const cases = [
-      { name: "claude", first: "claude blank (measured footer)", after: "claude typed short", outcome: "written" },
-      { name: "codex", first: "codex blank (singular warning)", after: "codex typed short (shortcuts gone)", outcome: "written" },
-      { name: "slash", first: "claude blank (measured footer)", after: "claude / list (selected row)", outcome: "partial" },
-    ] as const;
-    const started = await Promise.all(cases.map(async (item) => {
-      const first = join(dir, `${item.name}.first`);
-      const after = join(dir, `${item.name}.after`);
-      await writeFile(first, shot(item.first));
-      await writeFile(after, shot(item.after));
-      const out = join(dir, `${item.name}.got`);
-      const session = await TermSession.start({ name: item.name, cwd: dir, env: ENV, createdAt: new Date().toISOString(), cols: 80, rows: 24,
-        command: ["/bin/sh", "-c", `stty raw -echo; cat '${first}'; printf '\\033]7501;state=idle\\007'; head -c ${Buffer.byteLength(PASTE)} > '${out}'; cat '${after}'; cat >> '${out}'`] },
-      () => undefined);
-      return { ...item, out, session };
-    }));
-    for (const { session } of started) await until(() => session.info().agentState === "idle", "idle report");
-    await sleep(200);
-    const results = await Promise.allSettled(started.map(({ session }) => session.submit(["BODY"], ORIGIN)));
-    await sleep(400);
-    for (const [index, { name, out, session, outcome }] of started.entries()) {
-      if (outcome === "written") {
-        expect(results[index], name).toMatchObject({ status: "fulfilled" });
-        expect(await readFile(out, "utf8"), name).toBe(`${PASTE}\r`);
-      } else {
-        expect(results[index], name).toMatchObject({ status: "rejected", reason: { code: "TERM_SUBMIT_PARTIAL" } });
-        expect(await readFile(out, "utf8"), name).toBe(PASTE);
-      }
-      session.kill();
-    }
-    await rm(dir, { recursive: true, force: true });
-  }, 60_000);
 });
 
 
@@ -928,7 +769,7 @@ describe("TermSession — 질문 답(0.21.3 · 단일 질문 창의 직접 입�
   const shared = { other: askShot("C wrapped details first option"), permission: askShot("D command permission"),
     done: { output: paint(80, 24, { 0: "⏺ Synthetic answer received." }, [1, 0]) } };
   type Case = { name: string; set?: "A" | "C"; start?: number | "blank"; answer?: string; variant?: string; draftStart?: true; exe?: string;
-    parts?: string[]; check?: "none" | "stale"; oldCompute?: true };
+    parts?: string[]; oldCompute?: true };
   /** 상세 조회를 모르는 옛 계산 모듈 — 인자를 버리고 일반 판정 문자열만 돌려준다. */
   const OLD_COMPUTE = { module: () => ({ ...compute, inspectPrompt: (view: ComputeView) => compute.inspectPrompt!(view) }),
     failed: () => undefined };
@@ -950,23 +791,19 @@ describe("TermSession — 질문 답(0.21.3 · 단일 질문 창의 직접 입�
     return { session, got: async (): Promise<string> => await readFile(out, "utf8").catch(() => "") };
   }
 
-  it("성공 — 첫 보기에서 ↓ 두 번(보기 확인 → 빈 편집 확인) → 붙여넣기 한 번 → Enter 한 번 · 이미 빈 편집이면 이동 0회 · 질문이 뜨면 확인 번호가 오르고 Enter 뒤 또 오른다", async () => {
+  it("성공 — 첫 보기에서 ↓ 두 번(보기 확인 → 빈 편집 확인) → 붙여넣기 한 번 → Enter 한 번 · 이미 빈 편집이면 이동 0회 · 확인 번호 없이도 답한다 · 잠금 없음", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-ask-ok-"));
     const cases: Case[] = [{ name: "first", answer: "1" }, { name: "blank", set: "C", start: "blank", answer: "2. 먼저 설명" }];
     const started = await Promise.all(cases.map(async (item) => ({ item, ...(await askSession(dir, item)) })));
     for (const { session } of started) await until(() => session.info().agentState === "blocked", "question report");
     await sleep(200);
     for (const { item, session, got } of started) {
-      const seen = session.screenCheck().no;
-      expect(seen, `${item.name} — 질문이 뜨면 번호가 오른다`).toBeGreaterThan(0);
-      await session.submit([item.answer!], { ...ORIGIN, checkNo: seen });
+      await session.submit([item.answer!], item.name === "first" ? ORIGIN : { ...ORIGIN, checkNo: session.screenCheck().no });
       const moves = item.start === "blank" ? "" : DOWN + DOWN;
       const want = `${moves}${pasteBytes(item.answer!, true)}\r`;
       await until(async () => (await got()).length >= want.length, `${item.name} — bytes`);
       expect(await got(), item.name).toBe(want);
-      // Enter 를 쓰면 한 번 · 질문이 닫혀 사라지면 또(출력이 나뉘어 오면 판독이 끊길 때마다 한 번 더) — 잠금은 켜지 않는다.
-      await until(() => session.screenCheck().no >= seen + 2, `${item.name} — Enter 뒤·질문이 사라진 뒤 번호`);
-      expect(session.screenCheck().needed, item.name).toBe(false);
+      expect(session.screenCheck(), item.name).toEqual({ no: 0, needed: false });
       session.kill();
     }
     await rm(dir, { recursive: true, force: true });
@@ -996,55 +833,55 @@ describe("TermSession — 질문 답(0.21.3 · 단일 질문 창의 직접 입�
     await rm(dir, { recursive: true, force: true });
   }, 60_000);
 
-  it("첫 키 전 거절(0바이트 · 잠금 없음) — 기존 초안 · 확인 번호 없음 · 낡은 번호 · Claude 가 아닌 전경 · 두 조각 · 여러 줄 · 경로", async () => {
-    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-ask-refuse-"));
-    const cases: (Case & { code: string })[] = [
-      { name: "draft", draftStart: true, start: 2, code: "TERM_SUBMIT_DRAFT" },
-      { name: "no-check", check: "none", code: "TERM_SUBMIT_BLOCKED" },
-      { name: "stale", check: "stale", code: "TERM_SCREEN_CHECK" },
-      { name: "not-claude", exe: "/usr/bin/vim", code: "TERM_SUBMIT_BLOCKED" },
-      { name: "two-parts", parts: ["1", "/tmp/00000000-0000-4000-8000-000000000000.png"], code: "TERM_SUBMIT_BLOCKED" },
-      { name: "two-lines", parts: ["a\nb"], code: "TERM_SUBMIT_BLOCKED" },
-      { name: "path", parts: ["/tmp/a.png"], code: "TERM_SUBMIT_BLOCKED" },
-      { name: "old-compute", oldCompute: true, code: "TERM_SUBMIT_UNVERIFIED" },
+  it("못 알아보거나 답으로 붙일 수 없으면 일반 보내기(본문+Enter · 잠금 없음) — 기존 초안 · Claude 가 아닌 전경 · 두 조각 · 여러 줄 · 경로 · 옛 계산 모듈 · 낡은 확인 번호만 0바이트", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-ask-plain-"));
+    const cases: (Case & { stale?: true })[] = [
+      { name: "draft", draftStart: true, start: 2 },
+      { name: "not-claude", exe: "/usr/bin/vim" },
+      { name: "two-parts", parts: ["1", "/tmp/00000000-0000-4000-8000-000000000000.png"] },
+      { name: "two-lines", parts: ["a\nb"] },
+      { name: "path", parts: ["/tmp/a.png"] },
+      { name: "old-compute", oldCompute: true },
+      { name: "stale", stale: true },
     ];
     const started = await Promise.all(cases.map(async (item) => ({ item, ...(await askSession(dir, item)) })));
     for (const { session } of started) await until(() => session.info().agentState === "blocked", "question report");
     await sleep(200);
-    const results = await Promise.allSettled(started.map(({ item, session }) => {
-      const no = session.screenCheck().no;
-      const origin = item.check === "none" ? ORIGIN : { ...ORIGIN, checkNo: item.check === "stale" ? no - 1 : no };
-      return session.submit(item.parts ?? ["1"], origin);
+    const results = await Promise.allSettled(started.map(async ({ item, session }) => {
+      const bracketed = (await session.modes()).bracketedPaste;
+      await session.submit(item.parts ?? ["1"], item.stale ? { ...ORIGIN, checkNo: session.screenCheck().no - 1 } : ORIGIN);
+      return bracketed;
     }));
-    await sleep(400);
+    await sleep(600);
     for (const [index, { item, session, got }] of started.entries()) {
-      expect(results[index], item.name).toMatchObject({ status: "rejected", reason: { code: item.code } });
-      if (item.code !== "TERM_SCREEN_CHECK") expect((results[index] as PromiseRejectedResult).reason.message, item.name).toContain("Nothing was sent");
-      expect(await got(), item.name).toBe("");
+      const result = results[index]!;
+      if (item.stale) {
+        expect(result, item.name).toMatchObject({ status: "rejected", reason: { code: "TERM_SCREEN_CHECK" } });
+        expect(await got(), item.name).toBe("");
+      } else {
+        expect(result, item.name).toMatchObject({ status: "fulfilled" });
+        const bracketed = (result as PromiseFulfilledResult<boolean>).value;
+        expect(await got(), item.name).toBe(`${(item.parts ?? ["1"]).map((part) => pasteBytes(part, bracketed)).join("")}\r`);
+      }
       expect(session.screenCheck().needed, item.name).toBe(false);
       session.kill();
     }
     await rm(dir, { recursive: true, force: true });
   }, 60_000);
 
-  it("보고 없는 대체 화면(질문 창이 보이지만 OSC 보고 없음)은 일반 보내기도 본문 전 0바이트 거절 · 보고 없는 일반 셸은 지금처럼 본문+Enter", async () => {
+  it("보고 없는 대체 화면(질문 창이 보이지만 OSC 보고 없음)·보고 없는 일반 셸 — 둘 다 본문+Enter", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-ask-unreported-"));
     const screen = join(dir, "question.screen");
     await writeFile(screen, askShot("A 80x24 first option").output);
-    const PASTE = pasteBytes("BODY", false);
-    const cases = [
-      { name: "alt-question", script: `cat '${screen}'; cat > OUT`, code: "TERM_SUBMIT_UNVERIFIED", got: "" },
-      { name: "plain-shell", script: "cat > OUT", code: undefined, got: `${PASTE}\r` },
-    ];
-    for (const item of cases) {
+    for (const item of [{ name: "alt-question", script: `cat '${screen}'; cat > OUT` }, { name: "plain-shell", script: "cat > OUT" }]) {
       const out = join(dir, `${item.name}.got`);
       const session = await TermSession.start({ name: item.name, cwd: dir, command: ["/bin/sh", "-c", `stty raw -echo; ${item.script.replace("OUT", `'${out}'`)}`],
         env: ENV, createdAt: new Date().toISOString(), cols: 80, rows: 24 }, () => undefined);
       await sleep(400);
-      const result = await session.submit(["BODY"], { ...ORIGIN, checkNo: session.screenCheck().no }).then(() => undefined, (error: TermError) => error.code);
+      const bracketed = (await session.modes()).bracketedPaste;
+      await session.submit(["BODY"], ORIGIN);
       await sleep(400);
-      expect(result, item.name).toBe(item.code);
-      expect(await readFile(out, "utf8").catch(() => ""), item.name).toBe(item.got);
+      expect(await readFile(out, "utf8").catch(() => ""), item.name).toBe(`${pasteBytes("BODY", bracketed)}\r`);
       session.kill();
     }
     await rm(dir, { recursive: true, force: true });

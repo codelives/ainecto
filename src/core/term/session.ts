@@ -7,7 +7,7 @@ import type { Terminal } from "@xterm/headless";
 import type { IPty } from "node-pty";
 import { defaultShellCommand, foregroundProcesses, planLaunch, type ForegroundProbe } from "../os/launch";
 import { agentInputResult, evaluateAgentInput, foregroundOf, encodeAgentData, reporterInFront, type ReporterIdentity, type Sight } from "./agentPaste";
-import { answerProblem, answerStep, type AnswerExpect } from "./askAnswer";
+import { answerProblem, answerStep, type AnswerExpect, type AnswerStep } from "./askAnswer";
 import { compute as builtInCompute, type ComputeModule, type ComputeView, type ScreenModes } from "./compute";
 import { errorCode, inputCancelled, inputExpired, screenCheck, TermError } from "./errors";
 import { InputQueue, type UserInput } from "./inputQueue";
@@ -21,7 +21,7 @@ import type { SessionRole } from "./caller";
 import type { SessionKind, SessionOwner, TermEvent } from "./protocol";
 import { TERM_AGENT_TOOLS, type TermRulesInfo } from "./termRules";
 import { QueryFilter, type BoundaryEvent } from "./queryFilter";
-import { FULL_TERMINAL_RESET, trackScreenFlags, type PromptState, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
+import { FULL_TERMINAL_RESET, trackScreenFlags, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
 
 /**
  * 세션 안 환경변수 — 에이전트가 «내가 누구인가»를 안다(설계 1-1 `identify` 행). 이름은 세션 수명 동안 바뀌지 않으므로
@@ -179,8 +179,6 @@ export class TermSession {
   private identity: Promise<ReporterIdentity> | undefined;
   /** 차단·상태 상실을 본 횟수 — 넣기가 확인을 시작한 때·본문을 쓴 때의 값과 다르면 그 사이 한 번이라도 봤다(지금 풀렸어도 거절). */
   private trouble = 0;
-  /** 마지막으로 본 질문 창(0.21.3) — 상태 판본 + 고정 영역 지문. 루트 질문 보고 중이거나 직전까지 질문이었을 때만 판독한다. 없으면 undefined. */
-  private askKey: string | undefined;
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
   private readonly headlessAnswers: boolean[] = [];
   private exited = false;
@@ -331,34 +329,17 @@ export class TermSession {
 
   /**
    * 웹 사용자 제출 한 건(term 우편함 03) — 조각마다 지금 모드의 붙여넣기 규칙을 적용해 한 번에 쓰고, 본문을 쓴 때부터 반영 대기 뒤 Enter 를 따로 쓴다.
-   * 그 사이 다른 입력은 끼지 않는다(입력 실행자). 조각이 없으면 보고 없는 일반 화면 셸에만 Enter 한 번(0.21.1). ★로컬에 붙은 화면이 있으면 쓰기 전에 거절 · 어느 id 든 blocked 면
-   * 지연 Enter 가 붙는 제출은 본문 전에 거절하고, 본문 뒤 Enter 직전에 다시 봐서 붙음·차단이면 Enter 를 쓰지 않는다(partial).
-   * ★상태를 보고하는 앱이면 입력칸도 본다(입력 큐 설계 «4» 4·5) — 본문 전에는 빈칸이어야(직접 친 초안·판정 불가면 미실행), 본문 뒤에는 입력칸이
-   * 그대로 판정돼야(대체 화면·대화상자 등 판정 불가면 partial). 붙여넣기 표시가 원문과 같은지는 보지 않는다. 보고 없는 셸은 보지 않는다.
-   * ★질문 답(0.21.3) — 첫 쓰기 직전에 루트가 «선택 질문»으로 차단 중이면 이 제출은 끝까지 질문 답이다({@link answerSubmit}). 아니면 끝까지 일반 제출이다.
+   * 그 사이 다른 입력은 끼지 않는다(입력 실행자). 조각이 없으면 Enter 한 번. ★로컬에 붙은 화면이 있으면 쓰기 전에 거절한다.
+   * ★화면 판독·앱 상태로는 거절하지 않는다(0.21.5 · Ryan 12-19 «입력 엄청 막는 기능 제거해줘») — 입력란을 못 읽어도·앱이 답을 기다려도·초안이 있어도 본문+Enter.
+   * ★질문 답(0.21.3) — 첫 쓰기 직전에 루트가 «선택 질문»으로 차단 중이고 그 창을 알아보면 이 제출은 끝까지 질문 답이다({@link answerSubmit}). 못 알아보면 일반 제출이다.
    */
   submit(parts: readonly string[], origin: InputOrigin): Promise<void> {
     const enter = (): void => this.writeEnter();
     const bytes = parts.reduce((sum, part) => sum + Buffer.byteLength(part, "utf8"), 0);
     if (parts.length === 0) {
-      return this.queue.submit({ ...origin, bytes, settle: true, submit: true, check: () => this.emptySubmitReady(), write: enter });
+      return this.queue.submit({ ...origin, bytes, settle: true, submit: true, check: () => this.submitReady(), write: enter });
     }
-    /** 본문을 쓴 때의 상태 판본·화면 크기 — Enter 직전에 같아야 한다(그 사이 일시 차단·오류·앱 전환·셸 복귀·리셋·크기 변경이면 partial). */
-    let written: string | undefined;
-    const shape = (): string => `${this.status.revision()}|${this.pty.cols}x${this.pty.rows}`;
-    const plain: UserInput["enter"] = {
-      check: () => {
-        this.submitReady(false);
-        if (shape() !== written) {
-          throw new TermError("TERM_SUBMIT_CHANGED", "the app state or screen changed after the text was typed");
-        }
-        if (this.status.reporting() && this.promptState() === "unknown") {
-          throw new TermError("TERM_SUBMIT_CHANGED", "the app's input box is no longer on the screen after the text was typed");
-        }
-      },
-      write: enter,
-    };
-    /** 첫 쓰기 직전에 정한다 — 이 제출이 질문 답인가(그 뒤로 바꾸지 않는다). */
+    /** 첫 쓰기 직전에 정한다 — 이 제출이 질문 답인가(그 뒤로 바꾸지 않는다). 후보는 루트 질문 보고 중일 때만 만들고 전경을 본다. */
     let answer: ReturnType<TermSession["answerSubmit"]> | undefined;
     let decided = false;
     return this.queue.submit({
@@ -366,26 +347,21 @@ export class TermSession {
       bytes,
       settle: true,
       submit: true,
-      // 질문 답의 전경 관찰 — 첫 검사 전(루트 질문 보고 중일 때만)과 ↓ 마다. 일반 제출은 관찰하지 않는다(지금과 같다).
       inspect: async () => {
+        if (!decided && answer === undefined && this.status.rootQuestion()) answer = this.answerSubmit(parts);
         if (answer) await answer.look();
-        else if (!decided && this.status.rootQuestion()) {
-          answer = this.answerSubmit(parts, origin);
-          await answer.look();
-        }
       },
       check: (left) => {
+        this.submitReady();
         if (!decided) {
           decided = true;
-          if (!this.status.rootQuestion()) answer = undefined;
-          else if (!answer) throw new TermError("TERM_SUBMIT_UNVERIFIED", "The question on this session appeared while the input was waiting; answer it on the screen directly. Nothing was sent.");
+          if (answer && !answer.start(left)) answer = undefined;
+          return;
         }
-        if (answer) answer.check(left);
-        else this.submitReady(true);
+        answer?.check();
       },
       move: () => answer?.move(),
       write: () => {
-        written = shape();
         if (answer) answer.write();
         else this.writePty(parts.map((part) => this.compute().paste(this.view(), part)).join(""));
       },
@@ -393,20 +369,23 @@ export class TermSession {
         inspect: async () => {
           if (answer) await answer.look();
         },
-        check: () => (answer ? answer.enterCheck() : plain.check()),
-        write: () => (answer ? answer.enter() : plain.write()),
+        check: () => {
+          this.submitReady();
+          answer?.enterCheck();
+        },
+        write: enter,
       },
     });
   }
 
   /**
    * 질문 답 한 건(0.21.3 · 설계 _workspace/astra-dialog-answer-design.md «3»·«4») — 단일 질문·단일 선택 창의 직접 입력에 원문 한 줄을 붙이고 Enter 한 번.
-   * 매 쓰기 직전: 붙음 없음 · 같은 루트 질문 보고(판본·상태 상실·차단 횟수 그대로) · 보고 세대의 그 Claude 가 전경 · 같은 계산 모듈·크기·붙여넣기 모드 ·
-   * 같은 질문 창이 직전 쓰기의 기대대로. 웹이 본 화면 확인 번호가 있어야 한다(번호 일치는 입력 실행자가 본다). 첫 쓰기 전 거절은 미실행, ↓ 뒤는 partial(이동만),
-   * 본문 뒤는 partial — 사유만 남기고 «아무것도 안 보냄»은 첫 쓰기 전에만 붙인다. Enter 를 쓰면 확인 번호를 올린다(낡은 두 번째 답을 막는다).
+   * start = 첫 쓰기 직전 — 답할 수 있으면(같은 루트 질문 보고 · 보고 세대의 그 Claude 가 전경 · 질문 창을 알아봄 · 붙여넣기 모드 · 한 줄에 드는 글 · 첫 걸음이
+   * 이동이나 붙이기) 질문 창 지문·상태 판본·차단 횟수·크기·계산 모듈을 고정하고 true, 아니면 false(일반 제출로 간다 — 거절하지 않는다).
+   * check·enterCheck = ↓ 뒤·Enter 직전 — 고정한 것과 기대한 초점이 그대로여야 한다(아니면 사유를 던지고 입력 실행자가 partial 로 감싼다).
    */
-  private answerSubmit(parts: readonly string[], origin: InputOrigin): {
-    look(): Promise<void>; check(left: number): void; move(): (() => void) | undefined; write(): void; enterCheck(): void; enter(): void;
+  private answerSubmit(parts: readonly string[]): {
+    look(): Promise<void>; start(left: number): boolean; check(): void; move(): (() => void) | undefined; write(): void; enterCheck(): void;
   } {
     const text = parts[0] ?? "";
     let identity: ReporterIdentity | undefined;
@@ -414,57 +393,56 @@ export class TermSession {
     /** 첫 검사 때 고정한 것 — 질문 창 지문 · 상태 판본 · 차단 횟수 · 크기 · 계산 모듈. */
     let fixed: { form: string; revision: number; trouble: number; size: string; module: ComputeModule } | undefined;
     let expect: AnswerExpect | undefined;
-    let planned: "down" | "paste" | "enter" | undefined;
+    let planned: "down" | "paste" | undefined;
     let next: AnswerExpect | undefined;
-    /** 첫 키 전 거절은 미실행 코드(원격 다리의 not-sent 목록 안)와 «아무것도 안 보냄» · 그 뒤는 사유만(입력 실행자가 partial 로 감싼다). */
-    const stop = (code: string, why: string): TermError => (fixed === undefined
-      ? new TermError(code === "TERM_SUBMIT_CHANGED" ? "TERM_SUBMIT_UNVERIFIED" : code,
-        `${why.charAt(0).toUpperCase()}${why.slice(1)}; answer the question on the screen directly. Nothing was sent.`)
-      : new TermError(code, why));
-    const verify = (): AskSight => {
-      this.submitReady(false);
-      if (fixed === undefined && origin.checkNo === undefined) throw stop("TERM_SUBMIT_BLOCKED", "this input did not say which screen it was typed on");
-      if (parts.length !== 1) throw stop("TERM_SUBMIT_BLOCKED", "a question answer must be one line of text without images");
-      if (!this.status.rootQuestion()) throw stop("TERM_SUBMIT_CHANGED", "the app is no longer waiting on one question");
-      if (!now) throw stop("TERM_SUBMIT_UNVERIFIED", "the program in front was not checked");
+    const size = (): string => `${this.pty.cols}x${this.pty.rows}`;
+    /** 지금 질문 창 관찰 — 같은 루트 질문 · 그 Claude 가 전경 · 창을 알아봄 · 붙여넣기 모드가 아니면 그 사유. */
+    const sightOf = (): AskSight | string => {
+      if (!this.status.rootQuestion()) return "the app is no longer waiting on one question";
+      if (!now) return "the program in front was not checked";
       const front = reporterInFront({ identity, now, ...(this.spec.command === null ? { shellRoot: this.pty.pid } : {}),
         ...(this.spec.launch !== undefined ? { launchRoot: this.pty.pid } : {}), toolLeader: isClaude });
-      if (!front.ok) throw stop("TERM_SUBMIT_UNVERIFIED", front.why);
-      if (!isClaude(front.leader.exe)) throw stop("TERM_SUBMIT_BLOCKED", "only Claude questions can be answered from here");
-      const module = this.compute();
+      if (!front.ok) return front.why;
+      if (!isClaude(front.leader.exe)) return "the program in front is not Claude";
       const sight = this.askSight();
-      if (!sight) throw stop("TERM_SUBMIT_UNVERIFIED", "the question on the screen could not be read");
-      if (!module.modes(this.view()).bracketedPaste) throw stop("TERM_SUBMIT_UNVERIFIED", "the app did not ask for pasted text");
-      const size = `${this.pty.cols}x${this.pty.rows}`;
-      if (fixed === undefined) {
-        const problem = answerProblem(text, sight.room);
-        if (problem !== undefined) throw stop("TERM_SUBMIT_BLOCKED", problem);
-        return sight;
-      }
-      if (fixed.revision !== this.status.revision() || fixed.trouble !== this.trouble) throw stop("TERM_SUBMIT_CHANGED", "the app state changed while answering");
-      if (fixed.size !== size || fixed.module !== module) throw stop("TERM_SUBMIT_CHANGED", "the screen changed while answering");
+      if (!sight) return "the question on the screen could not be read";
+      if (!this.compute().modes(this.view()).bracketedPaste) return "the app did not ask for pasted text";
       return sight;
+    };
+    /** ↓ 뒤·Enter 직전 — 고정한 것이 그대로인 관찰의 다음 걸음. 어긋나면 던진다. */
+    const step = (): Extract<AnswerStep, { ok: true }> => {
+      const sight = sightOf();
+      if (typeof sight === "string") throw new TermError("TERM_SUBMIT_CHANGED", sight);
+      if (fixed!.revision !== this.status.revision() || fixed!.trouble !== this.trouble) throw new TermError("TERM_SUBMIT_CHANGED", "the app state changed while answering");
+      if (fixed!.size !== size() || fixed!.module !== this.compute()) throw new TermError("TERM_SUBMIT_CHANGED", "the screen changed while answering");
+      const result = answerStep(fixed!.form, expect, sight, text);
+      if (!result.ok) throw new TermError("TERM_SUBMIT_CHANGED", result.why);
+      return result;
+    };
+    const plan = (result: Extract<AnswerStep, { ok: true }>): void => {
+      if (result.next === "enter") throw new TermError("TERM_SUBMIT_CHANGED", "the answer was already typed");
+      planned = result.next;
+      next = result.expect;
     };
     return {
       look: async () => {
         if (identity === undefined) identity = await this.identity;
         now = foregroundOf(await this.foreground(this.pty.pid), this.pty.pid);
       },
-      check: (left) => {
-        const first = fixed === undefined;
-        const sight = verify();
-        const step = answerStep(fixed?.form ?? sight.form, expect, sight, text);
-        if (!step.ok) throw stop(step.code, step.why);
-        if (first) {
-          // ↓ 마다·붙인 뒤 반영 대기가 하나씩 — 남은 기한이 그 최소치에도 못 미치면 첫 키 전에 거절한다(기한은 늘리지 않는다).
-          const waits = (step.next === "down" ? step.downs : 0) + 1;
-          if (left < waits * INPUT_REFLECT_WAIT_MS) throw inputCancelled("too little of its response time is left to move to the answer and check it");
-          fixed = { form: sight.form, revision: this.status.revision(), trouble: this.trouble, size: `${this.pty.cols}x${this.pty.rows}`, module: this.compute() };
-        }
-        if (step.next === "enter") throw stop("TERM_SUBMIT_UNVERIFIED", "the answer was already typed");
-        planned = step.next;
-        next = step.expect;
+      start: (left) => {
+        if (parts.length !== 1) return false;
+        const sight = sightOf();
+        if (typeof sight === "string" || answerProblem(text, sight.room) !== undefined) return false;
+        const first = answerStep(sight.form, undefined, sight, text);
+        if (!first.ok || first.next === "enter") return false;
+        // ↓ 마다·붙인 뒤 반영 대기가 하나씩 — 남은 기한이 그 최소치에도 못 미치면 첫 키 전에 거절한다(기한은 늘리지 않는다).
+        const waits = (first.next === "down" ? first.downs : 0) + 1;
+        if (left < waits * INPUT_REFLECT_WAIT_MS) throw inputCancelled("too little of its response time is left to move to the answer and check it");
+        fixed = { form: sight.form, revision: this.status.revision(), trouble: this.trouble, size: size(), module: this.compute() };
+        plan(first);
+        return true;
       },
+      check: () => plan(step()),
       move: () => {
         if (planned !== "down") return undefined;
         return () => {
@@ -474,21 +452,13 @@ export class TermSession {
         };
       },
       write: () => {
-        if (planned !== "paste") throw new TermError("TERM_SUBMIT_UNVERIFIED", "the answer box was not ready");
+        if (planned !== "paste") throw new TermError("TERM_SUBMIT_CHANGED", "the answer box was not ready");
         expect = next;
         planned = undefined;
         this.writePty(this.compute().paste(this.view(), text));
       },
       enterCheck: () => {
-        const sight = verify();
-        if (fixed === undefined) throw new TermError("TERM_SUBMIT_CHANGED", "the answer was not checked before Enter");
-        const step = answerStep(fixed.form, expect, sight, text);
-        if (!step.ok) throw stop(step.code, step.why);
-        if (step.next !== "enter") throw stop("TERM_SUBMIT_CHANGED", "the typed answer is not on the screen");
-      },
-      enter: () => {
-        this.writeEnter();
-        this.queue.renewCheck();
+        if (step().next !== "enter") throw new TermError("TERM_SUBMIT_CHANGED", "the typed answer is not on the screen");
       },
     };
   }
@@ -763,10 +733,7 @@ export class TermSession {
   private handleOutput(data: string): void {
     this.lastOutputAt = new Date().toISOString();
     this.boundary.push(data, false);
-    this.writeScreen(data, this.sizeOwner === undefined, () => {
-      this.watchQuestion();
-      this.notifyWatchers();
-    });
+    this.writeScreen(data, this.sizeOwner === undefined, () => this.notifyWatchers());
     for (const [sink, state] of this.attached) {
       const text = state.filter.push(data, sink !== this.sizeOwner);
       if (text.length === 0) {
@@ -824,45 +791,10 @@ export class TermSession {
     }
   }
 
-  /** 웹 사용자 제출을 지금 써도 되나(입력 큐 설계 «4» 4) — 아니면 던진다. delayedEnter = 본문 뒤 Enter 가 붙는 제출. */
-  private submitReady(delayedEnter: boolean): void {
+  /** 웹 사용자 제출을 지금 써도 되나 — 로컬 터미널에 붙어 있으면 던진다(화면·앱 상태는 보지 않는다 — 0.21.5). */
+  private submitReady(): void {
     if (this.attached.size > 0) {
       throw new TermError("TERM_SUBMIT_ATTACHED", "This session is attached in a local terminal; type there directly. Nothing was sent.");
-    }
-    if (!delayedEnter) return;
-    const state = this.status.agentState();
-    if (state === "blocked") {
-      throw new TermError("TERM_SUBMIT_BLOCKED", "The app on this session is waiting for an answer; answer it on the screen first. Nothing was sent.");
-    }
-    // ★처음부터 보고 없는 셸과 «보고하던 앱의 상태 상실»을 가른다 — 앞은 일반 제출 허용, 뒤와 오류는 직접 입력 안내(입력 큐 설계 «3.2»).
-    if (state === "error") {
-      throw new TermError("TERM_SUBMIT_APP_ERROR", "The app on this session reported an error; type on the screen directly. Nothing was sent.");
-    }
-    if (this.status.lost()) {
-      throw new TermError("TERM_SUBMIT_UNVERIFIED", "The app state on this session could not be confirmed (it was reset); type on the screen directly. Nothing was sent.");
-    }
-    if (!this.status.reporting()) {
-      // 보고 없는 대체 화면(질문·메뉴·판정 불명)도 본문 전에 닫는다 — 정상 셸(일반 화면)은 지금처럼 보낸다(0.21.3 · 설계 «3»).
-      if (this.compute().modes(this.view()).altScreen && this.promptState() === "unknown") throw noInputBox();
-      return;
-    }
-    const prompt = this.promptState();
-    if (prompt === "draft") {
-      throw new TermError("TERM_SUBMIT_DRAFT", "The app's input box already has text typed into it; finish or clear it on the screen first. Nothing was sent.");
-    }
-    if (prompt === "unknown") {
-      throw noInputBox();
-    }
-  }
-
-  /**
-   * 빈 제출(Enter 한 번)을 지금 써도 되나(0.21.1 · 설계 «6» 4) — 상태를 보고하는 앱·상태를 잃은 앱·대체 화면에는 쓰지 않는다
-   * (승인 메뉴에 Enter 가 들어가는 것을 막는다 — 사람이 화면을 보고 누르는 직접 키는 그대로). 보고 없는 일반 화면 셸만 기존대로 Enter 한 번.
-   */
-  private emptySubmitReady(): void {
-    this.submitReady(false);
-    if (this.status.reporting() || this.status.lost() || this.compute().modes(this.view()).altScreen) {
-      throw noInputBox();
     }
   }
 
@@ -874,31 +806,6 @@ export class TermSession {
     if (typeof module.inspectPrompt !== "function") return undefined;
     const seen: unknown = module.inspectPrompt(this.view(), "ask");
     return isAskSight(seen) ? seen : undefined;
-  }
-
-  /**
-   * 질문 창이 나타나거나 바뀌거나 사라지면 화면 확인 번호를 올린다(0.21.3 · 설계 «3» — 웹이 본 질문과 답이 닿는 질문을 묶는다). 실제 그리기가 끝날 때마다
-   * 부르고, 루트 질문 보고 중이거나 직전까지 질문이었을 때만 판독한다. 같은 질문 안의 ↓·편집은 지문이 같아 교체가 아니다. 잠금은 켜거나 풀지 않는다.
-   */
-  private watchQuestion(): void {
-    const asking = this.status.rootQuestion();
-    if (!asking && this.askKey === undefined) return;
-    let sight: AskSight | undefined;
-    try {
-      sight = asking ? this.askSight() : undefined;
-    } catch (error) {
-      this.computing.failed("inspectPrompt", error);
-    }
-    const key = sight ? `${this.status.revision()}|${sight.form}` : asking ? "" : undefined;
-    if (key === this.askKey) return;
-    this.askKey = key;
-    this.queue.renewCheck();
-  }
-
-  /** 입력칸 판정 — 새 판독(대체 화면의 Claude·Codex 입력란까지)이 없는 옛 계산 모듈이면 옛 판독(대체 화면은 판정 불가)으로 닫는다. */
-  private promptState(): PromptState {
-    const module = this.compute();
-    return typeof module.inspectPrompt === "function" ? module.inspectPrompt(this.view()) : module.prompt(this.view());
   }
 
   /** 헤드리스 화면에 쓰는 곳은 여기 하나 — 덩어리마다 «헤드리스가 답하나»를 같은 순서로 줄 세운다. */
@@ -985,9 +892,4 @@ async function loadNodePty(): Promise<typeof import("node-pty")> {
 /** 전경 우두머리의 실행 파일이 Claude 인가(macOS ps comm · Linux /proc exe 의 마지막 이름 — 기존 도구 이름 그대로). */
 function isClaude(exe: string): boolean {
   return exe.slice(exe.lastIndexOf("/") + 1) === TERM_AGENT_TOOLS[0];
-}
-
-/** 입력칸을 확인하지 못한 웹 제출의 거절(본문 전 0바이트) — 빈 제출 거절도 같은 안내를 쓴다. */
-function noInputBox(): TermError {
-  return new TermError("TERM_SUBMIT_UNVERIFIED", "The app's input box could not be found on the screen; type on the screen directly. Nothing was sent.");
 }

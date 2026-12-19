@@ -589,16 +589,5 @@ describe("term input queue — 에이전트 넣기 한 건(우편함 05b)", () =
       await expect(expired).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
       expect(late.writes).toEqual(["↓"]);
     });
-
-    it("확인 번호(renewCheck) — 잠그지 않고 번호만 올린다 · 이동 중 번호가 바뀌면 다음 단계에서 partial(이동만)", async () => {
-      const r = rig();
-      const done = answer(r, 2);
-      await r.settle();
-      r.queue.renewCheck();
-      expect(r.queue.screenCheck()).toEqual({ no: 1, needed: false });
-      await step(r);
-      await expect(done).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
-      expect(r.writes).toEqual(["↓"]);
-    });
   });
 });

@@ -174,15 +174,6 @@ export class InputQueue {
     this.host.checkChanged?.();
   }
 
-  /**
-   * 확인 번호만 올린다(잠금은 켜거나 풀지 않는다 — 0.21.3) — 질문 창이 나타나거나 바뀌거나 사라졌고, 질문 답의 Enter 를 썼다.
-   * 그 전 화면을 보고 번호를 달고 온 입력은 쓰지 않는다(웹이 본 질문과 답이 닿을 질문을 묶는다).
-   */
-  renewCheck(): void {
-    this.checkNo += 1;
-    this.host.checkChanged?.();
-  }
-
   /** 입력원(연결)이 끊겼다 — 그 입력원의 미실행분(화면을 기다리던 건 포함)을 쓰지 않고 거절하고, 이후 제출도 거절한다. */
   cancel(source: object): void {
     this.closeSource(source, "its connection closed");

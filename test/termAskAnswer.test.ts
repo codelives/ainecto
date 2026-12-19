@@ -17,20 +17,20 @@ describe("질문 답 — 다음 쓰기(answerStep)", () => {
   });
 
   it("무반영·두 칸 이동·되돌아감·다른 질문·기존 초안·같은 길이 다른 글·한 글자 누락/중복·끝이 아닌 커서는 멈춘다", () => {
-    const stopped = (step: ReturnType<typeof answerStep>): string => (step.ok ? "went on" : step.code);
-    expect(stopped(answerStep(FORM, { at: "option", item: 2 }, at({ at: "option", item: 1 }), "1")), "무반영").toBe("TERM_SUBMIT_UNVERIFIED");
-    expect(stopped(answerStep(FORM, { at: "option", item: 2 }, at({ at: "option", item: 3 }), "1")), "두 칸").toBe("TERM_SUBMIT_UNVERIFIED");
-    expect(stopped(answerStep(FORM, { at: "option", item: 3 }, at({ at: "option", item: 2 }), "1")), "되돌아감").toBe("TERM_SUBMIT_UNVERIFIED");
-    expect(stopped(answerStep(FORM, { at: "blank" }, at({ at: "option", item: 1 }), "1")), "처음으로 돌아감").toBe("TERM_SUBMIT_UNVERIFIED");
-    expect(stopped(answerStep(FORM, { at: "option", item: 2 }, at({ at: "option", item: 2 }, false, "form-b"), "1")), "다른 질문").toBe("TERM_SUBMIT_UNVERIFIED");
-    expect(stopped(answerStep(FORM, undefined, at({ at: "option", item: 1 }, true), "1")), "초안(보기 선택 중)").toBe("TERM_SUBMIT_DRAFT");
-    expect(stopped(answerStep(FORM, undefined, at({ at: "typed", text: "draft", end: true }), "1")), "초안(편집 중)").toBe("TERM_SUBMIT_DRAFT");
-    expect(stopped(answerStep(FORM, { at: "option", item: 2 }, at({ at: "option", item: 2 }, true), "1")), "이동 중 초안").toBe("TERM_SUBMIT_UNVERIFIED");
+    const stopped = (step: ReturnType<typeof answerStep>): string => (step.ok ? "went on" : "stopped");
+    expect(stopped(answerStep(FORM, { at: "option", item: 2 }, at({ at: "option", item: 1 }), "1")), "무반영").toBe("stopped");
+    expect(stopped(answerStep(FORM, { at: "option", item: 2 }, at({ at: "option", item: 3 }), "1")), "두 칸").toBe("stopped");
+    expect(stopped(answerStep(FORM, { at: "option", item: 3 }, at({ at: "option", item: 2 }), "1")), "되돌아감").toBe("stopped");
+    expect(stopped(answerStep(FORM, { at: "blank" }, at({ at: "option", item: 1 }), "1")), "처음으로 돌아감").toBe("stopped");
+    expect(stopped(answerStep(FORM, { at: "option", item: 2 }, at({ at: "option", item: 2 }, false, "form-b"), "1")), "다른 질문").toBe("stopped");
+    expect(stopped(answerStep(FORM, undefined, at({ at: "option", item: 1 }, true), "1")), "초안(보기 선택 중)").toBe("stopped");
+    expect(stopped(answerStep(FORM, undefined, at({ at: "typed", text: "draft", end: true }), "1")), "초안(편집 중)").toBe("stopped");
+    expect(stopped(answerStep(FORM, { at: "option", item: 2 }, at({ at: "option", item: 2 }, true), "1")), "이동 중 초안").toBe("stopped");
     for (const [shown, end] of [["2", true], ["수정요", true], ["수정요청청", true], ["수정요청", false], ["다른요청", true]] as const) {
       expect(stopped(answerStep(FORM, { at: "typed", text: "수정요청" }, at({ at: "typed", text: shown, end }), "수정요청")), `${shown}/${end}`)
-        .toBe("TERM_SUBMIT_UNVERIFIED");
+        .toBe("stopped");
     }
-    expect(stopped(answerStep(FORM, { at: "typed", text: "1" }, at({ at: "blank" }), "1")), "붙인 글이 안 보임").toBe("TERM_SUBMIT_UNVERIFIED");
+    expect(stopped(answerStep(FORM, { at: "typed", text: "1" }, at({ at: "blank" }), "1")), "붙인 글이 안 보임").toBe("stopped");
   });
 });
 

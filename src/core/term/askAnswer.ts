@@ -10,27 +10,27 @@ import { isSavedImageName } from "./remoteImage";
 /** 직전 쓰기 뒤 화면에 있어야 할 초점 — 처음(아무것도 안 씀)은 undefined. */
 export type AnswerExpect = { at: "option"; item: number } | { at: "blank" } | { at: "typed"; text: string };
 
-/** 다음 쓰기 — 거절이면 code(첫 쓰기 전 기준의 미실행 코드)와 사유. */
+/** 다음 쓰기 — 못 가면 사유(첫 걸음이면 일반 제출로 · 이동 뒤면 partial). */
 export type AnswerStep =
   | { ok: true; next: "down"; expect: AnswerExpect; downs: number }
   | { ok: true; next: "paste"; expect: AnswerExpect }
   | { ok: true; next: "enter" }
-  | { ok: false; code: string; why: string };
+  | { ok: false; why: string };
 
 /**
  * 지금 관찰에서 다음 쓰기 하나. form = 첫 관찰의 고정 영역(같은 질문이어야) · expect = 직전 쓰기가 만든 기대 초점(처음은 undefined).
  * ★기대와 조금이라도 다르면(무반영·두 칸 이동·되돌아감·다른 창·초안) 멈춘다. downs = 남은 ↓ 횟수(이번 것 포함 — 기한 확인용).
  */
 export function answerStep(form: string, expect: AnswerExpect | undefined, sight: AskSight, text: string): AnswerStep {
-  if (sight.form !== form) return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: "the question on the screen changed" };
+  if (sight.form !== form) return { ok: false, why: "the question on the screen changed" };
   const { focus } = sight;
   if (expect === undefined) {
-    if (sight.draft || focus.at === "typed") return { ok: false, code: "TERM_SUBMIT_DRAFT", why: "the question's answer box already has text typed into it" };
+    if (sight.draft || focus.at === "typed") return { ok: false, why: "the question's answer box already has text typed into it" };
   } else if (!sameFocus(expect, sight)) {
-    return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: "the question did not move to where it was expected" };
+    return { ok: false, why: "the question did not move to where it was expected" };
   }
   if (focus.at === "option") {
-    if (focus.item >= sight.other) return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: "the question's selection is not on an option" };
+    if (focus.item >= sight.other) return { ok: false, why: "the question's selection is not on an option" };
     const item = focus.item + 1;
     return { ok: true, next: "down", expect: item === sight.other ? { at: "blank" } : { at: "option", item }, downs: sight.other - focus.item };
   }
