@@ -1,6 +1,6 @@
 import { AGENT_PASTE_CLOSE, AGENT_PASTE_OPEN } from "../src/core/term/agentPaste";
 import { INPUT_QUEUE_MAX_BYTES, MAIL_MAX_BYTES } from "../src/core/term/limits";
-import { buildWorkerInput, planMainLaunch, planWorkerLaunch, renderTermRules, TERM_AGENT_TOOLS, TERM_RULES_VERSION } from "../src/core/term/termRules";
+import { buildWorkerInput, planMainLaunch, planWorkerLaunch, renderTermRules, TERM_AGENT_TOOLS, TERM_RULES_VERSION, toolInFront, toolOfExe } from "../src/core/term/termRules";
 
 /** 시작문·작업자 첫 입력(term 우편함 07a · 설계 07 «6.3·6.4»·«10.1 시작문»). */
 const ASSIGNMENT = {
@@ -97,5 +97,28 @@ describe("termRules — 역할별 실행 계획(07c · 설계 «6.1»)", () => {
     for (const tool of TERM_AGENT_TOOLS) {
       expect(planWorkerLaunch(tool)).toEqual({ argv: [tool], rules: { role: "sub", channel: "first-input", version: TERM_RULES_VERSION } });
     }
+  });
+});
+
+describe("지금 앞에 도는 프로그램의 도구(웹 목록 아이콘 — Ryan 12-19)", () => {
+  const id = (pid: number, exe: string) => ({ pid, started: "Sat Dec 19 00:00:00 2026", startedBy: 0, exe });
+
+  it("실행 파일의 마지막 이름이 세 도구 이름 그대로일 때만 그 도구 · 그 밖(셸·node·버전 파일·대소문자 다름)은 없음", () => {
+    expect(toolOfExe("/Users/u/.local/bin/claude")).toBe("claude");
+    expect(toolOfExe("claude")).toBe("claude");
+    expect(toolOfExe("/opt/homebrew/bin/codex")).toBe("codex");
+    expect(toolOfExe("agy")).toBe("agy");
+    for (const exe of ["/bin/zsh", "-zsh", "node", "/Users/u/.local/share/claude/versions/2.1.353", "Claude", "claude-code", "", "/claude/x"]) {
+      expect(toolOfExe(exe), exe).toBeUndefined();
+    }
+  });
+
+  it("전경 그룹 우두머리로만 본다 — 우두머리가 도구면 그 도구 · 셸·다른 프로그램·우두머리 없음·못 봄은 null(터미널) · 도구의 자식만 도구 이름이어도 null", () => {
+    expect(toolInFront({ ok: true, group: { group: 10, members: [id(10, "/Users/u/.local/bin/claude"), id(11, "caffeinate")] } })).toBe("claude");
+    expect(toolInFront({ ok: true, group: { group: 10, members: [id(10, "codex")] } })).toBe("codex");
+    expect(toolInFront({ ok: true, group: { group: 10, members: [id(10, "/bin/zsh")] } })).toBeNull();
+    expect(toolInFront({ ok: true, group: { group: 10, members: [id(10, "/bin/sh"), id(11, "claude")] } })).toBeNull();
+    expect(toolInFront({ ok: true, group: { group: 10, members: [id(11, "claude")] } })).toBeNull();
+    expect(toolInFront({ ok: false, reason: "ps failed" })).toBeNull();
   });
 });

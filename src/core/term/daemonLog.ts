@@ -48,6 +48,8 @@ export type DaemonLogRecord =
   /** agy 총괄 임시 정의를 만들거나 지우지 못함(07) — 그 실행은 원래 도구로 연다. */
   | { event: "agy_rules_error"; name: string; message: string }
   | { event: "session_exit"; name: string; pid: number; exitCode: number; signal: number; kept: boolean }
+  /** 웹 목록 아이콘용 전경 읽기 실패(그 줄은 tool null — 목록은 그대로). */
+  | { event: "front_tool_failed"; name: string; code: string; message: string }
   | { event: "attach"; conn: number; name: string }
   | { event: "detach"; conn: number; name: string; reason: string }
   | { event: "manifest_error"; message: string }

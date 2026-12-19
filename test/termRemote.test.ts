@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { TermAccess, termRequest } from "../src/core/term/client";
@@ -10,7 +10,7 @@ import { createRemoteHttp, linkOwner, openRemoteLog, pollItems, remoteStateOf, r
 import { frameBudget, screenFrame } from "../src/core/term/remoteFrame";
 import type { CellStyle } from "../src/core/term/screen";
 import { CALL_TIMEOUT_MS, IMAGE_KEEP_MS, RETRY_MAX_MS, RETRY_MIN_MS, retryWait } from "../src/core/term/remoteLimits";
-import { endedThatFit, listing } from "../src/core/term/remoteSessions";
+import { endedThatFit, listing, uploadSessions } from "../src/core/term/remoteSessions";
 import { RemoteViewer } from "../src/core/term/remoteViewer";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
 import { pasteBytes } from "../src/core/term/keys";
@@ -119,6 +119,18 @@ describe("원격 다리 — 순수 함수", () => {
     expect(got.ended).toEqual([]);
     expect(got.drop).toEqual([]);
     expect(got.known).toBe(false);
+  });
+
+  it("세션 줄의 tool(sessionRowV1) — 세 도구만 줄에 · null 은 칸 없음 · 서버에 올릴 때는 rows 일 때만 남긴다 · 줄마다 칸이 있어야 tools(PC 연결 줄은 안 본다)", () => {
+    const row = { pid: 1, clients: 0, cols: 80, rows: 24, cwd: "/", command: null, kind: "user" as const, agentState: "unknown" as const };
+    const got = listing([{ ...row, name: "c", tool: "claude" }, { ...row, name: "t", tool: null },
+      { ...row, name: "ainecto-pc", kind: "pc-bridge", command: ["ainecto", "pc", "run"] }], undefined, "srv#u1");
+    expect(got.sessions).toEqual([{ name: "c", cols: 80, rows: 24, kind: "user", tool: "claude" }, { name: "t", cols: 80, rows: 24, kind: "user" }]);
+    expect(got.tools).toBe(true);
+    expect(uploadSessions(got.sessions, false, true)).toEqual(got.sessions);
+    expect(uploadSessions(got.sessions, false)).toEqual([{ name: "c", cols: 80, rows: 24, kind: "user" }, { name: "t", cols: 80, rows: 24, kind: "user" }]);
+    expect(listing([{ ...row, name: "c", tool: "claude" }, { ...row, name: "old" }], undefined, undefined).tools, "칸 없는 줄 = 이 칸 전 holder").toBe(false);
+    expect(listing([], undefined, undefined).tools).toBe(true);
   });
 
   it("올릴 끝 기록 — 이 수신처가 목록으로 받은 user 것만 서버 모양으로(command·to 는 싣지 않음) · 다른 수신처 것은 싣지도 지우지도 않음 · PC 연결 세션·아무도 못 본 세션의 끝은 올리지 않고 지운다 · 수신처를 모르면 아무것도 안 다룬다", () => {
@@ -691,6 +703,39 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     expect(fake.calls.filter((call) => call.op === "sessions").every((call) => call.body.submitV1 === undefined)).toBe(true);
     run.stop.abort();
     await run.done;
+  }, LONG);
+
+  it("세션 줄의 tool(웹 목록 아이콘 — Ryan 12-19 «지금 앞에 도는 프로그램») — ls 는 전경 우두머리가 claude 인 줄만 tool claude · cat 은 null · sessionRowV1 을 알린 서버에만 사용 의사와 칸 · open 은 옛 모양 · 알리지 않은 서버(구 API)에는 둘 다 없다", async () => {
+    // 이름만 claude 인 실행 파일(node 사본 — 시스템 바이너리 사본은 macOS 가 죽인다) — 판정은 실행 파일 이름 하나(termRules.toolOfExe)다.
+    const bin = join(rig.home, "fake-tool");
+    mkdirSync(bin, { recursive: true });
+    copyFileSync(process.execPath, join(bin, "claude"), constants.COPYFILE_FICLONE);
+    await ok("term", "new", "c", "--", join(bin, "claude"), "-e", "setInterval(() => {}, 1 << 30)");
+    await ok("term", "new", "t", "--", "cat");
+    const tools = async () => Object.fromEntries(((await json("term", "ls")).data as { sessions: Array<{ name: string; tool?: unknown }> }).sessions
+      .map((s) => [s.name, s.tool]));
+    await until(async () => (await tools()).c === "claude", "c shows claude in ls");
+    expect((await tools()).t).toBeNull();
+
+    let run = start();
+    await until(() => fake.listedNames().includes("t"), "listed on an old server");
+    await sleep(500);
+    expect(fake.calls.filter((call) => call.op === "sessions" || call.op === "open").every((call) => call.body.sessionRowV1 === undefined
+      && (call.body.sessions as Array<Record<string, unknown>>).every((row) => row.tool === undefined))).toBe(true);
+    run.stop.abort();
+    await run.done;
+
+    fake.calls.length = 0;
+    fake.features = ["sessionRowV1"];
+    run = start();
+    await until(() => fake.calls.some((call) => call.op === "sessions" && call.body.sessionRowV1 === true), "sessionRowV1 in sessions");
+    expect(fake.calls.find((call) => call.op === "open")?.body.sessions).toEqual(expect.not.arrayContaining([expect.objectContaining({ tool: expect.anything() })]));
+    const rows = Object.fromEntries(fake.listed.map((row) => [row.name, row]));
+    expect(rows.c).toMatchObject({ tool: "claude" });
+    expect(rows.t).not.toHaveProperty("tool");
+    run.stop.abort();
+    await run.done;
+    expectLogPairs();
   }, LONG);
 
   it("r4 조건 4 — 같은 이름으로 다시 만든 세션: 올린 목록의 instance 가 새 값으로 바뀐다 · 옛 인스턴스의 입력은 데몬이 SESSION_REPLACED 로 거절 · 새 세션에 안 감 · 실행 확인 지점 그대로 · 채널 닫힘 · 옛 목록 인스턴스로 끝내기는 답 SESSION_REPLACED", async () => {

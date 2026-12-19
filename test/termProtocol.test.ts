@@ -69,6 +69,17 @@ describe("term line protocol", () => {
     expect(wire).toEqual([{ name: "s", cols: 80, rows: 24, instance: "i-1", kind: "user" }]);
   });
 
+  it("ls 의 tool(웹 목록 아이콘) — 세 도구는 그대로 · null·모르는 값은 null(터미널) · 칸 없음(이 칸 전 holder)은 칸 없음 그대로", () => {
+    const row = { name: "s", pid: 1, cwd: "/tmp", cols: 80, rows: 24, clients: 0, command: null, instance: "i-1", kind: "user" };
+    for (const tool of ["claude", "codex", "agy"] as const) {
+      expect(listedSessions({ sessions: [{ ...row, tool }] })[0]?.tool).toBe(tool);
+    }
+    for (const bad of [null, "zsh", "", 3, "Claude"]) {
+      expect(listedSessions({ sessions: [{ ...row, tool: bad }] })[0]?.tool, JSON.stringify(bad)).toBeNull();
+    }
+    expect(listedSessions({ sessions: [row] })[0]).not.toHaveProperty("tool");
+  });
+
   it("submit(term 우편함 03) — 조각은 글 배열(빈 배열 = Enter 한 번) · 글이 아닌 조각은 거절 · 응답 기한을 단다", () => {
     expect(parseClientMessage('{"op":"submit","id":"1","name":"s","parts":["설명","/tmp/a.png"],"instance":"i-1","deadline":5}'))
       .toEqual({ id: "1", op: "submit", name: "s", parts: ["설명", "/tmp/a.png"], instance: "i-1", deadline: 5 });

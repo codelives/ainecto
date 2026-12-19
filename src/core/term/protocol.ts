@@ -505,6 +505,11 @@ export interface ListedSession {
   parentInstance?: string;
   /** 묶인 세션의 미확인 우편 수(05c) — holder 가 묶인 줄에만 준다. 원격 목록에는 mailV1 을 쓸 때만 싣는다. */
   mailPending?: number;
+  /**
+   * 지금 앞에 도는 프로그램의 도구(웹 목록 아이콘 — termRules.toolInFront). null = 터미널(셸·그 밖·못 봄·모르는 값) · 칸 없음 = 이 칸 전 holder.
+   * 원격 목록에는 sessionRowV1 을 쓸 때만 싣는다.
+   */
+  tool?: TermAgentTool | null;
 }
 
 /** `ls` 응답 → 끝 기록. ★칸이 없으면 undefined(옛 데몬 — 끝 기록을 모름 · ended-ack 도 모른다). 모양이 틀린 줄은 뺀다. */
@@ -526,16 +531,17 @@ export function isEndedRecord(value: unknown): value is EndedRecord {
     && (record.owner === undefined || isOwner(record.owner));
 }
 
-/** `ls` 응답 → 세션 목록 — 모양이 맞지 않는 줄은 뺀다. agentState 는 여기 한 곳에서 정한다(없거나 모르는 값 → "unknown"). */
+/** `ls` 응답 → 세션 목록 — 모양이 맞지 않는 줄은 뺀다. agentState·tool 은 여기 한 곳에서 정한다(agentState 없거나 모르는 값 → "unknown" · tool 모르는 값 → null). */
 export function listedSessions(data: unknown): ListedSession[] {
   if (data && typeof data === "object" && "sessions" in data && Array.isArray(data.sessions)) {
     return data.sessions.filter(isListedSession)
-      .map((session) => ({ ...session, agentState: isAgentState(session.agentState) ? session.agentState : "unknown" }));
+      .map(({ tool, ...session }) => ({ ...session, agentState: isAgentState(session.agentState) ? session.agentState : "unknown",
+        ...(tool !== undefined ? { tool: TERM_AGENT_TOOLS.find((item) => item === tool) ?? null } : {}) }));
   }
   return [];
 }
 
-function isListedSession(value: unknown): value is Omit<ListedSession, "agentState"> & { agentState?: unknown } {
+function isListedSession(value: unknown): value is Omit<ListedSession, "agentState" | "tool"> & { agentState?: unknown; tool?: unknown } {
   if (!value || typeof value !== "object") {
     return false;
   }

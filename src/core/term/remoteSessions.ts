@@ -1,5 +1,6 @@
 import { bridgeKind } from "../pc/bridgeKind";
 import type { EndedRecord, ListedSession } from "./protocol";
+import type { TermAgentTool } from "./termRules";
 
 /**
  * 원격 다리가 서버에 올리는 세션 목록 — 순수 함수(api PC open·sessions 의 sessions[] 모양).
@@ -30,6 +31,11 @@ export interface WireSession {
    * ★서버에 올릴 때는 {@link uploadSessions} 가 mailV1 을 쓸 때만 남긴다(open·opt-in 없는 갱신에는 없다).
    */
   mailPending?: number;
+  /**
+   * 지금 앞에 도는 프로그램의 도구(웹 목록 아이콘 · api sessions[].tool) — 세 도구일 때만. 터미널(null)·이 칸 전 holder 는 칸 없음.
+   * ★서버에 올릴 때는 {@link uploadSessions} 가 sessionRowV1 을 쓸 때만 남긴다.
+   */
+  tool?: TermAgentTool;
 }
 
 /** 서버 장부에 올리는 끝 기록(api ENDED_ITEM) — command 는 PC 안 판정용이라 싣지 않는다. */
@@ -57,6 +63,8 @@ export interface Listing {
   known: boolean;
   /** 지금 pc-bridge 인 세션 이름 — 웹 명령이 그 세션을 겨누면 거절한다. */
   bridges: string[];
+  /** holder 가 줄마다 tool 칸을 준다(이 칸 전 holder 면 false — sessionRowV1 을 알리지 않는다). 올릴 줄이 없으면 true. */
+  tools: boolean;
 }
 
 /**
@@ -74,6 +82,7 @@ export function listing(listed: readonly ListedSession[], ended: readonly EndedR
     drop: records.filter((record) => !user(record) || (record.owner === undefined && record.to === undefined)).map((record) => record.instance),
     known: ended !== undefined,
     bridges: listed.filter((row) => !user(row)).map((row) => row.name),
+    tools: listed.filter(user).every((row) => row.tool !== undefined),
   };
 }
 
@@ -120,16 +129,19 @@ function wireSessions(listed: readonly ListedSession[]): WireSession[] {
       kind: "user" as const,
       ...(session.owner !== undefined ? { bound: true as const } : {}),
       ...(session.owner !== undefined && session.mailPending !== undefined ? { mailPending: session.mailPending } : {}),
+      ...(session.tool ? { tool: session.tool } : {}),
     }));
 }
 
 /**
  * 서버에 실제로 보내는 줄(순수 — 설계 «6.1 sessions»·«7.1 2»). mail = 이 링크에 mailV1 을 쓴다고 알린다:
  * 그러면 묶인 줄마다 mailPending 을 싣고(값을 모르는 묶인 줄은 통째로 뺀다), 아니면 어느 줄에도 싣지 않는다(open·구 서버·opt-in 없는 갱신).
+ * rows = 이 링크에 sessionRowV1 을 쓴다고 알린다 — 그때만 tool 을 남긴다(open·구 서버에는 없다).
  */
-export function uploadSessions(sessions: readonly WireSession[], mail: boolean): WireSession[] {
-  if (mail) return sessions.filter((session) => session.bound === undefined || session.mailPending !== undefined);
-  return sessions.map(({ mailPending: _mailPending, ...session }) => session);
+export function uploadSessions(sessions: readonly WireSession[], mail: boolean, rows = false): WireSession[] {
+  const shaped = rows ? sessions : sessions.map(({ tool: _tool, ...session }) => session);
+  if (mail) return shaped.filter((session) => session.bound === undefined || session.mailPending !== undefined);
+  return shaped.map(({ mailPending: _mailPending, ...session }) => session);
 }
 
 /** 바뀜 판정 열쇠 — 같은 목록이면 같은 글(칸 순서까지 wireSessions 가 정한다). */

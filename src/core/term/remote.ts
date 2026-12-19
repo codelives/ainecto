@@ -248,6 +248,8 @@ interface Link extends ViewerLink {
   mailV1: boolean;
   /** 서버가 open 답 features 로 옛 holder 세대 안내(holderOutdatedV1 — 목록의 holderOutdated 칸)를 안다고 알렸나. 옛 서버면 false. */
   holderOutdatedV1: boolean;
+  /** 서버가 open 답 features 로 세션 줄 확장(sessionRowV1 — 지금은 줄의 tool 칸)을 안다고 알렸나. 옛 서버면 false. */
+  sessionRowV1: boolean;
   /** open 답의 principal(05a — 이 링크의 인증 주체) 원문. 옛 서버면 undefined. */
   principal: unknown;
 }
@@ -368,12 +370,14 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         // ★서버가 알렸고 지금 holder 도 아는 기능만 이 링크에 쓴다고 알린다(사용 의사) — 첫 open 은 늘 옛 모양이다.
         const submit = link.submitV1 && holderSubmit === true;
         const mail = mailOn();
-        const sessions = uploadSessions(current.sessions, mail);
+        // 세션 줄 확장 — 서버가 알렸고 지금 holder 가 줄마다 tool 칸을 줄 때만(옛 holder 면 칸도 사용 의사도 없다).
+        const rows = link.sessionRowV1 && current.tools;
+        const sessions = uploadSessions(current.sessions, mail, rows);
         // 옛 holder 세대 안내 — 서버가 알렸을 때만 싣는다(구 서버가 모르는 칸으로 거절하지 않게).
         const outdated = link.holderOutdatedV1 && holderGen ? holderGen : undefined;
-        const key = uploadKey(sessions, submit, mail, outdated);
+        const key = uploadKey(sessions, submit, mail, outdated, rows);
         const base = { linkId: link.linkId, sessions, ...(submit ? { submitV1: true } : {}), ...(mail ? { mailV1: true } : {}),
-          ...(outdated ? { holderOutdated: outdated } : {}) };
+          ...(outdated ? { holderOutdated: outdated } : {}), ...(rows ? { sessionRowV1: true } : {}) };
         // 상한 안에 들어가는 앞쪽 끝 기록만 — 나머지는 책에 남아 다음 poll 에 이어서(리뷰 0.16.6 P1-1).
         const ended = current.ended.slice(0, endedThatFit(base, current.ended, bodyMax));
         if (key === uploaded && ended.length === 0) {
@@ -446,7 +450,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     };
     await watchSessions();
     // 서버가 기능을 알렸으면 곧바로 한 번 견준다 — 사용 의사를 다음 poll 까지 미루지 않는다(설계 «7 연동 순서» 3).
-    if (link.submitV1 || link.mailV1 || access.scope) void syncList();
+    if (link.submitV1 || link.mailV1 || link.sessionRowV1 || access.scope) void syncList();
 
     /** 그 채널의 화면 루프를 모두 멈춘다. */
     const stopViewers = (channelId: string): void => {
@@ -698,7 +702,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             channelsDropped: dropped.length });
           deps.print("AiNecto lost the remote terminal (it may have restarted); opened it again.");
           await bindOwner(link);
-          if (link.submitV1 || link.mailV1 || access.scope) void syncList();
+          if (link.submitV1 || link.mailV1 || link.sessionRowV1 || access.scope) void syncList();
           continue;
         }
         if (!(error instanceof PcCallError) || !error.retryable) {
@@ -837,7 +841,7 @@ async function openLink(deps: BridgeDeps, access: TermAccess, generation: number
   await settle(deps, access, current, sent);
   const known = serverFeatures(opened.features);
   return { linkId: opened.linkId, generation, ...limits, submitV1: known.includes("submitV1"), mailV1: known.includes("mailV1"),
-    holderOutdatedV1: known.includes("holderOutdatedV1"), principal: opened.principal };
+    holderOutdatedV1: known.includes("holderOutdatedV1"), sessionRowV1: known.includes("sessionRowV1"), principal: opened.principal };
 }
 
 /** 답한 데몬이 없을 때 여는 목록 — 세션도 끝 기록도 모른다(known: false — 끝 기록은 다루지 않는다). */
@@ -1517,8 +1521,9 @@ function serverFeatures(value: unknown): string[] {
 }
 
 /** 올린 목록의 열쇠 — ★실제 보낸 모양(세션 + 사용 의사 칸)으로 견준다(설계 «7 연동 순서» 3). 순수 함수. */
-function uploadKey(sessions: Listing["sessions"], submit: boolean, mail: boolean, outdated?: OutdatedHolder): string {
-  return `${sessionsKey(sessions)}${submit ? "\u0000submitV1" : ""}${mail ? "\u0000mailV1" : ""}${outdated ? `\u0000holderOutdated:${outdated.holderVersion}` : ""}`;
+function uploadKey(sessions: Listing["sessions"], submit: boolean, mail: boolean, outdated?: OutdatedHolder, rows = false): string {
+  return `${sessionsKey(sessions)}${submit ? "\u0000submitV1" : ""}${mail ? "\u0000mailV1" : ""}${outdated ? `\u0000holderOutdated:${outdated.holderVersion}` : ""}`
+    + (rows ? "\u0000sessionRowV1" : "");
 }
 
 /** 지금 holder 가 웹 사용자 제출(op submit)을 아나 — 바깥의 caps.talk(holder 말). 데몬이 없거나 옛 구조·못 물으면 false(남기고). */

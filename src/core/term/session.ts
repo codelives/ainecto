@@ -19,7 +19,7 @@ import { ProgramStatus, type AgentState } from "./programStatus";
 import { isAskSight, type AskSight } from "./promptBox";
 import type { SessionRole } from "./caller";
 import type { SessionKind, SessionOwner, TermEvent } from "./protocol";
-import { TERM_AGENT_TOOLS, type TermRulesInfo } from "./termRules";
+import { toolInFront, toolOfExe, type TermAgentTool, type TermRulesInfo } from "./termRules";
 import { QueryFilter, type BoundaryEvent } from "./queryFilter";
 import { FULL_TERMINAL_RESET, trackScreenFlags, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
 
@@ -279,6 +279,12 @@ export class TermSession {
       ...(this.owner !== undefined ? { owner: this.owner, mailPending: this.mailbox.status().pending } : {}),
       role: this.role,
     };
+  }
+
+  /** 지금 앞에 도는 프로그램의 도구(웹 세션 목록 아이콘 — termRules.toolInFront) — 끝난 세션·못 본 전경·셸·그 밖의 프로그램은 null(터미널). */
+  async frontTool(): Promise<TermAgentTool | null> {
+    if (this.exited) return null;
+    return toolInFront(foregroundOf(await this.foreground(this.pty.pid), this.pty.pid));
   }
 
   /**
@@ -871,7 +877,7 @@ async function loadNodePty(): Promise<typeof import("node-pty")> {
   }
 }
 
-/** 전경 우두머리의 실행 파일이 Claude 인가(macOS ps comm · Linux /proc exe 의 마지막 이름 — 기존 도구 이름 그대로). */
+/** 전경 우두머리의 실행 파일이 Claude 인가(도구 판정 한 곳 — termRules.toolOfExe). */
 function isClaude(exe: string): boolean {
-  return exe.slice(exe.lastIndexOf("/") + 1) === TERM_AGENT_TOOLS[0];
+  return toolOfExe(exe) === "claude";
 }

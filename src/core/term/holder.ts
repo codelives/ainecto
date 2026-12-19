@@ -541,10 +541,16 @@ class Holder {
         this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), { ...entry, instance: session.instance }]);
         return { data: session.info() };
       }
-      case "ls":
-        return { data: { sessions: [...this.sessions.values()].filter((session) => this.visible(connection, session.owner))
-          .map((session) => ({ ...session.info(), ...this.desk.listing(session) })),
+      case "ls": {
+        const shown = [...this.sessions.values()].filter((session) => this.visible(connection, session.owner));
+        // 지금 앞에 도는 프로그램(웹 목록 아이콘) — 줄마다 tool 칸을 늘 싣는다(null = 터미널 · 칸 없음 = 이 칸 전 holder).
+        const tools = await Promise.all(shown.map((session) => session.frontTool().catch((error: unknown) => {
+          this.log.write({ event: "front_tool_failed", name: session.name, code: errorCode(error), message: errorMessage(error) });
+          return null;
+        })));
+        return { data: { sessions: shown.map((session, index) => ({ ...session.info(), ...this.desk.listing(session), tool: tools[index] ?? null })),
           ended: this.ended.filter((record) => this.visible(connection, record.owner)) } };
+      }
       case "listed-to": {
         // 묶인 세션은 수신처가 아니라 소유자로 끝 기록이 간다 — 수신처를 적지 않는다(05a).
         const wanted = new Set(request.instances.filter((instance) => !this.owned(instance)));

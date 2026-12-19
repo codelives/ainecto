@@ -1,4 +1,4 @@
-import { encodeAgentData } from "./agentPaste";
+import { encodeAgentData, type Sight } from "./agentPaste";
 import { isWellFormedText } from "./mailbox";
 import { TermError } from "./errors";
 import { INPUT_QUEUE_MAX_BYTES, MAIL_MAX_BYTES } from "./limits";
@@ -14,6 +14,22 @@ export const TERM_RULES_VERSION = 1;
 /** 역할에 참여하는 도구 — 작업자는 이 세 단어 중 하나만, 사용자 추가 argv 0개(Ryan 12-17). */
 export const TERM_AGENT_TOOLS = ["claude", "codex", "agy"] as const;
 export type TermAgentTool = (typeof TERM_AGENT_TOOLS)[number];
+
+/** 실행 파일(macOS ps comm · Linux /proc exe)의 마지막 이름이 세 도구 이름 그대로면 그 도구. ★도구 판정은 여기 한 곳(전경 Claude 확인 · 웹 목록 아이콘). */
+export function toolOfExe(exe: string): TermAgentTool | undefined {
+  const base = exe.slice(exe.lastIndexOf("/") + 1);
+  return TERM_AGENT_TOOLS.find((tool) => tool === base);
+}
+
+/**
+ * 지금 앞에 도는 프로그램의 도구(웹 세션 목록의 첫 아이콘 — Ryan 12-19 «지금 앞에 도는 프로그램» 기준) — 전경 그룹 우두머리의 실행 파일로만 본다.
+ * 못 봤거나·우두머리가 이미 끝났거나·세 도구가 아니면(셸 포함) null = 터미널. 시작 명령·화면 제목으로 짐작하지 않는다. 순수 함수.
+ */
+export function toolInFront(sight: Sight): TermAgentTool | null {
+  if (!sight.ok) return null;
+  const leader = sight.group.members.find((member) => member.pid === sight.group.group);
+  return (leader && toolOfExe(leader.exe)) ?? null;
+}
 
 export type TermRole = "main" | "sub";
 
