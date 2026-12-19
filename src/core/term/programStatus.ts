@@ -77,11 +77,6 @@ export class ProgramStatus {
     return this.changes;
   }
 
-  /** 지금 상태를 보고하는 앱이 있나(어느 id 든 기록이 있다) — 처음부터 보고 없는 셸·셸 프롬프트 뒤·앱이 스스로 지운 뒤는 false. */
-  reporting(): boolean {
-    return this.records.size > 0;
-  }
-
   /** 보고하던 앱의 상태를 잃었나 — 처음부터 보고 없는 셸·셸 프롬프트 뒤·앱이 스스로 지운 뒤는 false. */
   lost(): boolean {
     return this.evidenceLost;
