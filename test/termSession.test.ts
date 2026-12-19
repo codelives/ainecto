@@ -11,7 +11,9 @@ import { pasteBytes } from "../src/core/term/keys";
 import { Mailbox } from "../src/core/term/mailbox";
 import { foregroundProcesses, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
 import { TermSession, type AgentInputHold, type SessionSink } from "../src/core/term/session";
-import { AUTO_MODE, CLAUDE_PROMPT, PROBED, claudeIdle, codexIdle } from "./fixtures/fullScreenPrompts";
+import { AUTO_MODE, CLAUDE_PROMPT, PROBED, claudeIdle, codexIdle, paint } from "./fixtures/fullScreenPrompts";
+import { askShot } from "./fixtures/askPrompts";
+import { compute, type ComputeView } from "../src/core/term/compute";
 
 /** 세션 하나를 데몬 없이 직접 — 진짜 PTY + 헤드리스 화면 + 직렬화(설계 2-2·2-3). */
 async function until(check: () => Promise<boolean> | boolean, what: string): Promise<void> {
@@ -911,6 +913,140 @@ describe("TermSession — 작업자 첫 입력(07a)", () => {
     expect(plain.result).toEqual({ result: "not-sent", code: "TERM_AGENT_NOT_FRONT" });
     expect(await plain.got()).toBe("");
     for (const r of [direct, plain]) r.session.kill();
+    await rm(dir, { recursive: true, force: true });
+  }, 30_000);
+});
+
+describe("TermSession — 질문 답(0.21.3 · 단일 질문 창의 직접 입력)", () => {
+  const FAKE_ASK = join(process.cwd(), "test", "fixtures", "fakeAsk.mjs");
+  const DOWN = "\x1b[B";
+  /** 커서가 보이는 화면은 다시 보이게 — 실측 고정본은 보임이 기본값이라 «숨김 뒤 보임»을 싣지 않았다. */
+  const shown = (output: string): string => (output.endsWith("\x1b[?25l") ? output : `${output}\x1b[?25h`);
+  const A = { o1: askShot("A 80x24 first option"), o2: askShot("A second option"), blank: askShot("A answer box blank"), typed: askShot("A typed «1»") };
+  const C = { o1: askShot("C wrapped details first option"), o2: askShot("C second"), blank: askShot("C answer box blank"),
+    typed: askShot("C typed «2. 먼저 설명»") };
+  const shared = { other: askShot("C wrapped details first option"), permission: askShot("D command permission"),
+    done: { output: paint(80, 24, { 0: "⏺ Synthetic answer received." }, [1, 0]) } };
+  type Case = { name: string; set?: "A" | "C"; start?: number | "blank"; answer?: string; variant?: string; draftStart?: true; exe?: string;
+    parts?: string[]; check?: "none" | "stale"; oldCompute?: true };
+  /** 상세 조회를 모르는 옛 계산 모듈 — 인자를 버리고 일반 판정 문자열만 돌려준다. */
+  const OLD_COMPUTE = { module: () => ({ ...compute, inspectPrompt: (view: ComputeView) => compute.inspectPrompt!(view) }),
+    failed: () => undefined };
+
+  /** 가짜 질문 앱 세션 하나 — 전경은 «claude» 실행 파일(exe 로 바꾼다). out = 앱이 받은 바이트. */
+  async function askSession(dir: string, item: Case) {
+    const set = item.set === "C" ? C : A;
+    const frames: Record<string, string> = Object.fromEntries(Object.entries({ ...shared, ...set }).map(([key, shot]) => [key, shown(shot.output)]));
+    if (item.draftStart) frames.o2 = shown(askShot("D draft in the answer box, option focused").output);
+    const out = join(dir, `${item.name}.got`);
+    const config = join(dir, `${item.name}.json`);
+    await writeFile(config, JSON.stringify({ frames, k: 2, start: item.start ?? 1, answer: item.answer ?? "1", variant: item.variant, out }));
+    await writeFile(out, "");
+    const session = await TermSession.start(
+      { name: item.name, cwd: dir, command: [process.execPath, FAKE_ASK, config], env: ENV, createdAt: new Date().toISOString(), cols: 80, rows: 24 },
+      () => undefined, item.oldCompute ? OLD_COMPUTE : undefined, async (pid) => ({ ok: true, rows: [
+        { pid, ppid: 1, pgid: pid, tpgid: pid, started: "T0", startedBy: 0, exe: item.exe ?? "/opt/tool/bin/claude" }] }),
+    );
+    return { session, got: async (): Promise<string> => await readFile(out, "utf8").catch(() => "") };
+  }
+
+  it("성공 — 첫 보기에서 ↓ 두 번(보기 확인 → 빈 편집 확인) → 붙여넣기 한 번 → Enter 한 번 · 이미 빈 편집이면 이동 0회 · 질문이 뜨면 확인 번호가 오르고 Enter 뒤 또 오른다", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-ask-ok-"));
+    const cases: Case[] = [{ name: "first", answer: "1" }, { name: "blank", set: "C", start: "blank", answer: "2. 먼저 설명" }];
+    const started = await Promise.all(cases.map(async (item) => ({ item, ...(await askSession(dir, item)) })));
+    for (const { session } of started) await until(() => session.info().agentState === "blocked", "question report");
+    await sleep(200);
+    for (const { item, session, got } of started) {
+      const seen = session.screenCheck().no;
+      expect(seen, `${item.name} — 질문이 뜨면 번호가 오른다`).toBeGreaterThan(0);
+      await session.submit([item.answer!], { ...ORIGIN, checkNo: seen });
+      const moves = item.start === "blank" ? "" : DOWN + DOWN;
+      const want = `${moves}${pasteBytes(item.answer!, true)}\r`;
+      await until(async () => (await got()).length >= want.length, `${item.name} — bytes`);
+      expect(await got(), item.name).toBe(want);
+      // Enter 를 쓰면 한 번 · 질문이 닫혀 사라지면 또(출력이 나뉘어 오면 판독이 끊길 때마다 한 번 더) — 잠금은 켜지 않는다.
+      await until(() => session.screenCheck().no >= seen + 2, `${item.name} — Enter 뒤·질문이 사라진 뒤 번호`);
+      expect(session.screenCheck().needed, item.name).toBe(false);
+      session.kill();
+    }
+    await rm(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it("이동 뒤 어긋남 — 무반영·두 칸 이동·다른 질문·권한 창 보고는 ↓ 한 번만 쓰고 partial(글·Enter 0) · 붙인 뒤 권한 창이면 Enter 0회 partial · 모두 잠근다", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-ask-stop-"));
+    const cases: (Case & { got: string; moved: boolean })[] = [
+      { name: "stuck", variant: "stuck", got: DOWN, moved: true },
+      { name: "skip", variant: "skip", got: DOWN, moved: true },
+      { name: "swap", variant: "swap", got: DOWN, moved: true },
+      { name: "permission", variant: "permission", got: DOWN, moved: true },
+      { name: "menu-after-paste", variant: "menu-after-paste", got: `${DOWN}${DOWN}${pasteBytes("1", true)}`, moved: false },
+    ];
+    const started = await Promise.all(cases.map(async (item) => ({ item, ...(await askSession(dir, item)) })));
+    for (const { session } of started) await until(() => session.info().agentState === "blocked", "question report");
+    await sleep(200);
+    const results = await Promise.allSettled(started.map(({ session }) => session.submit(["1"], { ...ORIGIN, checkNo: session.screenCheck().no })));
+    await sleep(400);
+    for (const [index, { item, session, got }] of started.entries()) {
+      expect(results[index], item.name).toMatchObject({ status: "rejected", reason: { code: "TERM_SUBMIT_PARTIAL",
+        message: expect.stringContaining(item.moved ? "the text and Enter were not sent" : "The text was typed but Enter was not sent") } });
+      expect(await got(), item.name).toBe(item.got);
+      expect(session.screenCheck().needed, item.name).toBe(true);
+      session.kill();
+    }
+    await rm(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it("첫 키 전 거절(0바이트 · 잠금 없음) — 기존 초안 · 확인 번호 없음 · 낡은 번호 · Claude 가 아닌 전경 · 두 조각 · 여러 줄 · 경로", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-ask-refuse-"));
+    const cases: (Case & { code: string })[] = [
+      { name: "draft", draftStart: true, start: 2, code: "TERM_SUBMIT_DRAFT" },
+      { name: "no-check", check: "none", code: "TERM_SUBMIT_BLOCKED" },
+      { name: "stale", check: "stale", code: "TERM_SCREEN_CHECK" },
+      { name: "not-claude", exe: "/usr/bin/vim", code: "TERM_SUBMIT_BLOCKED" },
+      { name: "two-parts", parts: ["1", "/tmp/00000000-0000-4000-8000-000000000000.png"], code: "TERM_SUBMIT_BLOCKED" },
+      { name: "two-lines", parts: ["a\nb"], code: "TERM_SUBMIT_BLOCKED" },
+      { name: "path", parts: ["/tmp/a.png"], code: "TERM_SUBMIT_BLOCKED" },
+      { name: "old-compute", oldCompute: true, code: "TERM_SUBMIT_UNVERIFIED" },
+    ];
+    const started = await Promise.all(cases.map(async (item) => ({ item, ...(await askSession(dir, item)) })));
+    for (const { session } of started) await until(() => session.info().agentState === "blocked", "question report");
+    await sleep(200);
+    const results = await Promise.allSettled(started.map(({ item, session }) => {
+      const no = session.screenCheck().no;
+      const origin = item.check === "none" ? ORIGIN : { ...ORIGIN, checkNo: item.check === "stale" ? no - 1 : no };
+      return session.submit(item.parts ?? ["1"], origin);
+    }));
+    await sleep(400);
+    for (const [index, { item, session, got }] of started.entries()) {
+      expect(results[index], item.name).toMatchObject({ status: "rejected", reason: { code: item.code } });
+      if (item.code !== "TERM_SCREEN_CHECK") expect((results[index] as PromiseRejectedResult).reason.message, item.name).toContain("Nothing was sent");
+      expect(await got(), item.name).toBe("");
+      expect(session.screenCheck().needed, item.name).toBe(false);
+      session.kill();
+    }
+    await rm(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it("보고 없는 대체 화면(질문 창이 보이지만 OSC 보고 없음)은 일반 보내기도 본문 전 0바이트 거절 · 보고 없는 일반 셸은 지금처럼 본문+Enter", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-ask-unreported-"));
+    const screen = join(dir, "question.screen");
+    await writeFile(screen, askShot("A 80x24 first option").output);
+    const PASTE = pasteBytes("BODY", false);
+    const cases = [
+      { name: "alt-question", script: `cat '${screen}'; cat > OUT`, code: "TERM_SUBMIT_UNVERIFIED", got: "" },
+      { name: "plain-shell", script: "cat > OUT", code: undefined, got: `${PASTE}\r` },
+    ];
+    for (const item of cases) {
+      const out = join(dir, `${item.name}.got`);
+      const session = await TermSession.start({ name: item.name, cwd: dir, command: ["/bin/sh", "-c", `stty raw -echo; ${item.script.replace("OUT", `'${out}'`)}`],
+        env: ENV, createdAt: new Date().toISOString(), cols: 80, rows: 24 }, () => undefined);
+      await sleep(400);
+      const result = await session.submit(["BODY"], { ...ORIGIN, checkNo: session.screenCheck().no }).then(() => undefined, (error: TermError) => error.code);
+      await sleep(400);
+      expect(result, item.name).toBe(item.code);
+      expect(await readFile(out, "utf8").catch(() => ""), item.name).toBe(item.got);
+      session.kill();
+    }
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
 });

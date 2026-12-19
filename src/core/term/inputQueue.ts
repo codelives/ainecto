@@ -27,6 +27,8 @@ import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_QUEUE_MAX_BYTES, INPUT_QUEUE_MAX_ITEM
  *   (입력 큐 설계 «4» 4).
  * - 에이전트 넣기(term 우편함 05b · 설계 05 «5.4 실행자 접점»): 두 쓰기 직전의 비동기 관찰(inspect)을 큐가 같은 항목을 쥔 채 기다린다.
  *   관찰이 끝나면 취소·종료를 다시 보고, 다음 양보 없이 동기 check → write. 본문 전 관찰 실패는 미실행, Enter 전 실패는 partial.
+ * - 질문 답(0.21.3 · 설계 _workspace/astra-dialog-answer-design.md «4»): 본문 전에 방향키를 한 번씩 쓸 수 있다(move). 키마다 반영 대기 → 다 그린 뒤
+ *   관찰·검사를 다시 거친다. 쓴 단계를 건이 기억한다 — 첫 쓰기 전 / 이동만 씀 / 본문 씀. 이동만 쓴 뒤의 거절·끊김·끝은 partial(글·Enter 0회)로 잠근다.
  * 실제 PTY 쓰기와 조건(전경·앱 상태·입력칸)은 세션이 넘긴다 — 이 파일은 순서·취소·잠금만 안다.
  */
 
@@ -44,8 +46,13 @@ export interface UserInput {
   remaining?: number;
   /** check 직전에 기다리는 관찰(에이전트 넣기 — 전경 확인). 그동안 이 건이 줄을 쥔다. 던지면 쓰지 않고 그 오류로 거절한다(미실행 확정). */
   inspect?(): Promise<void>;
-  /** 쓰기 직전에 본다(동기) — 던지면 쓰지 않고 그 오류로 거절한다(미실행 확정). */
-  check?(): void;
+  /** 쓰기 직전에 본다(동기) — 던지면 쓰지 않고 그 오류로 거절한다(미실행 확정 · 이동을 쓴 뒤면 partial). left = 마감까지 남은 ms. */
+  check?(left: number): void;
+  /**
+   * 본문 전 이동(질문 답 — 0.21.3). check 를 통과할 때마다 본문 전에 부른다(동기). 쓸 키가 있으면 그 쓰기를 돌려준다 — 큐가 쓰고(이동만 씀) 반영 대기 →
+   * 다 그린 뒤 inspect·check·move 를 다시 거친다. undefined 면 본문(write)으로 간다. 던지면 쓰지 않는다(이동을 쓴 뒤면 partial).
+   */
+  move?(): (() => void) | undefined;
   /** 보낸 사람이 키를 누른 순간 본 확인 번호(웹 — term 우편함 03). 지금 번호와 다르면 쓰지 않는다. 없으면(로컬·CLI·구형 웹) 보지 않는다. */
   checkNo?: number;
   /** 로컬 터미널(attach)의 날것 입력 — 사람이 화면 앞에 있다. 화면 확인을 풀고 쓴다. */
@@ -74,6 +81,10 @@ interface Pending {
   input: UserInput;
   /** 본문을 썼고 Enter 를 기다린다(웹 사용자 제출) — 그 반영 대기 타이머. */
   enterTimer?: NodeJS.Timeout;
+  /** 방향키를 하나 이상 썼다(질문 답) — 이후의 거절은 partial. */
+  moved?: true;
+  /** 방향키를 쓰고 반영을 기다린다 — 그 타이머. */
+  moveTimer?: NodeJS.Timeout;
   /** 이 단조 시각(performance.now)을 넘기면 쓰지 않는다 — 받은 때 + 남은 응답 기한(그 뒤엔 보낸 쪽이 이미 «응답 없음»으로 끝냈다). */
   deadline: number;
   resolve: () => void;
@@ -163,6 +174,15 @@ export class InputQueue {
     this.host.checkChanged?.();
   }
 
+  /**
+   * 확인 번호만 올린다(잠금은 켜거나 풀지 않는다 — 0.21.3) — 질문 창이 나타나거나 바뀌거나 사라졌고, 질문 답의 Enter 를 썼다.
+   * 그 전 화면을 보고 번호를 달고 온 입력은 쓰지 않는다(웹이 본 질문과 답이 닿을 질문을 묶는다).
+   */
+  renewCheck(): void {
+    this.checkNo += 1;
+    this.host.checkChanged?.();
+  }
+
   /** 입력원(연결)이 끊겼다 — 그 입력원의 미실행분(화면을 기다리던 건 포함)을 쓰지 않고 거절하고, 이후 제출도 거절한다. */
   cancel(source: object): void {
     this.closeSource(source, "its connection closed");
@@ -177,6 +197,9 @@ export class InputQueue {
     if (running?.enterTimer !== undefined) {
       clearTimeout(running.enterTimer);
       running.reject(submitPartial("the session ended"));
+    } else if (running?.moved) {
+      clearTimeout(running.moveTimer);
+      running.reject(submitPartial("the session ended", "moved"));
     } else {
       running?.reject(ended());
     }
@@ -271,9 +294,20 @@ export class InputQueue {
       return;
     }
     try {
-      pending.input.check?.();
+      pending.input.check?.(pending.deadline - performance.now());
     } catch (error) {
       this.fail(pending, error);
+      return;
+    }
+    let move: (() => void) | undefined;
+    try {
+      move = pending.input.move?.();
+    } catch (error) {
+      this.fail(pending, error);
+      return;
+    }
+    if (move) {
+      this.writeMove(pending, move);
       return;
     }
     const enter = pending.input.enter;
@@ -323,8 +357,43 @@ export class InputQueue {
     }, INPUT_REFLECT_WAIT_MS);
   }
 
-  /** 한 건을 못 썼다 — 거절하고, 답이 없는 흐름이면 그 입력원을 닫는다(뒤 조각을 잇지 않는다). */
+  /**
+   * 방향키 한 번(질문 답) — 쓰고 이 건이 줄을 쥔 채 반영 대기 → 다 그린 뒤 관찰 → 다시 쓰기 직전 검사부터({@link writeUser}).
+   * 쓰기가 던지면 unknown · 관찰 실패는 partial(이동만) — 둘 다 화면 확인으로 잠근다.
+   */
+  private writeMove(pending: Pending, move: () => void): void {
+    try {
+      move();
+    } catch (error) {
+      pending.reject(submitUnknown(error));
+      this.needCheck();
+      return;
+    } finally {
+      this.lastWriteAt = performance.now();
+    }
+    pending.moved = true;
+    this.running = pending;
+    pending.moveTimer = setTimeout(() => {
+      void this.host.settled().then(async () => {
+        if (this.running !== pending) return;   // 그 사이 세션 끝·입력원 끊김 — 이미 partial 로 거절했다
+        const seen = pending.input.inspect ? await pending.input.inspect().then(() => undefined, (error: unknown) => ({ error })) : undefined;
+        if (this.running !== pending) return;
+        this.running = undefined;
+        pending.moveTimer = undefined;
+        if (seen) this.fail(pending, seen.error);
+        else this.writeUser(pending);
+        this.drain();
+      });
+    }, INPUT_REFLECT_WAIT_MS);
+  }
+
+  /** 한 건을 못 썼다 — 거절하고, 답이 없는 흐름이면 그 입력원을 닫는다(뒤 조각을 잇지 않는다). 방향키를 쓴 뒤면 partial(이동만)로 잠근다. */
   private fail(pending: Pending, error: unknown): void {
+    if (pending.moved) {
+      pending.reject(submitPartial(error instanceof Error ? error.message : String(error), "moved"));
+      this.needCheck();
+      return;
+    }
     pending.reject(error);
     if (!pending.input.settle) this.closeSource(pending.input.source, "its connection lost earlier input");
   }
@@ -333,11 +402,17 @@ export class InputQueue {
   private closeSource(source: object, why: string): void {
     if (this.closedSources.has(source)) return;
     this.closedSources.add(source);
-    // 본문을 쓴 제출은 끝낸다(받은 한 건은 원래 인스턴스에서 — 입력 큐 설계 «4» 6).
+    // 본문을 쓴 제출은 끝낸다(받은 한 건은 원래 인스턴스에서 — 입력 큐 설계 «4» 6). 방향키만 쓴 질문 답은 새 본문을 시작하지 않고 partial 로 잠근다.
     if (this.running?.input.source === source && this.running.enterTimer === undefined) {
       const running = this.running;
       this.running = undefined;
-      running.reject(inputCancelled(why));
+      if (running.moved) {
+        clearTimeout(running.moveTimer);
+        running.reject(submitPartial(why, "moved"));
+        this.needCheck();
+      } else {
+        running.reject(inputCancelled(why));
+      }
     }
     for (let index = this.user.length - 1; index >= 0; index -= 1) {
       const pending = this.user[index]!;

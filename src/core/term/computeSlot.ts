@@ -104,6 +104,10 @@ export async function runCheck(module: ComputeModule, check: ComputeCheck): Prom
       check.inspect !== undefined
         ? (typeof module.inspectPrompt === "function" ? differs("inspectPrompt", module.inspectPrompt(view), check.inspect) : "the module has no inspectPrompt()")
         : undefined,
+      check.ask !== undefined
+        ? (typeof module.inspectPrompt === "function" ? differs("inspectPrompt(ask)", withoutForm(module.inspectPrompt(view, "ask")), check.ask)
+          : "the module has no inspectPrompt()")
+        : undefined,
     ];
     return problems.find((problem): problem is string => typeof problem === "string");
   } catch (error) {
@@ -111,6 +115,13 @@ export async function runCheck(module: ComputeModule, check: ComputeCheck): Prom
   } finally {
     terminal.dispose();
   }
+}
+
+/** 자기 시험은 질문 관찰의 지문(화면 문구)을 견주지 않는다 — 초점·번호·초안만. */
+function withoutForm(result: unknown): unknown {
+  if (!result || typeof result !== "object" || !("form" in result)) return result;
+  const { form: _form, ...rest } = result;
+  return rest;
 }
 
 function moduleShapeProblem(candidate: unknown): string | undefined {

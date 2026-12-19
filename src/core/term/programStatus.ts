@@ -28,6 +28,11 @@ export const PROGRAM_STATUS_QUERY = "7501;?";
 
 const REPORT_PREFIX = "7501;";
 const REPORTED_STATES: readonly string[] = ["idle", "working", "done", "blocked", "error"];
+/**
+ * 차단 종류 중 «선택 질문»(0.21.3 · 설계 _workspace/astra-dialog-answer-design.md «2» · 12-19 실측 Claude 2.1.353 `state=blocked:…:kind=question`).
+ * 권한·폴더 신뢰는 `kind=permission` 으로 왔다 — 이 값 하나만 웹 답의 후보다(나머지 종류는 모두 지금처럼 닫는다).
+ */
+const QUESTION_KIND = "question";
 
 /** 명세의 상한(«Limits») — 우리가 정한 값이 아니라 명세 문법이다. 시퀀스 4096 바이트에서 머리(ESC ])·끝(ESC \)을 뺀 것이 본문 상한. */
 const SPEC_LIMITS = {
@@ -46,11 +51,14 @@ const VALUE = /^[A-Za-z0-9_.,+/=-]*$/;
 const ID_SEGMENT = /^[A-Za-z0-9_.+-]{1,32}$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
-type Report = { action: "set"; id: string; state: ReportedState } | { action: "clear"; id: string | undefined };
+/** question = state=blocked 이고 kind=question 이 정확히 한 번(누락·중복·다른 종류면 false). */
+type Report = { action: "set"; id: string; state: ReportedState; question: boolean } | { action: "clear"; id: string | undefined };
 
 export class ProgramStatus {
   /** id → 상태. 루트는 "". */
   private readonly records = new Map<string, ReportedState>();
+  /** 지금 «선택 질문»으로 차단 중인 id — 매 보고로 바꾸고 기록이 지워질 때 같이 지운다(msg·title 은 보관하지 않는다). */
+  private readonly questions = new Set<string>();
   /** 상태 판본 — 기록이 실제로 바뀔 때마다 오른다(사용자 제출이 본문과 Enter 사이의 변화를 본다 — term 우편함 03). */
   private changes = 0;
   /** 보고하던 앱의 증거를 리셋·잘림·해석 불가로 잃었다(상태 모름이 «처음부터 보고 없는 셸»이 아니다). 셸 프롬프트·새 보고가 풀어 준다. */
@@ -79,14 +87,28 @@ export class ProgramStatus {
     return this.evidenceLost;
   }
 
+  /**
+   * 웹이 답해도 되는 질문인가(0.21.3) — 루트(id 없음)가 «선택 질문»으로 차단 중이고, 그것이 유일한 기록 중 차단·오류이며, 상태를 잃지 않았다.
+   * 하위가 차단·오류이거나 루트와 하위가 함께 차단이면 아니다. ★집계({@link agentState})는 그대로 blocked 다 — 이 답은 03 질문 경로만 본다.
+   */
+  rootQuestion(): boolean {
+    if (this.evidenceLost || this.records.get("") !== "blocked" || !this.questions.has("")) return false;
+    for (const [id, state] of this.records) {
+      if (id !== "" && (state === "blocked" || state === "error")) return false;
+    }
+    return true;
+  }
+
+  /** 질문 여부도 판본에 든다 — 같은 blocked 안의 질문 → 권한 → 질문 전환도 판본을 올린다. */
   private snapshot(): string {
-    return `${this.evidenceLost}|${[...this.records].map(([id, state]) => `${id}=${state}`).join(",")}`;
+    return `${this.evidenceLost}|${[...this.records].map(([id, state]) => `${id}=${state}${this.questions.has(id) ? "?" : ""}`).join(",")}`;
   }
 
   /** 증거를 버린다 — 보고하던 앱이 있었으면 «상태 상실». */
   private discard(): void {
     if (this.records.size > 0) this.evidenceLost = true;
     this.records.clear();
+    this.questions.clear();
   }
 
   private take(event: BoundaryEvent): string | undefined {
@@ -107,6 +129,7 @@ export class ProgramStatus {
         if (/^133;A(;|$)/.test(event.payload)) {
           // 새 셸 프롬프트 — 앱이 끝나고 셸로 돌아왔다(상태 없는 셸 — 상실이 아니다).
           this.records.clear();
+          this.questions.clear();
           this.evidenceLost = false;
         } else if (event.payload.startsWith(REPORT_PREFIX)) {
           this.apply(parseReport(event.payload.slice(REPORT_PREFIX.length)));
@@ -138,16 +161,20 @@ export class ProgramStatus {
     if (report.action === "clear") {
       if (report.id === undefined) {
         this.records.clear();
+        this.questions.clear();
         return;
       }
       for (const id of [...this.records.keys()]) {
         if (id === report.id || id.startsWith(`${report.id}/`)) {
           this.records.delete(id);
+          this.questions.delete(id);
         }
       }
       return;
     }
     this.records.set(report.id, report.state);
+    if (report.question) this.questions.add(report.id);
+    else this.questions.delete(report.id);
     this.evidenceLost = false;
     if (this.records.size > SPEC_LIMITS.records) {
       this.discard();
@@ -161,12 +188,15 @@ function parseReport(body: string): Report | undefined {
     return undefined;
   }
   const pairs = new Map<string, string>();
+  /** kind 가 몇 번 왔나 — 같은 열쇠는 마지막 값이 이기지만, 질문 판정은 한 번만 온 kind 만 믿는다(모호하면 질문 아님). */
+  let kinds = 0;
   for (const pair of body.split(":")) {
     const equals = pair.indexOf("=");
     const key = pair.slice(0, equals);
     const value = pair.slice(equals + 1);
     if (equals > 0 && KEY.test(key) && key.length <= SPEC_LIMITS.keyBytes && VALUE.test(value)) {
       pairs.set(key, value);
+      if (key === "kind") kinds += 1;
     }
   }
   if (!validText(pairs.get("msg"), SPEC_LIMITS.msg) || !validText(pairs.get("title"), SPEC_LIMITS.title)) {
@@ -183,7 +213,7 @@ function parseReport(body: string): Report | undefined {
   if (state === undefined || !REPORTED_STATES.includes(state)) {
     return undefined;
   }
-  return { action: "set", id: rawId ?? "", state: state as ReportedState };
+  return { action: "set", id: rawId ?? "", state: state as ReportedState, question: state === "blocked" && kinds === 1 && pairs.get("kind") === QUESTION_KIND };
 }
 
 function validId(id: string): boolean {

@@ -1,7 +1,7 @@
 import type { Terminal } from "@xterm/headless";
 import { CLI_VERSION_LABEL } from "../version";
 import { keyBytes, pasteBytes } from "./keys";
-import { fullScreenPromptState } from "./promptBox";
+import { fullScreenPromptState, type AskSight } from "./promptBox";
 import {
   clickCell, lineHash, mouseEncoding, promptState, screenLines, screenView, styledScreen, terminalResetSequence,
   type PromptState, type ReadRange, type ScreenFlags, type StyledScreen,
@@ -54,6 +54,17 @@ export interface ComputeCheck {
   prompt?: PromptState;
   /** {@link ComputeModule.inspectPrompt} 의 기댓값 — 그 함수가 없는 모듈이면 이 시험은 떨어진다. */
   inspect?: PromptState;
+  /** 상세 조회(`inspectPrompt(view, "ask")`)의 기댓값 — 질문 창이면 관찰의 초점·직접 입력 번호·초안(지문은 보지 않는다), 아니면 일반 판정. */
+  ask?: PromptState | Omit<AskSight, "form">;
+}
+
+/**
+ * 입력칸 판정 — 상세 조회 "ask" 를 주면 단일 질문 창의 관찰({@link AskSight})까지(0.21.3 · 웹 답). ★옛 모듈은 인자를 모르고 문자열만 돌려준다 —
+ * 부르는 쪽은 결과 타입으로 가른다(함수가 있다는 것만으로 질문 답을 열지 않는다).
+ */
+export interface InspectPrompt {
+  (view: ComputeView): PromptState;
+  (view: ComputeView, detail: "ask"): PromptState | AskSight;
 }
 
 export interface ComputeModule {
@@ -77,7 +88,7 @@ export interface ComputeModule {
    * 입력칸 판정(0.21.1 웹 보내기 03) — 일반 화면은 {@link prompt} 와 같은 규칙, 대체 화면은 Claude·Codex 가 그린 입력란만 판독(promptBox.ts).
    * ★{@link prompt} 는 대체 화면에서 계속 판정 불가다(옛 holder 호환). 옛 모듈에는 이 함수가 없다 — holder 는 그때 {@link prompt} 로 닫는다.
    */
-  inspectPrompt?(view: ComputeView): PromptState;
+  inspectPrompt?: InspectPrompt;
   checks: readonly ComputeCheck[];
 }
 
@@ -86,6 +97,21 @@ const clickable = (view: ComputeView): boolean => view.terminal.modes.mouseTrack
 
 /** 마우스 추적(1000) 위에 1016(SGR 픽셀) — xterm 내부 인코딩은 픽셀이지만 0.16.3 은 1006 을 보지 않았으므로 X10 휠 바이트(설계 3-3 실측). */
 const X10_WHEEL_UP_80x24 = `\x1b[M${String.fromCharCode(96, 72, 44)}`;
+
+function inspectPrompt(view: ComputeView): PromptState;
+function inspectPrompt(view: ComputeView, detail: "ask"): PromptState | AskSight;
+function inspectPrompt(view: ComputeView, detail?: "ask"): PromptState | AskSight {
+  const screen = styledScreen(view.terminal.buffer.active, view.terminal.rows, { scrollback: false }, view.flags.cursorVisible);
+  if (!alternate(view)) return promptState(screen, false);
+  return detail === "ask"
+    ? fullScreenPromptState(screen, view.terminal.cols, view.terminal.rows, detail)
+    : fullScreenPromptState(screen, view.terminal.cols, view.terminal.rows);
+}
+
+/** 단일 질문 창 자기 시험(12-19 실측 80×24 모양 · 합성 문구) — 선 · 머리 · 질문 · 보기 둘(설명) · 직접 입력 · 빈 줄 · 안내. */
+const askScreen = (cols: number, marked: 1 | 2 | 3, other: string, footer: string, cursor: string): string =>
+  `\x1b[?1049h\x1b[?2004h\x1b[1;1H${"─".repeat(cols)}\r\n  Ask · Pick\r\n\r\n  Pick one?\r\n${marked === 1 ? "  ❯" : "   "} 1. A\r\n       a\r\n${marked === 2 ? "  ❯" : "   "} 2. B\r\n       b\r\n`
+  + `${marked === 3 ? "  ❯" : "   "} \x1b[38;5;242m3. ${other}\x1b[0m\r\n\r\n${footer}${cursor}`;
 
 export const compute: ComputeModule = {
   version: CLI_VERSION_LABEL,
@@ -118,10 +144,7 @@ export const compute: ComputeModule = {
   reset: (view) => terminalResetSequence(view.terminal.modes, alternate(view)),
   prompt: (view) => promptState(
     styledScreen(view.terminal.buffer.active, view.terminal.rows, { scrollback: false }, view.flags.cursorVisible), alternate(view)),
-  inspectPrompt: (view) => {
-    const screen = styledScreen(view.terminal.buffer.active, view.terminal.rows, { scrollback: false }, view.flags.cursorVisible);
-    return alternate(view) ? fullScreenPromptState(screen, view.terminal.cols, view.terminal.rows) : promptState(screen, false);
-  },
+  inspectPrompt,
   checks: [
     {
       name: "plain shell screen",
@@ -173,6 +196,32 @@ export const compute: ComputeModule = {
       output: `\x1b[?1049h\x1b[1;1H❯ 1. Yes\r\n${"─".repeat(40)}\r\n❯\u00a0\r\n${"─".repeat(40)}\r\nstatus\r\n⏵⏵ auto mode on (shift+tab to cycle)\x1b[3;3H`,
       prompt: "unknown",
       inspect: "unknown",
+    },
+    {
+      // 0.21.3 — 단일 질문 창은 일반 판정에서 계속 판정 불가, 상세 조회에서만 관찰(첫 보기 선택 · 커서 숨김).
+      name: "single question (option focus)",
+      cols: 60,
+      rows: 11,
+      output: askScreen(60, 1, "Type something else", "  ↑/↓ to navigate · enter to select · esc to cancel", "\x1b[?25l"),
+      prompt: "unknown",
+      inspect: "unknown",
+      ask: { kind: "ask", other: 3, focus: { at: "option", item: 1 }, draft: false, room: 50 },
+    },
+    {
+      // 직접 입력의 빈 편집 — 선택 표시 · 자리 안내 · 편집 안내 · 커서가 시작점.
+      name: "single question (blank answer)",
+      cols: 80,
+      rows: 11,
+      output: askScreen(80, 3, "Type something else", "  ↑/↓ to navigate · enter to submit · ctrl+g to edit in Vim · esc to cancel", "\x1b[9;8H"),
+      ask: { kind: "ask", other: 3, focus: { at: "blank" }, draft: false, room: 70 },
+    },
+    {
+      // 승인 창(선택 행 · 다른 안내)은 상세 조회에서도 일반 판정 그대로.
+      name: "single question detail on an approval menu",
+      cols: 40,
+      rows: 6,
+      output: "\x1b[?1049h\x1b[1;1H❯ 1. Yes\r\n  2. No\r\n\r\nesc to cancel\x1b[?25l",
+      ask: "unknown",
     },
     {
       name: "full-screen app (cursor keys · bracketed paste · alternate)",

@@ -111,6 +111,26 @@ export type AgentVerdict = { ok: true } | { ok: false; code: string; why: string
  */
 export function evaluateAgentInput(facts: AgentInputFacts): AgentVerdict {
   if (facts.ended) return { ok: false, code: "TERM_SESSION_ENDED", why: "the session ended" };
+  const front = reporterInFront(facts);
+  if (!front.ok) return front;
+  if (facts.troubled) return { ok: false, code: "TERM_SUBMIT_CHANGED", why: "the app asked for an answer or lost its state while this was being checked" };
+  if (facts.state === "blocked") return { ok: false, code: "TERM_SUBMIT_BLOCKED", why: "the app is waiting for an answer" };
+  if (facts.state === "error") return { ok: false, code: "TERM_SUBMIT_APP_ERROR", why: "the app reported an error" };
+  if (facts.state === "unknown" || facts.lost) return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: "the app state could not be confirmed" };
+  return { ok: true };
+}
+
+/**
+ * 보고한 그 프로그램이 지금도 전경인가 — {@link evaluateAgentInput} 의 전경 비교만(05·07 과 03 질문 답이 같이 쓴다 · 0.21.3). 통과면 그 우두머리.
+ * 셸이 전경·신원 없음·우두머리 교체·보고 뒤 합류했을 수 있는 구성원은 거절한다. 순수 함수.
+ */
+export function reporterInFront(facts: Pick<AgentInputFacts, "identity" | "now" | "shellRoot" | "launchRoot"> & {
+  /**
+   * 우두머리의 실행 파일이 그 도구 자신인가(03 질문 답 — Claude). 그렇다면 포장이 없다 — 늦게 든 구성원은 그 도구의 자식이다(launchRoot 와 같은 근거 ·
+   * 12-19 실측: Claude 우두머리 아래 보고 뒤에 든 caffeinate·ps). 없으면 지금처럼 늦게 든 구성원을 거절한다.
+   */
+  toolLeader?: (exe: string) => boolean;
+}): { ok: true; leader: ForegroundId } | { ok: false; code: string; why: string } {
   if (!facts.now.ok) return { ok: false, code: "TERM_AGENT_NOT_FRONT", why: `the program in front could not be seen (${facts.now.reason})` };
   const shell = (sight: ForegroundGroup): boolean => facts.shellRoot !== undefined && sight.members.some((member) => member.pid === facts.shellRoot);
   if (shell(facts.now.group)) return { ok: false, code: "TERM_AGENT_NOT_FRONT", why: "the session's shell is in front, not an agent" };
@@ -128,15 +148,12 @@ export function evaluateAgentInput(facts: AgentInputFacts): AgentVerdict {
   // ★OSC 는 누가 냈는지 모른다 — 보고 뒤에 그룹에 들어왔을 수 있는 구성원(해상도 안 애매함 포함)이 있으면, 보고한 프로그램이 끝나고 같은 그룹의 다른
   //   프로그램(포장 아래 cat 등)이 남았을 수 있다. 우두머리는 그룹을 만든 프로세스라 늦게 든 손님일 수 없다.
   //   ★holder 가 직접 실행한 도구가 우두머리면 포장이 없다 — 늦게 든 구성원은 그 도구의 자식이라 거절하지 않는다(0.21.0 실물: 작업자 첫 제출이 매번 거절될 수 있었다).
-  const late = leader.pid === facts.launchRoot ? undefined : now.members.find((member) => member.pid !== now.group && member.startedBy > reportedAt);
+  const own = leader.pid === facts.launchRoot || facts.toolLeader?.(leader.exe) === true;
+  const late = own ? undefined : now.members.find((member) => member.pid !== now.group && member.startedBy > reportedAt);
   if (late) {
     return { ok: false, code: "TERM_AGENT_NOT_FRONT", why: `process ${late.pid} may have joined the program in front after the app reported, so it cannot be told apart` };
   }
-  if (facts.troubled) return { ok: false, code: "TERM_SUBMIT_CHANGED", why: "the app asked for an answer or lost its state while this was being checked" };
-  if (facts.state === "blocked") return { ok: false, code: "TERM_SUBMIT_BLOCKED", why: "the app is waiting for an answer" };
-  if (facts.state === "error") return { ok: false, code: "TERM_SUBMIT_APP_ERROR", why: "the app reported an error" };
-  if (facts.state === "unknown" || facts.lost) return { ok: false, code: "TERM_SUBMIT_UNVERIFIED", why: "the app state could not be confirmed" };
-  return { ok: true };
+  return { ok: true, leader };
 }
 
 /**

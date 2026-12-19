@@ -1,4 +1,4 @@
-import { AGENT_PASTE_CLOSE, AGENT_PASTE_OPEN, encodeAgentData, evaluateAgentInput, foregroundOf, type AgentInputFacts, type Sight } from "../src/core/term/agentPaste";
+import { AGENT_PASTE_CLOSE, AGENT_PASTE_OPEN, encodeAgentData, evaluateAgentInput, foregroundOf, reporterInFront, type AgentInputFacts, type Sight } from "../src/core/term/agentPaste";
 import { pasteBytes } from "../src/core/term/keys";
 import { parseDarwinProcesses, parseLinuxStat, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
 
@@ -156,6 +156,27 @@ describe("넣기 직전 두 확인(05b) — 전경 에이전트인가 · 권한 
         .toMatchObject({ code: "TERM_AGENT_NOT_FRONT" });
       expect(evaluateAgentInput(facts({ identity, now: { ok: false, reason: "ps failed" }, launchRoot: PTY }))).toMatchObject({ code: "TERM_AGENT_NOT_FRONT" });
       expect(evaluateAgentInput(facts({ identity, now: direct([tool(), child]), launchRoot: PTY, state: "blocked" }))).toMatchObject({ code: "TERM_SUBMIT_BLOCKED" });
+    });
+  });
+
+  /**
+   * 03 질문 답(0.21.3 · 12-19 실측) — 사용자 세션(`zsh -lc "… exec claude"`)의 Claude 는 우두머리가 claude 자신이고 보고 뒤 caffeinate·ps 를 자기 그룹에 둔다.
+   * 우두머리 실행 파일이 그 도구면(toolLeader) 포장이 없으니 늦게 든 구성원은 그 도구의 자식이다. 우두머리가 포장(sh)이면 지금처럼 거절.
+   */
+  describe("우두머리가 그 도구 자신(toolLeader — 03 질문 답)", () => {
+    const claude = (extra: Partial<TtyProcess> = {}): TtyProcess => proc(200, { exe: "/opt/bin/claude", ...extra });
+    const child = proc(301, { ppid: 200, pgid: 200, exe: "caffeinate", startedBy: 10_500 });
+    const isClaude = (exe: string): boolean => exe.endsWith("/claude");
+    const identity = reportedBy(front(probeOf([claude()])));
+
+    it("우두머리가 Claude 면 보고 뒤에 든 자식은 통과(그 우두머리를 돌려준다) · 표지가 없거나 우두머리가 포장이면 지금처럼 거절", () => {
+      expect(reporterInFront({ identity, now: front(probeOf([claude(), child])), toolLeader: isClaude })).toMatchObject({ ok: true, leader: { pid: 200 } });
+      expect(reporterInFront({ identity, now: front(probeOf([claude(), child])) })).toMatchObject({ ok: false, code: "TERM_AGENT_NOT_FRONT" });
+      expect(reporterInFront({ identity: reportedBy(wrapped), toolLeader: isClaude,
+        now: front(probeOf([proc(200, { exe: "sh" }), proc(203, { ppid: 200, pgid: 200, exe: "cat", startedBy: 10_500 })])) }))
+        .toMatchObject({ ok: false, code: "TERM_AGENT_NOT_FRONT" });
+      expect(reporterInFront({ identity, now: front(probeOf([claude({ started: "Fri Dec 18 02:00:00 2026" }), child])), toolLeader: isClaude }), "PID 재사용")
+        .toMatchObject({ ok: false, code: "TERM_AGENT_NOT_FRONT" });
     });
   });
 });

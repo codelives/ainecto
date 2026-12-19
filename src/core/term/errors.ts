@@ -33,9 +33,14 @@ export function inputExpired(): TermError {
 
 /**
  * 웹 사용자 제출(term 우편함 03)이 본문만 들어가고 Enter 는 쓰지 않았다(partial) — 입력칸에 글이 남아 있을 수 있다. 다시 보내지 않는다.
- * 화면을 보고 사람이 직접 제출·삭제한다.
+ * 화면을 보고 사람이 직접 제출·삭제한다. stage "moved" = 질문 답의 방향키만 쓰고 멈췄다(글·Enter 0회 — 같은 코드, 다른 안내).
  */
-export function submitPartial(why: string): TermError {
+export function submitPartial(why: string, stage: "text" | "moved" = "text"): TermError {
+  if (stage === "moved") {
+    // 질문 답(0.21.3) — 방향키만 쓰고 멈췄다: 선택 위치만 바뀌었을 수 있고 글·Enter 는 0회.
+    return new TermError("TERM_SUBMIT_PARTIAL",
+      `The selection on the screen may have moved, but the text and Enter were not sent because ${why}; check the screen before sending again.`);
+  }
   return new TermError("TERM_SUBMIT_PARTIAL", `The text was typed but Enter was not sent because ${why}; check the screen before sending again.`);
 }
 

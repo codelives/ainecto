@@ -481,4 +481,124 @@ describe("term input queue — 에이전트 넣기 한 건(우편함 05b)", () =
     await expect(done).rejects.toMatchObject({ code: "TERM_INPUT_CANCELLED" });
     expect(r.writes).toEqual([]);
   });
+
+  describe("질문 답의 이동 단계(0.21.3)", () => {
+    /** ↓ moves 번 → 본문 → Enter. failAt = 그 번째 검사(1부터 · 첫 검사 = 이동 전)에서 거절. inspectFailAt = 그 번째 이동 뒤 관찰 실패. */
+    function answer(r: ReturnType<typeof rig>, moves: number, options: { failAt?: number; inspectFailAt?: number; moveThrows?: boolean; remaining?: number;
+      source?: object; lefts?: number[] } = {}) {
+      let checks = 0;
+      let moved = 0;
+      let looks = 0;
+      return r.queue.submit({
+        bytes: 1, settle: true, submit: true, source: options.source ?? {}, valid: () => true, checkNo: 0,
+        ...(options.remaining !== undefined ? { remaining: options.remaining } : {}),
+        inspect: async () => {
+          looks += 1;
+          if (looks - 1 === options.inspectFailAt) throw new Error("front changed");
+        },
+        check: (left) => {
+          checks += 1;
+          options.lefts?.push(left);
+          if (checks === options.failAt) throw new Error("did not move as expected");
+        },
+        move: () => (moved < moves ? () => {
+          moved += 1;
+          r.writes.push("↓");
+          if (options.moveThrows) throw new Error("EIO");
+        } : undefined),
+        write: () => r.writes.push("답"),
+        enter: { check: () => undefined, write: () => r.writes.push("⏎") },
+      });
+    }
+    const step = async (r: ReturnType<typeof rig>) => {
+      await r.settle();
+      await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
+      await r.settle();
+    };
+
+    it("성공 — ↓ 한 번마다 반영 대기 뒤 다시 관찰·검사 · 본문 한 번 · Enter 한 번 · 그 사이 온 키는 Enter 뒤 · 검사는 남은 기한을 받는다", async () => {
+      const r = rig();
+      const lefts: number[] = [];
+      const done = answer(r, 2, { lefts });
+      await r.settle();
+      expect(r.writes).toEqual(["↓"]);
+      const raw = r.user("x", false, {});
+      await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS - 1);
+      await r.settle();
+      expect(r.writes, "반영 대기 전에는 다음 키를 쓰지 않는다").toEqual(["↓"]);
+      await vi.advanceTimersByTimeAsync(1);
+      await r.settle();
+      expect(r.writes).toEqual(["↓", "↓"]);
+      await step(r);
+      expect(r.writes).toEqual(["↓", "↓", "답"]);
+      await step(r);
+      await done;
+      await raw;
+      expect(r.writes).toEqual(["↓", "↓", "답", "⏎", "x"]);
+      expect(lefts).toHaveLength(3);
+      expect(lefts[0]!).toBeGreaterThan(lefts[2]!);
+      expect(r.queue.screenCheck()).toEqual({ no: 0, needed: false });
+    });
+
+    it("첫 검사 거절은 미실행(0바이트 · 잠금 없음) · 이동 뒤 검사 거절·관찰 실패는 partial(이동만 — 글·Enter 0) 이고 잠근다", async () => {
+      const first = rig();
+      await Promise.all([expect(answer(first, 2, { failAt: 1 })).rejects.toThrow("did not move as expected"), first.settle()]);
+      expect(first.writes).toEqual([]);
+      expect(first.queue.screenCheck().needed).toBe(false);
+
+      for (const options of [{ failAt: 2 }, { inspectFailAt: 1 }]) {
+        const r = rig();
+        const done = answer(r, 2, options);
+        const waiting = r.user("⏎(B)", true, {});
+        await step(r);
+        await expect(done).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL", message: expect.stringContaining("the text and Enter were not sent") });
+        await expect(waiting).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+        expect(r.writes, JSON.stringify(options)).toEqual(["↓"]);
+        expect(r.queue.screenCheck(), JSON.stringify(options)).toEqual({ no: 1, needed: true });
+      }
+    });
+
+    it("이동 쓰기가 던지면 unknown 잠금 · 이동 중 세션 끝·보낸 연결 끊김·기한 지남은 새 본문 없이 partial(이동만)", async () => {
+      const thrown = rig();
+      const failed = answer(thrown, 1, { moveThrows: true });
+      await thrown.settle();
+      await expect(failed).rejects.toMatchObject({ code: "TERM_SUBMIT_UNKNOWN" });
+      expect(thrown.queue.screenCheck().needed).toBe(true);
+
+      const ended = rig();
+      const cut = answer(ended, 2);
+      await ended.settle();
+      ended.queue.close();
+      await expect(cut).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL", message: expect.stringContaining("the text and Enter were not sent") });
+      await step(ended);
+      expect(ended.writes).toEqual(["↓"]);
+
+      const source = {};
+      const gone = rig();
+      const lost = answer(gone, 2, { source });
+      await gone.settle();
+      gone.queue.cancel(source);
+      await expect(lost).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
+      expect(gone.queue.screenCheck().needed).toBe(true);
+      await step(gone);
+      expect(gone.writes).toEqual(["↓"]);
+
+      const late = rig();
+      const expired = answer(late, 2, { remaining: INPUT_REFLECT_WAIT_MS / 2 });
+      await step(late);
+      await expect(expired).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
+      expect(late.writes).toEqual(["↓"]);
+    });
+
+    it("확인 번호(renewCheck) — 잠그지 않고 번호만 올린다 · 이동 중 번호가 바뀌면 다음 단계에서 partial(이동만)", async () => {
+      const r = rig();
+      const done = answer(r, 2);
+      await r.settle();
+      r.queue.renewCheck();
+      expect(r.queue.screenCheck()).toEqual({ no: 1, needed: false });
+      await step(r);
+      await expect(done).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
+      expect(r.writes).toEqual(["↓"]);
+    });
+  });
 });

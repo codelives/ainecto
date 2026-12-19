@@ -592,10 +592,9 @@ class Holder {
         const session = this.session(connection, request.name, request.instance);
         const range = { scrollback: request.scrollback, lines: request.lines };
         if (request.styles) {
-          const screen = await session.readStyled(range, connection);
+          const { screen, modes, check } = await session.readStyled(range, connection);
           const mail = request.channel === undefined ? undefined : this.mailFor(connection, session, request.channel);
-          return { data: { name: request.name, instance: session.instance, ...screen, modes: await session.modes(), check: session.screenCheck(),
-            ...(mail ? { mail } : {}) } };
+          return { data: { name: request.name, instance: session.instance, ...screen, modes, check, ...(mail ? { mail } : {}) } };
         }
         const lines = await session.read(range, connection);
         return { data: { name: request.name, instance: session.instance, lines, modes: await session.modes() } };

@@ -150,4 +150,53 @@ describe("term program status — 상한을 넘어 잘린 보고", () => {
     expect(wire.status.lost(), "해석 불가 보고").toBe(true);
     expect(new ProgramStatus().lost(), "처음부터 보고 없는 셸").toBe(false);
   });
+
+  it("질문 답 후보(0.21.3) — 루트의 blocked + kind=question 한 번만 · 하위 질문·하위 차단/오류 동반·다른 종류·kind 누락/중복·상실·clear·셸 복귀는 아니다", () => {
+    const wire = boundary();
+    wire.push(report("state=blocked:app=claude-code:kind=question:msg=UGljaw"));
+    expect(wire.status.rootQuestion()).toBe(true);
+    expect(wire.status.agentState(), "집계는 그대로 blocked").toBe("blocked");
+    for (const body of ["state=blocked:kind=permission", "state=blocked", "state=blocked:kind=question:kind=question", "state=blocked:kind=Question",
+      "state=working:kind=question"]) {
+      const other = boundary();
+      other.push(report(body));
+      expect(other.status.rootQuestion(), body).toBe(false);
+    }
+    // 루트 idle + 하위 질문 · 루트 질문 + 하위 blocked/error.
+    const child = boundary();
+    child.push(report("state=idle"));
+    child.push(report("state=blocked:kind=question:id=sub"));
+    expect(child.status.rootQuestion()).toBe(false);
+    for (const state of ["blocked:kind=permission", "error"]) {
+      const both = boundary();
+      both.push(report("state=blocked:kind=question"));
+      both.push(report(`state=${state}:id=sub`));
+      expect(both.status.rootQuestion(), state).toBe(false);
+    }
+    const idleChild = boundary();
+    idleChild.push(report("state=blocked:kind=question"));
+    idleChild.push(report("state=working:id=sub"));
+    expect(idleChild.status.rootQuestion(), "하위 working 은 막지 않는다").toBe(true);
+    // 잘림·리셋·clear·셸 프롬프트는 질문을 버린다.
+    for (const end of ["\x1b]7501;state=blocked:kind=question:msg=" + "A".repeat(5000) + "\x07", "\x1bc", report("state=clear"), "\x1b]133;A\x07"]) {
+      const gone = boundary();
+      gone.push(report("state=blocked:kind=question"));
+      gone.push(end);
+      expect(gone.status.rootQuestion()).toBe(false);
+    }
+  });
+
+  it("질문 판본(0.21.3) — 같은 blocked 안의 질문 → 권한 → 질문 전환도 판본이 오른다 · 같은 보고 되풀이는 그대로", () => {
+    const wire = boundary();
+    wire.push(report("state=blocked:kind=question"));
+    const first = wire.status.revision();
+    wire.push(report("state=blocked:kind=question:msg=QQ"));
+    expect(wire.status.revision()).toBe(first);
+    wire.push(report("state=blocked:kind=permission"));
+    expect(wire.status.revision()).toBe(first + 1);
+    expect(wire.status.rootQuestion()).toBe(false);
+    wire.push(report("state=blocked:kind=question"));
+    expect(wire.status.revision()).toBe(first + 2);
+    expect(wire.status.rootQuestion()).toBe(true);
+  });
 });

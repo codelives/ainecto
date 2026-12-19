@@ -5,6 +5,7 @@ import {
   AUTO_MODE, CLAUDE_PROMPT, CODEX_BLANK, DESIGNATED, SUGGESTION, WORKING_MODE, WORKING_PROMPT, claudeDone, claudeIdle, claudeRule, claudeWorking,
   codexIdle, codexRule, codexShortcuts, paint, PROBED, teamRule, teammatesRule,
 } from "./fixtures/fullScreenPrompts";
+import { ASK_PROBED, askShot, type AskShot } from "./fixtures/askPrompts";
 
 /** 고정본 한 장을 그려 새 판독(inspectPrompt)과 옛 판독(prompt)을 함께 돌려준다. */
 async function judge(cols: number, rows: number, output: string): Promise<{ inspect: string; prompt: string }> {
@@ -109,5 +110,71 @@ describe("전체 화면 입력란 판독(0.21.1 웹 보내기 03)", () => {
     ] as const) {
       expect(await judge(40, 10, output)).toEqual({ inspect: expected, prompt: expected });
     }
+  });
+});
+
+describe("단일 질문 창 판독(0.21.3 · FORMS.claude.askOne · 12-19 실측)", () => {
+  /** 상세 조회(ask) — 질문 관찰이면 지문을 뺀 초점·번호·초안, 아니면 일반 판정 문자열. 지문은 따로 돌려준다. */
+  async function ask(cols: number, rows: number, output: string): Promise<{ general: string; seen: unknown; form?: string }> {
+    const terminal = new headless.Terminal({ cols, rows, allowProposedApi: true });
+    const flags = trackScreenFlags(terminal);
+    await new Promise<void>((resolve) => terminal.write(output, resolve));
+    const view = { terminal, flags };
+    const general = compute.inspectPrompt!(view);
+    const result = compute.inspectPrompt!(view, "ask");
+    terminal.dispose();
+    if (typeof result === "string") return { general, seen: result };
+    const { form, ...rest } = result;
+    return { general, seen: rest, form };
+  }
+  const expectedOf = (shot: AskShot): unknown => {
+    if (shot.expected === "unknown") return "unknown";
+    const other = shot.name.startsWith("B") ? 5 : 3;
+    const room = shot.cols - 10;
+    if (shot.expected === "draft") return expect.objectContaining({ kind: "ask", other, draft: true, room });
+    return { kind: "ask", other, focus: shot.expected, draft: shot.expected.at === "typed", room };
+  };
+
+  it("실측 22장 — 일반 판정은 모두 판정 불가(지금과 같다) · 상세 조회는 보기 순번·빈 편집·글 있는 편집·초안을 정확히 · 거절 대조 6장은 판정 불가", async () => {
+    for (const shot of ASK_PROBED) {
+      const { general, seen } = await ask(shot.cols, shot.rows, shot.output);
+      expect(general, shot.name).toBe("unknown");
+      expect(seen, shot.name).toEqual(expectedOf(shot));
+    }
+  });
+
+  it("같은 질문의 ↓·편집은 지문이 같고, 다른 질문은 지문이 다르다", async () => {
+    const forms = async (prefix: string): Promise<Set<string | undefined>> => new Set(await Promise.all(ASK_PROBED.filter((shot) => shot.name.startsWith(prefix)
+      && typeof shot.expected === "object").map(async (shot) => (await ask(shot.cols, shot.rows, shot.output)).form)));
+    const [a, b, c] = [await forms("A "), await forms("B "), await forms("C ")];
+    for (const set of [a, b, c]) expect(set.size).toBe(1);
+    expect(new Set([...a, ...b, ...c]).size).toBe(3);
+  });
+
+  it("가짜·변형 — 안내·머리·번호·선택 표시·빈 줄·커서·자리 안내 속성·체크박스·창 밖 메뉴·남은 입력란·역상이 하나라도 어긋나면 판정 불가", async () => {
+    const base = askShot("A 80x24 first option");
+    const blank = askShot("A answer box blank");
+    const seen = async (output: string): Promise<unknown> => (await ask(80, 24, output)).seen;
+    expect(await seen(base.output)).toMatchObject({ kind: "ask" });
+    const variants: [string, string][] = [
+      ["안내 문구 변형", base.output.replace("enter to select", "Enter to select")],
+      ["여러 질문 탭 머리", base.output.replace("Ask\x1b[0m\x1b[38;2;95;95;95m · \x1b[0mPick", "Ask\x1b[0m  Pick   Tone   Submit")],
+      ["번호 건너뜀", base.output.replace("2.\x1b[0m Beta", "4.\x1b[0m Beta")],
+      ["선택 표시 둘", base.output.replace("    \x1b[38;2;95;95;95m2.", "  ❯ \x1b[38;2;95;95;95m2.")],
+      ["체크박스 보기", base.output.replace("2.\x1b[0m Beta", "2.\x1b[0m [ ] Beta")],
+      ["창 위 승인 선택 행", base.output.replace("⏺ Synthetic history line.", "❯ 1. Yes")],
+      ["창 위 취소 안내", base.output.replace("⏺ Synthetic history line.", "Esc to cancel")],
+      ["창 위 남은 입력란", base.output.replace("⏺ Synthetic history line.", "❯\u00a0")],
+      ["보기 행 역상", base.output.replace("Beta", "\x1b[7mBeta\x1b[0m")],
+      ["보기 선택인데 커서가 보임", base.output.replace("\x1b[?25l", "")],
+      ["빈 편집인데 커서가 시작점이 아님", blank.output.replace("\x1b[22;8H", "\x1b[22;9H")],
+      ["안내 위 빈 줄에 글(잘린 창)", `${base.output}\x1b[23;1H  +2 more options\x1b[?25l`],
+    ];
+    for (const [name, output] of variants) {
+      expect(output !== base.output && output !== blank.output, `${name} — 변형이 들어갔다`).toBe(true);
+      expect(await seen(output), name).toBe("unknown");
+    }
+    // 자리 안내가 번호와 다른 속성(기본 글자)이면 사용자가 친 글 — 초안.
+    expect(await seen(base.output.replace("3. Type something else\x1b[0m", "3.\x1b[0m Type something else"))).toMatchObject({ kind: "ask", draft: true });
   });
 });
