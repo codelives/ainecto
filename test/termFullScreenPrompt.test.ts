@@ -92,6 +92,15 @@ describe("전체 화면 입력란 판독(0.21.1 웹 보내기 03)", () => {
     }
   });
 
+  it("12-19 실측(Claude 2.1.353 · 151×90) — 순환 안내 뒤 « · » 항목(작업 중)은 빈칸 · 모르는 항목·모드만 홀로·순환 안내 뒤 다른 글은 판정 불가", async () => {
+    expect(await claude(claudeIdle("⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt"))).toBe("blank");
+    expect(await inspect(151, 90, paint(151, 90, { 85: claudeRule(151), 86: CLAUDE_PROMPT, 87: claudeRule(151), 88: "  model-x · 0% · /work",
+      89: "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt" }, [86, 2]))).toBe("blank");
+    expect(await claude(claudeIdle("⏵⏵ auto mode on (shift+tab to cycle) · press any key"))).toBe("unknown");
+    expect(await claude(claudeIdle("⏵⏵ auto mode on (shift+tab to cycle)x"))).toBe("unknown");
+    expect(await claude(claudeIdle("⏵⏵ auto mode on"))).toBe("unknown");
+  });
+
   it("P0 — Claude 완성 목록(`@` 항목 · `/` 선택 행)이 입력란 위에 뜨면 하단이 정상이어도 판정 불가(고치기 전 초안 = 본문 뒤 Enter 허용)", async () => {
     const mention = { 16: "    + alpha.txt", 17: "    + beta.md", 18: "    * sample-agent (agent)        Synthetic description" };
     const slash = { 17: "  ❯ /sample-skill                   Synthetic description", 18: "    /other-skill                    Another description" };

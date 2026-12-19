@@ -268,9 +268,12 @@ function modeLine(text: string): boolean {
   const mode = FORMS.claude.modes.find((name) => text.startsWith(name));
   if (mode === undefined) return false;
   const rest = text.slice(mode.length);
-  if (rest === ` ${FORMS.claude.cycle}`) return true;
-  if (!rest.startsWith(FORMS.claude.separator)) return false;
-  return rest.slice(FORMS.claude.separator.length).split(FORMS.claude.separator)
+  // 순환 안내 뒤에도 « · » 항목이 붙는다(12-19 실측 Claude 2.1.353 작업 중 `(shift+tab to cycle) · esc to interrupt`). 모드만 홀로는 아니다.
+  const cycled = rest.startsWith(` ${FORMS.claude.cycle}`);
+  const items = cycled ? rest.slice(FORMS.claude.cycle.length + 1) : rest;
+  if (items === "") return cycled;
+  if (!items.startsWith(FORMS.claude.separator)) return false;
+  return items.slice(FORMS.claude.separator.length).split(FORMS.claude.separator)
     .every((item) => FORMS.claude.items.some((pattern) => pattern.test(item)));
 }
 
