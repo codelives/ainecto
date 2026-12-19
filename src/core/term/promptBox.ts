@@ -12,7 +12,11 @@ const FORMS = {
     prompt: "❯\u00A0",
     /** 위 선의 팀원 안내 — 좌우에 선이 남고 가운데 문구는 정확히 한 번(숫자 길이·선 길이는 화면 폭으로 본다). */
     teammates: /^(─+) View teammates: `tmux -L claude-swarm-\d+ a` (─+)$/,
-    modes: ["⏵⏵ auto mode on", "⏵⏵ bypass permissions on"],
+    /**
+     * 권한 모드 → 뒤에 아무것도 없을 때 홀로 서는가. auto·bypass 는 홀로면 늘 순환 안내를 그리고, manual(`--permission-mode default`)은
+     * 안내 없이 모드만 그린다(12-19 실측 Claude 2.1.353 · Ryan 결재 «더한다»).
+     */
+    modes: { "⏵⏵ auto mode on": false, "⏵⏵ bypass permissions on": false, "⏸ manual mode on": true } as Readonly<Record<string, boolean>>,
     cycle: "(shift+tab to cycle)",
     /** 모드 줄의 « · » 뒤 항목은 내용을 보지 않는다(Ryan 12-19 «앞부분만 보기» — Claude 가 판마다 항목을 바꾼다: `N shell(s)`·`← for agents`…). */
     separator: " · ",
@@ -264,13 +268,13 @@ function claudeFooter(screen: StyledScreen, from: number, rows: number): boolean
 }
 
 function modeLine(text: string): boolean {
-  const mode = FORMS.claude.modes.find((name) => text.startsWith(name));
+  const mode = Object.keys(FORMS.claude.modes).find((name) => text.startsWith(name));
   if (mode === undefined) return false;
   const rest = text.slice(mode.length);
-  // 앞부분만 본다 — 모드 · 순환 안내(있으면 하나) 뒤는 끝이거나 « · » 와 아무 항목. 모드만 홀로는 아니다.
+  // 앞부분만 본다 — 모드 · 순환 안내(있으면 하나) 뒤는 끝이거나 « · » 와 아무 항목. 모드만 홀로는 그렇게 그리는 모드(manual)만.
   const cycled = rest.startsWith(` ${FORMS.claude.cycle}`);
   const items = cycled ? rest.slice(FORMS.claude.cycle.length + 1) : rest;
-  if (items === "") return cycled;
+  if (items === "") return cycled || FORMS.claude.modes[mode] === true;
   return items.startsWith(FORMS.claude.separator) && items.length > FORMS.claude.separator.length;
 }
 

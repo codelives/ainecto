@@ -115,6 +115,19 @@ describe("전체 화면 입력란 판독(0.21.1 웹 보내기 03)", () => {
     }
   });
 
+  it("12-19 실측 기본 권한 모드(manual) — 홀로·뒤 항목 있음은 빈칸 · 글이 들면 초안 · 순환 안내 없는 다른 모드 홀로와 plan·accept edits 는 판정 불가", async () => {
+    for (const mode of ["⏸ manual mode on", "⏸ manual mode on · ← for agents", "⏸ manual mode on · 1 shell · ↓ to manage"]) {
+      expect(await claude(claudeIdle(mode)), mode).toBe("blank");
+      expect(await claude(claudeIdle(mode, {}, `${CLAUDE_PROMPT}BODY`, 6)), mode).toBe("draft");
+    }
+    expect(await inspect(151, 90, paint(151, 90, { 85: claudeRule(151), 86: CLAUDE_PROMPT, 87: claudeRule(151), 88: "  model-x · 0% · /work",
+      89: "  ⏸ manual mode on" }, [86, 2]))).toBe("blank");
+    for (const mode of ["⏵⏵ bypass permissions on", "⏸ plan mode on (shift+tab to cycle)", "⏵⏵ accept edits on (shift+tab to cycle)", "⏸ manual mode onward",
+      "⏸ manual mode on ·"]) {
+      expect(await claude(claudeIdle(mode)), mode).toBe("unknown");
+    }
+  });
+
   it("P0 — Claude 완성 목록(`@` 항목 · `/` 선택 행)이 입력란 위에 뜨면 하단이 정상이어도 판정 불가(고치기 전 초안 = 본문 뒤 Enter 허용)", async () => {
     const mention = { 16: "    + alpha.txt", 17: "    + beta.md", 18: "    * sample-agent (agent)        Synthetic description" };
     const slash = { 17: "  ❯ /sample-skill                   Synthetic description", 18: "    /other-skill                    Another description" };
