@@ -50,14 +50,6 @@ export function submitUnknown(error: unknown): TermError {
   return new TermError("TERM_SUBMIT_UNKNOWN", `Writing the submit failed (${why}); it may already be on the screen. Check the screen before sending again.`);
 }
 
-/**
- * 화면 확인이 필요하다(term 우편함 03 · 입력 큐 설계 «3.4») — 앞선 제출이 partial·unknown 으로 끝나 이 세션은 사람이 화면을 볼 때까지
- * 원격·자동 입력을 쓰지 않는다. 또는 확인 전에 누른 늦은 키다(확인 번호가 다르다). 이 입력은 쓰지 않았다.
- */
-export function screenCheck(why: string): TermError {
-  return new TermError("TERM_SCREEN_CHECK", `This input was not written because ${why}; look at the screen first. Nothing was sent.`);
-}
-
 /** 데몬이 없을 때(또는 그 세션이 목록에 없을 때)의 «그런 세션 없음». */
 export function noSession(name: string): TermError {
   return new TermError("TERM_NO_SESSION", `No session named "${name}" (no term sessions are running).`);

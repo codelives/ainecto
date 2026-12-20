@@ -644,10 +644,6 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         }
       },
       applyWatching,
-      holderChecks: async () => {
-        if (holderSubmit === undefined) holderSubmit = await holderSubmits(deps);
-        return holderSubmit;
-      },
       mailOn,
     });
     let reopens = 0;
@@ -1009,8 +1005,6 @@ interface RunnerHooks {
   /** 세션 크기가 바뀌었다(데몬 set-size 의 적용값) — 그 세션을 보는 모든 화면 루프에. */
   resized(session: string, size: { cols: number; rows: number }): void;
   applyWatching(): Promise<void>;
-  /** 지금 holder 가 화면 확인(submit·unlock)을 아나 — 그러면 번호 없는 구형 웹 입력을 번호 0 으로 싣는다(재확인 P0-2). */
-  holderChecks(): Promise<boolean>;
   /** 이 링크가 웹 우편 조작을 쓰나(05c — 서버·holder·주체·거절 여부를 모두 본 값). 아니면 우편 명령은 데몬에 넘기지 않는다. */
   mailOn(): boolean;
 }
@@ -1074,8 +1068,8 @@ class CommandRunner {
       case "command":
         if (outcome.command.kind === "device") await this.device(wire, outcome.command, outcome.browser);
         else if (outcome.command.kind === "image") await this.image(wire, outcome.command);
-        else if (outcome.command.kind === "submit") await this.submit(wire, outcome.command, outcome.browser, polledAt);
-        else if (outcome.command.kind === "mail") await this.mail(wire, outcome.command, outcome.browser, polledAt);
+        else if (outcome.command.kind === "submit") await this.submit(wire, outcome.command, polledAt);
+        else if (outcome.command.kind === "mail") await this.mail(wire, outcome.command, polledAt);
         else await this.execute(wire, outcome.command, outcome.browser);
         return;
     }
@@ -1130,11 +1124,10 @@ class CommandRunner {
 
   /**
    * 웹 사용자 제출 한 건(term 우편함 03) — 데몬 submit 한 번. 답 result {outcome}(봉인 안 — 바깥 code 는 허용 목록만):
-   * written · not-sent(holder·PC 가 쓰기 전에 거절 — 확정 미실행) 은 실행 확인 지점을 올린다. partial·unknown(이미 들어갔을 수 있다)은 올리지 않고
-   * 답을 보낸 뒤 채널을 닫는다 — 뒤 번호가 건너뛰지 않게(입력 큐 설계 «4 실행 확인»). ★어느 쪽도 다시 보내지 않는다. 로그는 조각 수·바이트 수만.
+   * written · not-sent(holder·PC 가 쓰기 전에 거절 — 확정 미실행) · partial·unknown(이미 들어갔을 수 있다). 결과는 봉인 답이 웹에 알리고, 어느 결과든
+   * 답 뒤 실행 확인 지점을 올린다 — 채널은 닫지 않는다(0.21.6). ★어느 쪽도 다시 보내지 않는다. 로그는 조각 수·바이트 수만.
    */
-  private async submit(wire: WireCommand, command: Extract<ChannelCommand, { kind: "submit" }>, browser: ChannelBrowser,
-    polledAt: number): Promise<void> {
+  private async submit(wire: WireCommand, command: Extract<ChannelCommand, { kind: "submit" }>, polledAt: number): Promise<void> {
     this.deps.log.write({ event: "remote_command", type: "submit", channelId: wire.channelId, n: wire.n, session: command.session, opId: command.opId,
       ...(wire.requestId ? { requestId: wire.requestId } : {}), parts: command.parts.length,
       bytes: command.parts.reduce((sum, part) => sum + Buffer.byteLength(part, "utf8"), 0) });
@@ -1151,24 +1144,21 @@ class CommandRunner {
     } else {
       try {
         checked(await this.control.request({ op: "submit", name: command.session, parts: command.parts, instance: command.instance,
-          ...checkOf(command, await this.hooks.holderChecks()), ...(deadline !== undefined ? { deadline } : {}) }));
+          ...(deadline !== undefined ? { deadline } : {}) }));
       } catch (error) {
         failure = { code: errorCode(error), message: error instanceof Error ? error.message : String(error) };
         this.deps.log.write({ event: "remote_daemon_error", op: "submit", session: command.session, code: failure.code });
       }
     }
-    const outcome = submitOutcome(failure?.code);
-    const settled = outcome === "written" || outcome === "not-sent";
-    await this.reply(wire, "submit", command.session, command.opId, failure, { outcome }, settled);
-    if (!settled) await this.hooks.closeChannel(wire.channelId, "COMMAND_FAILED", browser);
+    await this.reply(wire, "submit", command.session, command.opId, failure, { outcome: submitOutcome(failure?.code) }, true);
   }
 
   /**
-   * 웹 우편 조작 한 건(term 우편함 05c · 설계 «6.1·7.3») — 데몬 mail-action 한 번(표·판·확인 번호는 holder 가 그 자리에서 본다). 답은 계약 E 봉인 본문.
-   * submitted·dropped·stale·not-sent(결과 확정)는 실행 확인 지점을 올린다. partial·unknown 은 올리지 않고 답을 보낸 뒤 채널을 닫는다(submit 과 같다).
+   * 웹 우편 조작 한 건(term 우편함 05c · 설계 «6.1·7.3») — 데몬 mail-action 한 번(표·판은 holder 가 그 자리에서 본다). 답은 계약 E 봉인 본문.
+   * 결과(submitted·dropped·stale·not-sent·partial·unknown)는 봉인 답이 알리고, 어느 결과든 답 뒤 실행 확인 지점을 올린다 — 채널은 닫지 않는다(submit 과 같다).
    * ★다시 보내지 않는다 — 답을 못 받았으면 unknown(같은 opId 의 두 번째 실행은 holder 표 소비가 막는다). 로그에 본문 없음.
    */
-  private async mail(wire: WireCommand, command: Extract<ChannelCommand, { kind: "mail" }>, browser: ChannelBrowser, polledAt: number): Promise<void> {
+  private async mail(wire: WireCommand, command: Extract<ChannelCommand, { kind: "mail" }>, polledAt: number): Promise<void> {
     this.deps.log.write({ event: "remote_command", type: "mail", channelId: wire.channelId, n: wire.n, session: command.session, opId: command.opId,
       ...(wire.requestId ? { requestId: wire.requestId } : {}) });
     const deadline = wire.answerMs === undefined ? undefined : polledAt + wire.answerMs;
@@ -1197,11 +1187,9 @@ class CommandRunner {
         this.deps.log.write({ event: "remote_daemon_error", op: "mail-action", session: command.session, code });
       }
     }
-    const settled = result.outcome !== "partial" && result.outcome !== "unknown";
     const body = mailAnswer({ opId: command.opId, session: command.session, instance: command.instance, n: wire.n }, result);
     const ok = body.ok === true;
-    await this.sendResult(wire, "mail", command.session, command.opId, body, ok, ok ? undefined : code ?? result.outcome, settled);
-    if (!settled) await this.hooks.closeChannel(wire.channelId, "COMMAND_FAILED", browser);
+    await this.sendResult(wire, "mail", command.session, command.opId, body, ok, ok ? undefined : code ?? result.outcome, true);
   }
 
   /**
@@ -1276,15 +1264,12 @@ class CommandRunner {
       }
     }
     const crud = command.kind === "create" || command.kind === "kill" || command.kind === "label";
-    // 확인 풀기의 번호 어긋남(다른 탭이 먼저 풀었거나 잠금이 아님)은 쓰지 않은 채 끝난 것이 확정 — 채널을 닫지 않는다.
-    const harmless = command.kind === "unlock" && failure?.code === "TERM_SCREEN_CHECK";
-    if (failure && !harmless && (!crud || resultUnknown(failure.code))) {
-      // 답 없는 명령이 거절됐다 — 실행 확인 지점을 올리지 않고 채널을 닫는다(결번과 같은 처리 — A6).
-      // ★만들기·끄기·label 도 결과를 모르면(데몬이 답 전에 끊김·시간 초과) 거절로 답하지 않는다 — 웹이 다시 보내 두 번 실행되지 않게
-      //   (설계 4절 규칙 3 · 실제 거절 답만 확정 거절). 웹은 답 기한으로 «결과 미확정»을 본다.
-      this.logResult(wire, command.kind, session, false, failure.code);
-      await this.hooks.closeChannel(wire.channelId, failure.code === "SESSION_REPLACED" ? "SESSION_REPLACED"
-        : failure.code === "REMOTE_OFF" ? "REMOTE_OFF" : "COMMAND_FAILED", browser);
+    // ★명령 한 건의 실패는 그 명령의 결과일 뿐 — 채널을 닫지 않는다(0.21.6 · Ryan 12-20: 휠 한 번의 거절로 채널이 닫혀 «실행됐는지 모르는 입력
+    //   7건»이 떴다). 닫는 것은 채널로 더 할 일이 없을 때뿐 — 원격이 꺼졌거나(REMOTE_OFF) 웹이 겨눈 세션이 바뀌었다(SESSION_REPLACED · 웹이 다시 연다).
+    const code = crud ? undefined : failure?.code;
+    if (code === "SESSION_REPLACED" || code === "REMOTE_OFF") {
+      this.logResult(wire, command.kind, session, false, code);
+      await this.hooks.closeChannel(wire.channelId, code, browser);
       return;
     }
     if (command.kind === "create" && !failure) {
@@ -1292,7 +1277,12 @@ class CommandRunner {
       void this.deps.notifier.notify({ kind: command.command !== undefined && command.command.trim() !== "" ? "command" : "shell",
         keyId: browser.keyId, browserName: browser.name });
     }
-    if (crud && !(await this.answer(wire, command, applied, failure))) return;   // 봉인 못 함 — 채널을 닫았다
+    // 만들기·끄기·label 의 결과를 모르면(데몬이 답 전에 끊김·시간 초과) 거절로 답하지 않는다 — 웹이 다시 보내 두 번 실행되지 않게
+    // (설계 4절 규칙 3 · 실제 거절 답만 확정 거절). 웹은 답 기한으로 «결과 미확정»을 본다.
+    const answers = crud && !(failure && resultUnknown(failure.code));
+    if (answers && !(await this.answer(wire, command, applied, failure))) return;   // 봉인 못 함 — 채널을 닫았다
+    // 실행 확인 지점은 처리한 명령마다 넘긴다(실패도) — 한 건이 멈춰 세우면 뒤 입력이 모두 «미확인»으로 남는다. 답 없는 명령(input·key·resize)의
+    // 실패는 웹에 따로 가지 않는다 — 결과 줄(code)에만 남는다.
     const raised = this.book.executed(wire.channelId, wire.n);
     this.logResult(wire, command.kind, session, failure === undefined, failure?.code, raised ? wire.n : undefined);
     if (raised) this.hooks.refreshChannel(wire.channelId);
@@ -1352,15 +1342,11 @@ class CommandRunner {
         }
         const text = decoder.write(command.bytes);
         if (text === "") return {};
-        return { ...checked(await this.control.request({ op: "send", name: command.session, text, paste: false,
-          instance: command.instance, ...checkOf(command, await this.hooks.holderChecks()) })) };
+        return { ...checked(await this.control.request({ op: "send", name: command.session, text, paste: false, instance: command.instance })) };
       }
       case "key":
         // 이름 목록·바이트(커서키 모드)는 데몬 keys.ts 가 안다 — 모르는 이름이면 TERM_UNKNOWN_KEY.
-        return { ...checked(await this.control.request({ op: "key", name: command.session, key: command.key,
-          instance: command.instance, ...checkOf(command, await this.hooks.holderChecks()) })) };
-      case "unlock":
-        return { ...checked(await this.control.request({ op: "unlock", name: command.session, check: command.check, instance: command.instance })) };
+        return { ...checked(await this.control.request({ op: "key", name: command.session, key: command.key, instance: command.instance })) };
       case "resize": {
         const result = await termRequest(this.deps.paths, { op: "set-size", name: command.session, cols: command.cols, rows: command.rows,
           instance: command.instance }, this.control.connect());
@@ -1535,14 +1521,11 @@ function uploadKey(sessions: Listing["sessions"], submit: boolean, mail: boolean
   return `${sessionsKey(sessions)}${submit ? "\u0000submitV1" : ""}${mail ? "\u0000mailV1" : ""}${outdated ? `\u0000holderOutdated:${outdated.holderVersion}` : ""}`;
 }
 
-/**
- * 지금 holder 가 웹 사용자 제출과 화면 확인 풀기(op submit·unlock)를 아나 — 바깥의 caps.talk(holder 말). 둘 다 알아야 웹이 잠긴 세션을 풀 수 있다
- * (재확인 P0-1). 데몬이 없거나 옛 구조·못 물으면 false(남기고).
- */
+/** 지금 holder 가 웹 사용자 제출(op submit)을 아나 — 바깥의 caps.talk(holder 말). 데몬이 없거나 옛 구조·못 물으면 false(남기고). */
 async function holderSubmits(deps: BridgeDeps): Promise<boolean> {
   try {
     const answer = await daemonCaps(deps.paths);
-    return answer.daemon && answer.caps?.talk.submit !== undefined && answer.caps.talk.unlock !== undefined;
+    return answer.daemon && answer.caps?.talk.submit !== undefined;
   } catch (error) {
     daemonFailed(deps, "caps", undefined, error);
     return false;
@@ -1562,7 +1545,7 @@ async function holderGeneration(deps: BridgeDeps): Promise<OutdatedHolder | null
 
 /**
  * 지금 바깥·holder 가 웹 우편 조작을 모든 칸까지 아나(설계 «7.1 1») — 바깥이 mail-action 을 이어 주고(outerTalk) holder 가 이 CLI 의 mail-action 칸을
- * 모두 알고, read 의 channel·화면 확인 풀기(unlock)·연결 주체(remote-link)도 알 때만. op 이름만 보지 않는다. 판 번호로 짐작하지 않는다.
+ * 모두 알고, read 의 channel·연결 주체(remote-link)도 알 때만. op 이름만 보지 않는다. 판 번호로 짐작하지 않는다.
  */
 async function holderMails(deps: BridgeDeps): Promise<boolean> {
   try {
@@ -1571,26 +1554,20 @@ async function holderMails(deps: BridgeDeps): Promise<boolean> {
     const knows = (talk: Record<string, string[]> | undefined, op: string): boolean =>
       HOLDER_TALK[op]!.every((field) => talk?.[op]?.includes(field) === true);
     return caps !== undefined && knows(caps.talk, "mail-action") && knows(caps.outerTalk, "mail-action") && caps.talk.read?.includes("channel") === true
-      && caps.talk.unlock !== undefined && relays(caps, "remote-link");
+      && relays(caps, "remote-link");
   } catch (error) {
     daemonFailed(deps, "caps", undefined, error);
     return false;
   }
 }
 
-/**
- * 웹이 실은 화면 확인 번호를 데몬 요청 칸으로. 번호 없는 구형 웹 입력은 holder 가 화면 확인을 알면 번호 0(처음 번호)으로 싣는다 — 번호가 한 번이라도
- * 바뀐 인스턴스에서는 쓰지 않게(재확인 P0-2). 옛 holder 면 칸 없음(모르는 칸을 보내지 않는다).
- */
-function checkOf(command: { check?: number }, holderChecks: boolean): { check?: number } {
-  if (command.check !== undefined) return { check: command.check };
-  return holderChecks ? { check: 0 } : {};
-}
-
 /** 웹 사용자 제출의 결과(term 우편함 03) — written · not-sent(쓰기 전 거절 확정) · partial(본문만) · unknown(썼는지 모름). */
 export type SubmitOutcome = "written" | "not-sent" | "partial" | "unknown";
 
-/** holder·PC 가 쓰기 «전»에 거절한 코드 — 이것만 미실행 확정이다(그 밖의 실패는 썼는지 모른다). */
+/**
+ * holder·PC 가 쓰기 «전»에 거절한 코드 — 이것만 미실행 확정이다(그 밖의 실패는 썼는지 모른다). ★TERM_SCREEN_CHECK 는 0.21.6 holder 가 내지 않는다 —
+ * 남기는 까닭: 세션이 다 닫힐 때까지 계속 도는 0.21.5 이하 holder 가 그 코드로 거절하면 «미실행 확정»(not-sent)이지 «모름»이 아니다.
+ */
 const SUBMIT_NOT_SENT: ReadonlySet<string> = new Set(["TERM_SUBMIT_ATTACHED", "TERM_SUBMIT_BLOCKED", "TERM_SUBMIT_UNSUPPORTED", "SESSION_REPLACED",
   "TERM_SUBMIT_APP_ERROR", "TERM_SUBMIT_UNVERIFIED", "TERM_SUBMIT_DRAFT", "TERM_SCREEN_CHECK", "TERM_SUBMIT_EXPIRED",
   "TERM_NO_SESSION", "TERM_INPUT_CANCELLED", "TERM_INPUT_QUEUE_FULL", "TERM_SESSION_ENDED", "REMOTE_OFF", "TERM_BAD_REQUEST"]);

@@ -48,8 +48,8 @@ export interface DeskContext {
   deadline: number;
   /** 요청 연결이 끊기면 abort — 본문 전이면 미실행. */
   signal: AbortSignal;
-  /** 넣기 출처(연결·임대 세대·남은 기한 · checkNo). valid() 가 거짓이면 임대가 바뀌었다. */
-  origin(checkNo?: number): InputOrigin;
+  /** 넣기 출처(연결·임대 세대·남은 기한). valid() 가 거짓이면 임대가 바뀌었다. */
+  origin(): InputOrigin;
 }
 
 type Worker = Extract<TermWorkerRequestBody, { op: "worker-start" }>;
@@ -120,7 +120,7 @@ export class WorkerDesk {
     }
     this.workers.set(worker.instance, worker);
     const assigned = assignTask(this.tasks.get(request.taskId), context.requestId, { taskId: request.taskId, attemptId,
-      parentInstance: request.parentInstance, workerInstance: worker.instance, tool: request.tool }, request.brief, worker.screenCheck().no);
+      parentInstance: request.parentInstance, workerInstance: worker.instance, tool: request.tool }, request.brief);
     if (!assigned.ok) {
       this.host.discard(worker);
       throw refused(assigned);
@@ -143,9 +143,8 @@ export class WorkerDesk {
     const worker = this.host.live(previous.workerInstance);
     const attemptId = randomUUID();
     buildWorkerInput({ parentInstance: previous.parentInstance, taskId: previous.taskId, attemptId }, request.brief);
-    const check = worker?.screenCheck();
     const next = take(continueTask(this.tasks.get(request.taskId), previous, { parentInstance: main.instance, attemptId, brief: request.brief,
-      seen: check?.no ?? 0, workerAlive: worker !== undefined, locked: check?.needed ?? false }));
+      workerAlive: worker !== undefined }));
     this.tasks.set(request.taskId, next.slot);
     this.attempts.set(attemptId, next.attempt);
     // 요약으로 줄인 직전 시도는 지운다 — 아직 읽지 않은 참조가 있으면 근거를 위해 남긴다.
@@ -165,7 +164,7 @@ export class WorkerDesk {
     if (!worker || this.currentOf(worker.instance)?.attemptId !== attempt.attemptId) {
       throw new TermError("TERM_ATTEMPT_STALE", "The worker of this attempt has ended or moved on; nothing was sent.");
     }
-    this.attempts.set(attempt.attemptId, take(reduceAttempt(attempt, { kind: "redispatch", version: request.version, seen: worker.screenCheck().no })));
+    this.attempts.set(attempt.attemptId, take(reduceAttempt(attempt, { kind: "redispatch", version: request.version })));
     return this.dispatched(await this.dispatch(attempt.attemptId, worker, main, context), worker);
   }
 
@@ -195,7 +194,7 @@ export class WorkerDesk {
     }
     return { ...base, decisionCount: 0, deferredCount: 0, ...(current ? {
       ...(this.host.live(current.parentInstance) ? { parentInstance: current.parentInstance } : {}),
-      taskId: current.taskId, attemptId: current.attemptId, tool: current.tool, stage: current.stage, dispatch: this.dispatchView(current, session),
+      taskId: current.taskId, attemptId: current.attemptId, tool: current.tool, stage: current.stage, dispatch: this.dispatchView(current),
     } : {}) };
   }
 
@@ -218,7 +217,7 @@ export class WorkerDesk {
       const current = this.assertReporter(sender, attempt, request.to);
       if (!notice) throw new TermError("TERM_INTERNAL", "The result was not prepared; nothing was stored.");
       const finding = { kind: "done" as const, outcome: request.outcome, data: parseResultBody(request.body) };
-      this.attempts.set(current.attemptId, take(reduceAttempt(current, { kind: "result", finding, notice, screenClear: !sender.screenCheck().needed })));
+      this.attempts.set(current.attemptId, take(reduceAttempt(current, { kind: "result", finding, notice })));
     });
   }
 
@@ -294,7 +293,7 @@ export class WorkerDesk {
   /** 첫 제출 한 건 — 가드는 같은 시도·총괄 생존·임대를 본문 직전과 Enter 직전에 다시 본다. */
   private dispatch(attemptId: string, worker: TermSession, main: TermSession, context: DeskContext): Promise<Attempt> {
     const store: AttemptStore = { get: () => this.attempts.get(attemptId), set: (next) => this.attempts.set(attemptId, next) };
-    return dispatchAttempt({ session: worker, store, deadline: context.deadline, origin: (checkNo) => context.origin(checkNo), signal: context.signal,
+    return dispatchAttempt({ session: worker, store, deadline: context.deadline, origin: () => context.origin(), signal: context.signal,
       guard: () => {
         this.assertMain(main, store.get()?.parentInstance ?? "");
         if (!context.origin().valid()) throw inputCancelled("the term daemon that sent it was replaced");
@@ -304,22 +303,20 @@ export class WorkerDesk {
   /** 생성·재개·재전달의 답 — 작업자 주소·시도·판본·전달 상태(과제 원문 없음). */
   private dispatched(attempt: Attempt, worker: TermSession): Record<string, unknown> {
     return { name: worker.name, instance: worker.instance, parentInstance: attempt.parentInstance, taskId: attempt.taskId, attemptId: attempt.attemptId,
-      tool: attempt.tool, stage: attempt.stage, version: attempt.version, dispatch: this.dispatchView(attempt, this.host.live(worker.instance)),
+      tool: attempt.tool, stage: attempt.stage, version: attempt.version, dispatch: this.dispatchView(attempt),
       rules: planWorkerLaunch(attempt.tool).rules };
   }
 
-  private dispatchView(attempt: Attempt, worker: TermSession | undefined): Record<string, unknown> {
+  private dispatchView(attempt: Attempt): Record<string, unknown> {
     const { dispatch } = attempt;
-    return { state: dispatch.state, ...("code" in dispatch && dispatch.code !== undefined ? { code: dispatch.code } : {}),
-      ...(worker ? { check: worker.screenCheck() } : {}) };
+    return { state: dispatch.state, ...("code" in dispatch && dispatch.code !== undefined ? { code: dispatch.code } : {}) };
   }
 
   /** 시도 한 건의 근거·검토·반영 상태(설계 «3.2» status --attempt) — 수령표·과제 원문은 없다. */
   private attemptView(attempt: Attempt): Record<string, unknown> {
-    const worker = this.host.live(attempt.workerInstance);
     return {
       taskId: attempt.taskId, attemptId: attempt.attemptId, workerInstance: attempt.workerInstance, tool: attempt.tool, stage: attempt.stage,
-      version: attempt.version, workerState: this.workerState(attempt.workerInstance), dispatch: this.dispatchView(attempt, worker),
+      version: attempt.version, workerState: this.workerState(attempt.workerInstance), dispatch: this.dispatchView(attempt),
       ...("decision" in attempt ? { decision: attempt.decision } : {}),
       ...("summary" in attempt ? { summary: attempt.summary } : {}),
       ...("finding" in attempt ? { delivery: attempt.notice.delivery, ...(attempt.finding.kind === "done"
@@ -336,7 +333,7 @@ export class WorkerDesk {
       const attempt = slot.kind === "assigned" ? this.attempts.get(slot.attemptId) : undefined;
       if (!attempt || attempt.parentInstance !== main.instance) return [];
       return [{ taskId, attemptId: attempt.attemptId, workerInstance: attempt.workerInstance, tool: attempt.tool, stage: attempt.stage, version: attempt.version,
-        workerState: this.workerState(attempt.workerInstance), dispatch: this.dispatchView(attempt, this.host.live(attempt.workerInstance)),
+        workerState: this.workerState(attempt.workerInstance), dispatch: this.dispatchView(attempt),
         ...("decision" in attempt ? { decision: attempt.decision } : {}) }];
     });
     return { decisionCount: main.mailbox.decisions().length, deferredCount: deferred.length, tasks, deferredAttemptIds: deferred };
@@ -373,7 +370,7 @@ export class WorkerDesk {
     const role = workerCaller(this.facts(sender), attempt.workerInstance);
     if (role) throw role;
     if (to !== attempt.parentInstance) throw new TermError("TERM_MAIL_WORKER_ONLY", "Questions for a person and results go to the coordinator of this attempt.");
-    const refusal = canReport(attempt, sender.instance, !sender.screenCheck().needed);
+    const refusal = canReport(attempt, sender.instance);
     if (refusal) throw refused(refusal);
     return attempt;
   }

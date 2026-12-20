@@ -18,15 +18,14 @@ const contract = JSON.parse(readFileSync(new URL("./fixtures/mail05c-contract.js
     answer: { result: { outcome: string; revision: number; reason?: string; count?: number } } & Record<string, unknown> }[] };
 };
 
-const base: MailFacts = { revision: 7, pending: 3, droppable: 3, locked: false, state: "idle", rooted: true, lost: false };
+const base: MailFacts = { revision: 7, pending: 3, droppable: 3, state: "idle", rooted: true, lost: false };
 
 describe("우편 화면 자료(05c · 설계 6.1) — 순수", () => {
-  it("사유 규칙: 빈 우편함 · 넣는 중 · 넣은 결과 · 잠금 · 차단 · 보고 없음 · 상태 불명 · 가능", () => {
+  it("사유 규칙: 빈 우편함 · 넣는 중 · 넣은 결과 · 차단 · 보고 없음 · 상태 불명 · 가능(0.21.6 — locked 는 만들지 않는다)", () => {
     expect(mailView({ ...base, pending: 0, droppable: 0 })).toMatchObject({ reason: "empty", canInsert: false, canDrop: false });
     expect(mailView({ ...base, head: "sending", droppable: 2 })).toMatchObject({ reason: "sending", canInsert: false, canDrop: true, droppableCount: 2 });
-    expect(mailView({ ...base, head: "partial", locked: true })).toMatchObject({ reason: "partial", canInsert: false });
+    expect(mailView({ ...base, head: "partial" })).toMatchObject({ reason: "partial", canInsert: false });
     expect(mailView({ ...base, head: "submitted" })).toMatchObject({ reason: "submitted", canInsert: false, canDrop: true });
-    expect(mailView({ ...base, locked: true })).toMatchObject({ reason: "locked", canInsert: false, canDrop: true });
     expect(mailView({ ...base, state: "blocked" })).toMatchObject({ reason: "blocked", canInsert: false });
     expect(mailView({ ...base, state: "unknown", rooted: false })).toMatchObject({ reason: "not-agent", canInsert: false });
     expect(mailView({ ...base, state: "error" })).toMatchObject({ reason: "unverified", canInsert: false });
@@ -51,8 +50,7 @@ describe("우편 화면 자료(05c · 설계 6.1) — 순수", () => {
     expect(mailReasonOf("TERM_SUBMIT_CHANGED")).toBe("blocked");
     expect(mailReasonOf("TERM_SUBMIT_UNVERIFIED")).toBe("unverified");
     expect(mailReasonOf("TERM_SUBMIT_APP_ERROR")).toBe("unverified");
-    expect(mailReasonOf("TERM_SCREEN_CHECK")).toBe("locked");
-    expect(mailReasonOf("check")).toBe("locked");
+    expect(mailReasonOf("TERM_SCREEN_CHECK"), "0.21.6 holder 는 내지 않는다").toBeUndefined();
     expect(mailReasonOf("empty")).toBe("empty");
     expect(mailReasonOf("busy")).toBe("sending");
     expect(mailReasonOf("TERM_SUBMIT_PARTIAL")).toBe("partial");
@@ -106,7 +104,8 @@ describe("holder 결과 읽기·실패 결과·화면 상한(05c)", () => {
   it("readMailResult — 조작별 결과 종류·count(dropped 에만 ≥1)·사유가 맞을 때만 · mailFailure — 답 못 받음은 unknown, 거절은 not-sent", () => {
     expect(readMailResult({ action: "insert", outcome: "submitted", revision: 4 }, "insert")).toEqual({ action: "insert", outcome: "submitted", revision: 4 });
     expect(readMailResult({ action: "drop", outcome: "dropped", revision: 5, count: 2 }, "drop")).toEqual({ action: "drop", outcome: "dropped", revision: 5, count: 2 });
-    expect(readMailResult({ action: "insert", outcome: "stale", revision: 4, reason: "locked" }, "insert")).toMatchObject({ reason: "locked" });
+    expect(readMailResult({ action: "insert", outcome: "stale", revision: 4, reason: "locked" }, "insert"), "0.21.5 이하 holder 의 사유도 받는다")
+      .toMatchObject({ reason: "locked" });
     for (const bad of [
       { action: "insert", outcome: "dropped", revision: 1, count: 1 },
       { action: "drop", outcome: "submitted", revision: 1 },
@@ -119,7 +118,7 @@ describe("holder 결과 읽기·실패 결과·화면 상한(05c)", () => {
     ]) expect(readMailResult(bad, "insert"), JSON.stringify(bad)).toBeUndefined();
     expect(mailFailure("insert", 3, "TERM_DAEMON_GONE", true)).toEqual({ action: "insert", outcome: "unknown", revision: 3 });
     expect(mailFailure("drop", 3, "REMOTE_OFF", false)).toEqual({ action: "drop", outcome: "not-sent", revision: 3 });
-    expect(mailFailure("insert", 3, "TERM_SCREEN_CHECK", false)).toEqual({ action: "insert", outcome: "not-sent", revision: 3, reason: "locked" });
+    expect(mailFailure("insert", 3, "TERM_AGENT_NOT_FRONT", false)).toEqual({ action: "insert", outcome: "not-sent", revision: 3, reason: "not-agent" });
   });
 
   it("화면 상한 — 우편 칸도 글자보다 먼저 자리를 잡는다(칸을 실으면 글자 예산이 그만큼 준다)", () => {

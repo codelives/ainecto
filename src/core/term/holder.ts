@@ -404,10 +404,10 @@ class Holder {
    * 이 연결이 낸 입력의 출처 — 지금 임대 세대를 붙잡는다(쓰기 직전에 같은 세대·같은 임대인지 다시 본다).
    * deadline(보낸 CLI 의 응답 기한 · epoch ms)이 있으면 남은 시간을 넘긴다 — 이미 지났으면 실행자가 받지 않는다.
    */
-  private origin(connection: HolderConnection, deadline?: number, check?: number): InputOrigin {
+  private origin(connection: HolderConnection, deadline?: number): InputOrigin {
     const generation = this.leaseGeneration;
     return { source: connection, valid: () => this.leaseGeneration === generation && this.leased(connection),
-      ...(deadline !== undefined ? { remaining: deadline - Date.now() } : {}), ...(check !== undefined ? { checkNo: check } : {}) };
+      ...(deadline !== undefined ? { remaining: deadline - Date.now() } : {}) };
   }
 
   private receive(connection: HolderConnection, message: TermClientMessage): void {
@@ -569,32 +569,32 @@ class Holder {
       }
       case "send": {
         const session = this.session(connection, request.name, request.instance);
-        await session.send(request.text, request.paste, this.origin(connection, request.deadline, request.check));
+        await session.send(request.text, request.paste, this.origin(connection, request.deadline));
         return { data: { name: request.name, instance: session.instance, sent: request.text.length } };
       }
       case "key": {
         const session = this.session(connection, request.name, request.instance);
-        await session.key(request.key, this.origin(connection, request.deadline, request.check));
+        await session.key(request.key, this.origin(connection, request.deadline));
         return { data: { name: request.name, instance: session.instance, key: request.key } };
       }
       case "submit": {
         const session = this.session(connection, request.name, request.instance);
-        await session.submit(request.parts, this.origin(connection, request.deadline, request.check));
+        await session.submit(request.parts, this.origin(connection, request.deadline));
         return { data: { name: request.name, instance: session.instance, parts: request.parts.length } };
       }
       case "unlock": {
+        // 옛 다리의 화면 확인 풀기 — 0.21.6 은 잠그지 않으니 바꿀 것이 없다(holder 말은 덧붙이기만이라 op 는 받는다 · protocol.ts).
         const session = this.session(connection, request.name, request.instance);
-        session.confirmCheck(request.check);
-        return { data: { name: request.name, instance: session.instance, check: session.screenCheck() } };
+        return { data: { name: request.name, instance: session.instance } };
       }
       case "read": {
         // ★화면과 인스턴스 id 는 같은 세션 객체에서(§14-6 4) — 웹은 이 값으로 다음 명령을 겨눈다.
         const session = this.session(connection, request.name, request.instance);
         const range = { scrollback: request.scrollback, lines: request.lines };
         if (request.styles) {
-          const { screen, modes, check } = await session.readStyled(range, connection);
+          const { screen, modes } = await session.readStyled(range, connection);
           const mail = request.channel === undefined ? undefined : this.mailFor(connection, session, request.channel);
-          return { data: { name: request.name, instance: session.instance, ...screen, modes, check, ...(mail ? { mail } : {}) } };
+          return { data: { name: request.name, instance: session.instance, ...screen, modes, ...(mail ? { mail } : {}) } };
         }
         const lines = await session.read(range, connection);
         return { data: { name: request.name, instance: session.instance, lines, modes: await session.modes() } };
@@ -736,7 +736,7 @@ class Holder {
   private deskContext(connection: HolderConnection, request: TermWorkerRequestBody & { id: string }): DeskContext {
     const deadline = request.deadline ?? Date.now() + DAEMON_RESPONSE_TIMEOUT_MS;
     return { requestId: request.id, ...(request.caller ? { caller: request.caller } : {}), ...("owner" in request && request.owner ? { owner: request.owner } : {}),
-      deadline, signal: connection.gone.signal, origin: (checkNo) => this.origin(connection, deadline, checkNo) };
+      deadline, signal: connection.gone.signal, origin: () => this.origin(connection, deadline) };
   }
 
   /**
@@ -822,7 +822,7 @@ class Holder {
 
   /**
    * 웹 우편 조작 한 건(term 우편함 05c · 설계 «5.1·5.5·6.1»). ★표는 받는 순간 동기로 소비한다 — 같은 opId 의 두 번째 요청·다른 채널·옛 판은 stale.
-   * insert 는 TermSession.insertMail(맨 앞 한 건 · 두 쓰기 직전 두 확인), drop 은 같은 판·건수일 때만 버린다(PTY·잠금 그대로). 결과는 본문 없이.
+   * insert 는 TermSession.insertMail(맨 앞 한 건 · 두 쓰기 직전 두 확인), drop 은 같은 판·건수일 때만 버린다(PTY 그대로). 결과는 본문 없이.
    */
   private async mailAction(connection: HolderConnection, request: Extract<TermRequest, { op: "mail-action" }>): Promise<MailResult> {
     const session = this.session(connection, request.name, request.instance);
@@ -849,7 +849,7 @@ class Holder {
           : { action: "drop", outcome: "stale", revision: session.mailbox.status().revision };
       } else {
         const head = session.mailbox.snapshot().head;
-        const inserted = await session.insertMail({ revision: request.revision, checkNo: request.check, opId: request.opId },
+        const inserted = await session.insertMail({ revision: request.revision, opId: request.opId },
           this.origin(connection, request.deadline));
         code = inserted.code;
         const reason = inserted.code === "inserted" ? head : inserted.code === undefined ? undefined : mailReasonOf(inserted.code);

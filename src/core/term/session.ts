@@ -9,7 +9,7 @@ import { defaultShellCommand, foregroundProcesses, planLaunch, type ForegroundPr
 import { agentInputResult, evaluateAgentInput, foregroundOf, encodeAgentData, reporterInFront, type ReporterIdentity, type Sight } from "./agentPaste";
 import { answerProblem, answerStep, type AnswerExpect, type AnswerStep } from "./askAnswer";
 import { compute as builtInCompute, type ComputeModule, type ComputeView, type ScreenModes } from "./compute";
-import { errorCode, inputCancelled, inputExpired, screenCheck, TermError } from "./errors";
+import { errorCode, inputCancelled, inputExpired, TermError } from "./errors";
 import { InputQueue, type UserInput } from "./inputQueue";
 import { pasteBytes } from "./keys";
 import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_REFLECT_WAIT_MS } from "./limits";
@@ -74,16 +74,15 @@ const BUILT_IN_COMPUTE: SessionCompute = {
 };
 
 /** 사용자 입력의 출처 — holder 의 연결 하나 · «아직 그 연결의 임대 세대인가»(입력 실행자가 쓰기 직전에 본다) · 남은 응답 기한. */
-export type InputOrigin = Pick<UserInput, "source" | "valid" | "remaining" | "checkNo">;
+export type InputOrigin = Pick<UserInput, "source" | "valid" | "remaining">;
 
 /** 세션 PTY 의 전경을 OS 에서 읽는 곳(launch.foregroundProcesses) — 시험은 가짜를 넘긴다. */
 export type ForegroundReader = (ptyPid: number) => Promise<ForegroundProbe>;
 const OS_FOREGROUND: ForegroundReader = (ptyPid) => foregroundProcesses(ptyPid, DAEMON_RESPONSE_TIMEOUT_MS);
 
-/** 사람의 «지금 넣기» 한 번(term 우편함 05b) — 본 우편함 판·화면 확인 번호, 한 번만 쓰는 요청 id. */
+/** 사람의 «지금 넣기» 한 번(term 우편함 05b) — 본 우편함 판, 한 번만 쓰는 요청 id. */
 export interface MailInsertRequest {
   revision: number;
-  checkNo: number;
   opId: string;
 }
 
@@ -165,10 +164,6 @@ export class TermSession {
    */
   private readonly queue = new InputQueue({
     settled: () => this.settled(),
-    checkChanged: () => {
-      this.notifyWatchers();
-      this.wake();
-    },
     accepted: () => this.wake(),
   });
   /**
@@ -182,7 +177,7 @@ export class TermSession {
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
   private readonly headlessAnswers: boolean[] = [];
   private exited = false;
-  /** 작업자 첫 입력의 준비 대기(07a) — 상태 변화·입력 접수·붙음·잠금·끝에서 한 번씩 다시 본다. */
+  /** 작업자 첫 입력의 준비 대기(07a) — 상태 변화·입력 접수·붙음·끝에서 한 번씩 다시 본다. */
   private readonly wakers = new Set<() => void>();
   /** 보이는 이름 — label op 가 바꾼다. */
   label: string | undefined;
@@ -287,11 +282,11 @@ export class TermSession {
   }
 
   /**
-   * 웹 화면의 우편 칸(term 우편함 05c · 설계 «6.1») — 우편함 판·건수·맨 앞 건 + 화면 확인 잠금 + 마지막으로 아는 OSC 7501 집계. 표(opId)는 holder 가 붙인다.
+   * 웹 화면의 우편 칸(term 우편함 05c · 설계 «6.1») — 우편함 판·건수·맨 앞 건 + 마지막으로 아는 OSC 7501 집계. 표(opId)는 holder 가 붙인다.
    * ★넣기 직전 두 확인을 대신하지 않는다(그건 {@link submitAgentInput} 이 쓰기 직전에 다시 본다). 본문은 싣지 않는다.
    */
   mailView(): MailView {
-    return mailView({ ...this.mailbox.snapshot(), locked: this.queue.screenCheck().needed, state: this.status.agentState(),
+    return mailView({ ...this.mailbox.snapshot(), state: this.status.agentState(),
       rooted: this.status.rootState() !== "unknown", lost: this.status.lost() });
   }
 
@@ -463,20 +458,10 @@ export class TermSession {
     };
   }
 
-  /** 화면 확인 상태(term 우편함 03) — 웹 frame 에 실어 보낸다(웹은 키를 누른 순간 본 번호를 입력에 싣는다). */
-  screenCheck(): { no: number; needed: boolean } {
-    return this.queue.screenCheck();
-  }
-
-  /** 웹의 «확인 후 직접 입력» — 본 번호가 맞으면 화면 확인만 푼다(PTY 0바이트). 아니면 TERM_SCREEN_CHECK. */
-  confirmCheck(seen: number): void {
-    this.queue.confirmCheck(seen);
-  }
-
   /**
    * 에이전트에 자료 한 줄(term 우편함 05b · 설계 05 «5.4» — 05 우편·07 첫 입력 공통). 같은 큐의 한 항목에서 감싼 본문을 bracketed paste 로 한 번 쓰고,
    * 반영 대기 뒤 Enter 를 따로 한 번 쓴다. 두 쓰기 직전마다 같은 두 확인(agentPaste.evaluateAgentInput) — 전경 관찰을 기다린 뒤 최신 상태로 동기 판정.
-   * 본문 전 거절은 미실행(0바이트·새 잠금 없음), Enter 전 거절은 partial, 쓰기가 던지면 unknown — 둘 다 화면 확인 잠금(입력 실행자). 재시도·지우기는 없다.
+   * 본문 전 거절은 미실행(0바이트), Enter 전 거절은 partial, 쓰기가 던지면 unknown — 그 한 건의 결과일 뿐 세션을 잠그지 않는다. 재시도·지우기는 없다.
    * `hold` — 호출자의 실행권: check 는 본문 직전에 던질 수 있고(대상이 사라짐), written 은 본문 쓰기에 들어서는 순간 한 번, enter 는 Enter 직전에 던질 수 있다(partial).
    */
   submitAgentInput(line: string, origin: InputOrigin, hold?: AgentInputHold): Promise<void> {
@@ -526,11 +511,11 @@ export class TermSession {
   }
 
   /**
-   * 작업자 첫 입력의 준비 대기(term 우편함 07a · 설계 07 «7.2» 3·4) — 도구의 첫 루트 상태 보고와 그때 본 신원을 사건(상태 변화·입력 접수·붙음·잠금·끝·취소)으로만
+   * 작업자 첫 입력의 준비 대기(term 우편함 07a · 설계 07 «7.2» 3·4) — 도구의 첫 루트 상태 보고와 그때 본 신원을 사건(상태 변화·입력 접수·붙음·끝·취소)으로만
    * 기다린다. 폴링·별도 대기 상수 없음 — 남은 요청 기한(데몬 응답 기한 이하)이 지나면 미실행. 큐를 점유하지 않는다. 경합({@link contention})·취소면 쓰지 않고 거절한다.
-   * 준비되면 그때의 화면 확인 번호와 입력 누계 — {@link submitWorkerInput} 에 그대로 넘긴다. 전경·대화상자 판정은 넣기 직전의 05 두 확인이 한다.
+   * 준비되면 그때의 입력 누계 — {@link submitWorkerInput} 에 그대로 넘긴다. 전경·대화상자 판정은 넣기 직전의 05 두 확인이 한다.
    */
-  awaitAgentReady(remaining: number, signal: AbortSignal): Promise<{ checkNo: number; mark: number }> {
+  awaitAgentReady(remaining: number, signal: AbortSignal): Promise<{ mark: number }> {
     const mark = this.queue.accepted();
     return new Promise((resolve, reject) => {
       let done = false;
@@ -542,7 +527,7 @@ export class TermSession {
         this.wakers.delete(look);
         signal.removeEventListener("abort", look);
         if (error) reject(error);
-        else resolve({ checkNo: this.queue.screenCheck().no, mark });
+        else resolve({ mark });
       };
       const look = (): void => {
         const refused = refusal();
@@ -575,7 +560,7 @@ export class TermSession {
   }
 
   /**
-   * 위임을 지금 쓰면 안 되는 경합(07 «7.2» 4) — 끝·붙은 로컬 터미널·화면 확인 잠금·mark 뒤에 받은 다른 입력·(own 이 아니면) 먼저 줄 선 입력. 없으면 undefined.
+   * 위임을 지금 쓰면 안 되는 경합(07 «7.2» 4) — 끝·붙은 로컬 터미널·mark 뒤에 받은 다른 입력·(own 이 아니면) 먼저 줄 선 입력. 없으면 undefined.
    * own = 이 넣기 한 건이 이미 줄에 섰다(누계 +1 은 자기 것).
    */
   private contention(mark: number, own: boolean): TermError | undefined {
@@ -583,21 +568,19 @@ export class TermSession {
     if (this.attached.size > 0) {
       return new TermError("TERM_SUBMIT_ATTACHED", "This session is attached in a local terminal, so the task was not typed automatically. Nothing was sent.");
     }
-    if (this.queue.screenCheck().needed) return screenCheck("an earlier submit may have left text on the screen");
     if (this.queue.accepted() !== mark + (own ? 1 : 0) || (!own && this.queue.busy())) return inputCancelled("another input reached this session first");
     return undefined;
   }
 
   /**
-   * 사람의 «지금 넣기» 한 번(term 우편함 05b · 설계 05 «5.1·5.4») — 맨 앞 미확인 우편 한 건만. 판·화면 확인 번호가 지금과 다르거나 실행권을 못 받으면 stale(쓰기 0).
+   * 사람의 «지금 넣기» 한 번(term 우편함 05b · 설계 05 «5.1·5.4») — 맨 앞 미확인 우편 한 건만. 판이 지금과 다르거나 실행권을 못 받으면 stale(쓰기 0).
    * 넣기는 읽음을 바꾸지 않는다(수령표는 세션이 check·ack). 우편 본문·붙여넣기 바이트는 돌려주지 않는다.
    */
   async insertMail(request: MailInsertRequest, origin: Pick<UserInput, "source" | "valid" | "remaining">): Promise<MailInsertOutcome> {
-    if (request.checkNo !== this.queue.screenCheck().no) return { result: "stale", code: "check" };
     const claimed = this.mailbox.claim(request.revision, request.opId);
     if (!claimed.ok) return { result: "stale", code: claimed.reason };
     const { mailId } = claimed;
-    const outcome = await this.submitAgentInput(encodeAgentData(claimed.value), { ...origin, checkNo: request.checkNo }, {
+    const outcome = await this.submitAgentInput(encodeAgentData(claimed.value), origin, {
       check: () => {
         if (!this.mailbox.holds(mailId, request.opId)) throw new TermError("TERM_MAIL_GONE", "the mail was read or dropped before it was typed; nothing was sent.");
       },
@@ -617,16 +600,15 @@ export class TermSession {
   }
 
   /**
-   * {@link read} 와 같은 줄에 글자 속성·커서까지(원격 웹 화면 — 색·흐림을 칠한다) + 그 순간의 모드·화면 확인 번호. ★셋을 한 번의 그리기 완료 시점에서
-   * 함께 읽는다(0.21.3) — 화면과 번호 사이에 질문이 바뀌면 웹이 옛 화면에 새 번호를 달아 보낼 수 있었다.
+   * {@link read} 와 같은 줄에 글자 속성·커서까지(원격 웹 화면 — 색·흐림을 칠한다) + 그 순간의 모드. ★둘을 한 번의 그리기 완료 시점에서 함께 읽는다.
    */
-  async readStyled(range: ReadRange, reader?: SessionSink): Promise<{ screen: StyledScreen; modes: ScreenModes; check: { no: number; needed: boolean } }> {
+  async readStyled(range: ReadRange, reader?: SessionSink): Promise<{ screen: StyledScreen; modes: ScreenModes }> {
     if (reader && this.watchers.has(reader)) {
       this.watchers.set(reader, true);
     }
     await this.settled();
     const module = this.compute();
-    return { screen: module.readStyled(this.view(), range), modes: module.modes(this.view()), check: this.queue.screenCheck() };
+    return { screen: module.readStyled(this.view(), range), modes: module.modes(this.view()) };
   }
 
   /**
@@ -670,7 +652,7 @@ export class TermSession {
       this.takeSize(sink, state);
     }
     // ★바이트 그대로 — 덩어리마다 글자로 바꾸면 경계에 걸친 한글·이모지가 깨진다(리뷰 #81 T3).
-    return this.queue.submit({ source: sink, valid, bytes: bytes.length, settle: false, local: true, write: () => this.writePty(bytes) });
+    return this.queue.submit({ source: sink, valid, bytes: bytes.length, settle: false, write: () => this.writePty(bytes) });
   }
 
   resizeFrom(sink: SessionSink, cols: number, rows: number): void {

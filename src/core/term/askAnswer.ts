@@ -4,7 +4,7 @@ import { isSavedImageName } from "./remoteImage";
 /**
  * 웹 입력창으로 Claude 단일 질문에 답하기(0.21.3 · 설계 _workspace/astra-dialog-answer-design.md «3» · 12-19 실측 Claude 2.1.353) — 순수 함수만.
  * 한 번의 보내기 = 같은 질문에서 ↓ 한 번마다 다음 보기 확인 → 직접 입력의 빈 편집 확인 → 붙여넣기 한 번 → 원문 전체와 끝 커서 확인 → Enter 한 번.
- * 번호키·Tab·↑·중간 Enter·Space·클릭은 쓰지 않는다. 실제 쓰기·전경 확인·잠금은 TermSession.submit 과 입력 실행자가 한다.
+ * 번호키·Tab·↑·중간 Enter·Space·클릭은 쓰지 않는다. 실제 쓰기·전경 확인은 TermSession.submit 과 입력 실행자가 한다.
  */
 
 /** 직전 쓰기 뒤 화면에 있어야 할 초점 — 처음(아무것도 안 씀)은 undefined. */

@@ -19,7 +19,7 @@ export interface OpenedFrame {
   /** 본 화면·화면 첫 행(0.16.9 계산) — 웹 클릭 이름이 싣는다. */
   view?: string;
   top?: number;
-  /** 화면 확인 상태(term 우편함 03 — 새 holder). */
+  /** 화면 확인 칸 — 0.21.6 다리는 우편 칸이 있을 때만 늘 0·false 로 싣는다(웹 호환). */
   check?: { no: number; needed: boolean };
   /** 우편 칸(term 우편함 05c — mailV1 링크의 묶인 세션) — 봉인 본문 그대로. */
   mail?: Record<string, unknown>;

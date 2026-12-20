@@ -90,18 +90,19 @@ export type TermRequestBody =
    * deadline = 응답 기한(epoch ms · Date.now) — 보낸 CLI 가 답을 기다리기 시작한 때 + 데몬 응답 기한. 이 시각이 지나면 바깥·holder 는 받지 않고
    * 실행자는 쓰지 않는다(입력 큐 설계 «3.4»). 구 CLI 는 칸이 없다 — 바깥이 처음 받은 때로 채운다({@link stampDeadline}). 구 holder 는 칸을 버린다.
    */
-  // check = 웹이 키를 누른 순간 본 화면 확인 번호(term 우편함 03) — holder 는 지금 번호와 다르면 쓰지 않는다. 없으면 보지 않는다.
+  // check = 옛 화면 확인 번호(0.21.5 이하) — holder 말은 덧붙이기만이라(holderTalk) 칸을 남겨 읽기만 하고, 0.21.6 holder 는 보지 않는다(잠금 제거 · Ryan 12-20).
+  // 이 CLI 의 다리·바깥은 싣지 않는다.
   | { op: "send"; name: string; text: string; paste: boolean; instance?: string; deadline?: number; check?: number }
   | { op: "key"; name: string; key: string; instance?: string; deadline?: number; check?: number }
   /**
    * 웹 사용자 제출 한 건(term 우편함 03) — parts = 개행을 정리하고 이미지 참조로 나눈 조각(끝 Enter·붙여넣기 감싸기 없음). holder 가 조각마다
    * 붙여넣기 규칙을 적용해 한 번에 쓰고 반영 대기 뒤 Enter 를 따로 쓴다 — 그 사이 다른 입력은 끼지 않는다. 빈 배열 = Enter 한 번.
-   * ★구 holder 는 모른다 — 바깥이 holder 말(caps.talk)에 없으면 보내지 않고 거절한다. deadline 은 send·key 와 같다.
+   * ★구 holder 는 모른다 — 바깥이 holder 말(caps.talk)에 없으면 보내지 않고 거절한다. deadline·check 는 send·key 와 같다.
    */
   | { op: "submit"; name: string; parts: string[]; instance?: string; deadline?: number; check?: number }
   /**
-   * 웹 «확인 후 직접 입력»(term 우편함 03 재확인 P0-1) — 화면 확인 잠금 중이고 check 가 지금 번호와 같을 때만 풀고 번호를 올린다(PTY 0바이트 ·
-   * 기다리던 입력 재생 없음). 아니면 TERM_SCREEN_CHECK. ★구 holder 는 모른다 — 바깥이 holder 말에 없으면 보내지 않고 거절한다.
+   * 옛 웹 «확인 후 직접 입력»(term 우편함 03 재확인 P0-1) — 0.21.5 이하 holder 는 화면 확인 잠금을 푼다(PTY 0바이트). ★0.21.6 holder 는 잠그지 않아
+   * 아무것도 바꾸지 않고 답한다. 이 CLI 의 다리는 보내지 않는다 — holder 말은 덧붙이기만이라(holderTalk) 옛 다리를 위해 op 를 남긴다.
    */
   | { op: "unlock"; name: string; check: number; instance?: string }
   /**
@@ -113,6 +114,7 @@ export type TermRequestBody =
    * 웹 우편 조작 한 건(term 우편함 05c · 설계 «4.3·6.1») — 묶인 세션의 그 주체 다리만. opId = 그 채널·인스턴스·판에 발급한 일회용 표(받는 순간 소비).
    * insert = 맨 앞 미확인 한 건을 넣는다(TermSession.insertMail) · drop = 버릴 수 있는 droppableCount 건을 버린다(같은 판·건수일 때만).
    * 답 = mailView.MailResult(본문 없음). deadline 은 send·key 와 같다. ★구 holder 는 모른다 — 바깥이 holder 말에 없으면 보내지 않고 거절한다.
+   * check = 웹 계약의 칸(3저장소 공통) — 0.21.6 holder 는 보지 않는다. 0.21.5 이하 holder 가 필수로 읽어 다리가 웹 값을 그대로 넘긴다.
    */
   | { op: "mail-action"; name: string; instance: string; channel: string; action: "insert"; opId: string; revision: number; check: number;
     deadline?: number }

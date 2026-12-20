@@ -1,4 +1,4 @@
-import { inputCancelled, inputExpired, screenCheck, submitPartial, submitUnknown, TermError } from "./errors";
+import { inputCancelled, inputExpired, submitPartial, submitUnknown, TermError } from "./errors";
 import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_QUEUE_MAX_BYTES, INPUT_QUEUE_MAX_ITEMS, INPUT_REFLECT_WAIT_MS } from "./limits";
 
 /**
@@ -18,18 +18,14 @@ import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_QUEUE_MAX_BYTES, INPUT_QUEUE_MAX_ITEM
  * - 웹 사용자 제출(term 우편함 03 · 입력 큐 설계 «4»): 본문 → (본문을 쓴 때부터) 반영 대기 → 다시 다 그린 뒤 Enter 까지가 «한 건»이다.
  *   그 사이 온 입력은 모두 Enter 뒤에 쓴다. 본문을 쓴 뒤에는 보낸 연결이 끊겨도 끝내고(받은 한 건은 원래 인스턴스에서), 세션 끝·Enter 직전
  *   검사 거절이면 partial · 쓰기가 던지면 unknown 으로 거절한다 — 어느 쪽도 다시 쓰거나 지우지 않는다.
- * - 화면 확인(입력 큐 설계 «3.4»): 제출이 partial·unknown 으로 끝나면(빈 제출의 Enter 도) 곧바로 «화면 확인 필요»로 바꾸고 확인 번호를 올린다 —
- *   기다리던 입력은 모두 미실행 거절, 확인 전 새 입력도 거절(남은 글을 다른 탭의 Enter 가 제출하지 않게). 푸는 것은 둘뿐 — 로컬 터미널 입력(사람이
- *   화면 앞)과 웹의 «확인 후 직접 입력»({@link InputQueue.confirmCheck} — 본 번호가 지금 번호와 같을 때만 · 쓰기 0). 풀면 번호가 또 오른다.
- *   입력이 확인 번호(누른 순간 본 값)를 달고 오면 지금 번호와 같아야 쓴다 — 늦게 온 옛 키를 재생하지 않는다.
- *   (원격 다리는 번호 없는 구형 웹 입력을 0 으로 싣는다 — 번호가 한 번이라도 바뀐 인스턴스에서는 쓰지 않는다.)
+ *   ★partial·unknown 은 그 한 건의 결과일 뿐이다 — 세션을 잠그지 않고, 기다리던 입력·뒤에 올 입력은 그대로 쓴다(0.21.6 화면 확인 잠금 제거 · Ryan 12-20).
  * - 본문이 있는 제출은 직전 사용자 쓰기의 반영 대기가 끝난 뒤에 검사·본문을 쓴다 — 방금 친 직접 키가 화면에 오기 전의 입력칸을 빈칸으로 보지 않게
  *   (입력 큐 설계 «4» 4).
  * - 에이전트 넣기(term 우편함 05b · 설계 05 «5.4 실행자 접점»): 두 쓰기 직전의 비동기 관찰(inspect)을 큐가 같은 항목을 쥔 채 기다린다.
  *   관찰이 끝나면 취소·종료를 다시 보고, 다음 양보 없이 동기 check → write. 본문 전 관찰 실패는 미실행, Enter 전 실패는 partial.
  * - 질문 답(0.21.3 · 설계 _workspace/astra-dialog-answer-design.md «4»): 본문 전에 방향키를 한 번씩 쓸 수 있다(move). 키마다 반영 대기 → 다 그린 뒤
- *   관찰·검사를 다시 거친다. 쓴 단계를 건이 기억한다 — 첫 쓰기 전 / 이동만 씀 / 본문 씀. 이동만 쓴 뒤의 거절·끊김·끝은 partial(글·Enter 0회)로 잠근다.
- * 실제 PTY 쓰기와 조건(전경·앱 상태·입력칸)은 세션이 넘긴다 — 이 파일은 순서·취소·잠금만 안다.
+ *   관찰·검사를 다시 거친다. 쓴 단계를 건이 기억한다 — 첫 쓰기 전 / 이동만 씀 / 본문 씀. 이동만 쓴 뒤의 거절·끊김·끝은 partial(글·Enter 0회)이다.
+ * 실제 PTY 쓰기와 조건(전경·앱 상태·입력칸)은 세션이 넘긴다 — 이 파일은 순서·취소만 안다.
  */
 
 /** 사용자 입력 한 건. */
@@ -53,11 +49,7 @@ export interface UserInput {
    * 다 그린 뒤 inspect·check·move 를 다시 거친다. undefined 면 본문(write)으로 간다. 던지면 쓰지 않는다(이동을 쓴 뒤면 partial).
    */
   move?(): (() => void) | undefined;
-  /** 보낸 사람이 키를 누른 순간 본 확인 번호(웹 — term 우편함 03). 지금 번호와 다르면 쓰지 않는다. 없으면(로컬·CLI·구형 웹) 보지 않는다. */
-  checkNo?: number;
-  /** 로컬 터미널(attach)의 날것 입력 — 사람이 화면 앞에 있다. 화면 확인을 풀고 쓴다. */
-  local?: true;
-  /** 웹 사용자 제출(빈 제출 포함) — 쓰기가 던지면 unknown 으로 끝내고 화면 확인으로 잠근다(Enter 한 번도 이미 들어갔을 수 있다). */
+  /** 웹 사용자 제출(빈 제출 포함) — 쓰기가 던지면 unknown 으로 끝낸다(Enter 한 번도 이미 들어갔을 수 있다). */
   submit?: true;
   /** PTY 에 쓴다(동기). 던지면 그 건만 실패한다. */
   write(): void;
@@ -71,8 +63,6 @@ export interface UserInput {
 export interface InputQueueHost {
   /** 지금까지 받은 출력을 헤드리스 화면이 다 그릴 때까지. */
   settled(): Promise<void>;
-  /** 화면 확인 상태·번호가 바뀌었다 — 화면을 보는 쪽(웹 frame)에 새 번호를 알린다. */
-  checkChanged?(): void;
   /** 입력 한 건을 줄에 세웠다 — 작업자 첫 입력의 준비 대기가 «다른 입력 접수»를 사건으로 본다(07 «7.2» 4). */
   accepted?(): void;
 }
@@ -99,9 +89,6 @@ export class InputQueue {
   /** 닫힌 입력원 — 답이 없는 흐름에서 한 조각을 못 썼거나 연결이 끊겼다. 이후 그 입력원의 제출은 거절한다. */
   private readonly closedSources = new WeakSet<object>();
   private closed = false;
-  /** 화면 확인 번호 — 확인 상태에 들어가고 나올 때마다 오른다. */
-  private checkNo = 0;
-  private checkNeeded = false;
   /** 마지막 사용자 쓰기의 단조 시각 — 본문이 있는 제출은 이때부터 반영 대기가 지난 뒤에 검사한다. */
   private lastWriteAt = Number.NEGATIVE_INFINITY;
   /** 줄에 세운 입력의 누계 — 값이 같으면 그 사이 받은 입력이 없다(07 경합 차단). */
@@ -119,11 +106,6 @@ export class InputQueue {
     }
     if (this.closedSources.has(input.source)) {
       return Promise.reject(inputCancelled("its connection already lost earlier input"));
-    }
-    const refused = this.checkRefusal(input);
-    if (refused) {
-      if (!input.settle) this.closeSource(input.source, "its connection lost earlier input");
-      return Promise.reject(refused);
     }
     // 남은 기한 — 보낸 쪽의 값이라도 데몬 응답 기한보다 길게 기다리지 않는다.
     const remaining = Math.min(input.remaining ?? DAEMON_RESPONSE_TIMEOUT_MS, DAEMON_RESPONSE_TIMEOUT_MS);
@@ -154,24 +136,6 @@ export class InputQueue {
   /** 쓰는 중이거나 기다리는 입력이 있다(07 — 먼저 줄 선 입력이 있으면 위임을 쓰지 않는다). */
   busy(): boolean {
     return this.running !== undefined || this.user.length > 0;
-  }
-
-  /** 화면 확인 상태 — 화면(웹 frame)에 실어 보낸다. */
-  screenCheck(): { no: number; needed: boolean } {
-    return { no: this.checkNo, needed: this.checkNeeded };
-  }
-
-  /**
-   * 웹의 «확인 후 직접 입력»(사용자가 화면을 보고 누름) — 잠금 중이고 본 번호가 지금 번호와 같을 때만 풀고 번호를 올린다. PTY 에 쓰지 않고
-   * 기다리던 입력을 되살리지 않는다(잠글 때 이미 모두 미실행으로 끝냈다). 아니면 TERM_SCREEN_CHECK.
-   */
-  confirmCheck(seen: number): void {
-    if (!this.checkNeeded || seen !== this.checkNo) {
-      throw screenCheck(this.checkNeeded ? "the screen check changed since it was shown" : "the screen does not need a check");
-    }
-    this.checkNeeded = false;
-    this.checkNo += 1;
-    this.host.checkChanged?.();
   }
 
   /** 입력원(연결)이 끊겼다 — 그 입력원의 미실행분(화면을 기다리던 건 포함)을 쓰지 않고 거절하고, 이후 제출도 거절한다. */
@@ -237,38 +201,6 @@ export class InputQueue {
     }
   }
 
-  /**
-   * 화면 확인 판정 — 확인이 필요하면 로컬 입력만 풀고 지나가고 나머지는 거절, 번호를 단 입력은 지금 번호와 같아야. 거절이면 그 오류.
-   * 받을 때와 쓰기 직전에 본다(기다리는 사이 번호가 바뀔 수 있다).
-   */
-  private checkRefusal(input: UserInput): TermError | undefined {
-    if (this.checkNeeded) {
-      if (!input.local) return screenCheck("an earlier submit may have left text on the screen");
-      this.checkNeeded = false;
-      this.checkNo += 1;
-      this.host.checkChanged?.();
-      return undefined;
-    }
-    if (input.checkNo !== undefined && input.checkNo !== this.checkNo) {
-      return screenCheck("it was typed before the screen check changed");
-    }
-    return undefined;
-  }
-
-  /** 제출이 partial·unknown 으로 끝났다 — 화면 확인으로 바꾸고 기다리던 입력을 모두 미실행으로 끝낸다(재생하지 않는다). */
-  private needCheck(): void {
-    if (!this.checkNeeded) {
-      this.checkNeeded = true;
-      this.checkNo += 1;
-      this.host.checkChanged?.();
-    }
-    for (const pending of this.user.splice(0)) {
-      if (!pending.input.settle) this.closedSources.add(pending.input.source);
-      pending.reject(screenCheck("an earlier submit may have left text on the screen"));
-    }
-    this.queuedBytes = 0;
-  }
-
   /** 쓰기 직전 — 마감·유효성을 다시 보고 쓴다. 못 쓰는 건은 {@link fail} 로. */
   private writeUser(pending: Pending): void {
     if (performance.now() > pending.deadline) {
@@ -277,11 +209,6 @@ export class InputQueue {
     }
     if (!pending.input.valid()) {
       this.fail(pending, inputCancelled("the term daemon that sent it no longer holds the holder lease"));
-      return;
-    }
-    const refused = this.checkRefusal(pending.input);
-    if (refused) {
-      this.fail(pending, refused);
       return;
     }
     try {
@@ -307,7 +234,6 @@ export class InputQueue {
       pending.input.write();
     } catch (error) {
       this.fail(pending, submitted ? submitUnknown(error) : error);
-      if (submitted) this.needCheck();
       return;
     } finally {
       this.lastWriteAt = performance.now();
@@ -330,7 +256,6 @@ export class InputQueue {
           enter.check();
         } catch (error) {
           pending.reject(submitPartial(error instanceof Error ? error.message : String(error)));
-          this.needCheck();
           this.drain();
           return;
         }
@@ -339,7 +264,6 @@ export class InputQueue {
           pending.resolve();
         } catch (error) {
           pending.reject(submitUnknown(error));
-          this.needCheck();
         } finally {
           this.lastWriteAt = performance.now();
         }
@@ -350,14 +274,13 @@ export class InputQueue {
 
   /**
    * 방향키 한 번(질문 답) — 쓰고 이 건이 줄을 쥔 채 반영 대기 → 다 그린 뒤 관찰 → 다시 쓰기 직전 검사부터({@link writeUser}).
-   * 쓰기가 던지면 unknown · 관찰 실패는 partial(이동만) — 둘 다 화면 확인으로 잠근다.
+   * 쓰기가 던지면 unknown · 관찰 실패는 partial(이동만).
    */
   private writeMove(pending: Pending, move: () => void): void {
     try {
       move();
     } catch (error) {
       pending.reject(submitUnknown(error));
-      this.needCheck();
       return;
     } finally {
       this.lastWriteAt = performance.now();
@@ -378,11 +301,10 @@ export class InputQueue {
     }, INPUT_REFLECT_WAIT_MS);
   }
 
-  /** 한 건을 못 썼다 — 거절하고, 답이 없는 흐름이면 그 입력원을 닫는다(뒤 조각을 잇지 않는다). 방향키를 쓴 뒤면 partial(이동만)로 잠근다. */
+  /** 한 건을 못 썼다 — 거절하고, 답이 없는 흐름이면 그 입력원을 닫는다(뒤 조각을 잇지 않는다). 방향키를 쓴 뒤면 partial(이동만). */
   private fail(pending: Pending, error: unknown): void {
     if (pending.moved) {
       pending.reject(submitPartial(error instanceof Error ? error.message : String(error), "moved"));
-      this.needCheck();
       return;
     }
     pending.reject(error);
@@ -393,14 +315,13 @@ export class InputQueue {
   private closeSource(source: object, why: string): void {
     if (this.closedSources.has(source)) return;
     this.closedSources.add(source);
-    // 본문을 쓴 제출은 끝낸다(받은 한 건은 원래 인스턴스에서 — 입력 큐 설계 «4» 6). 방향키만 쓴 질문 답은 새 본문을 시작하지 않고 partial 로 잠근다.
+    // 본문을 쓴 제출은 끝낸다(받은 한 건은 원래 인스턴스에서 — 입력 큐 설계 «4» 6). 방향키만 쓴 질문 답은 새 본문을 시작하지 않고 partial 로 끝낸다.
     if (this.running?.input.source === source && this.running.enterTimer === undefined) {
       const running = this.running;
       this.running = undefined;
       if (running.moved) {
         clearTimeout(running.moveTimer);
         running.reject(submitPartial(why, "moved"));
-        this.needCheck();
       } else {
         running.reject(inputCancelled(why));
       }

@@ -11,7 +11,7 @@ import { reduceAttempt, type Attempt } from "./workerAttempt";
 
 /** 넣을 세션 — TermSession 의 07a 두 메서드. */
 export interface DispatchTarget {
-  awaitAgentReady(remaining: number, signal: AbortSignal): Promise<{ checkNo: number; mark: number }>;
+  awaitAgentReady(remaining: number, signal: AbortSignal): Promise<{ mark: number }>;
   submitWorkerInput(line: string, origin: InputOrigin, mark: number, hold: AgentInputHold): Promise<void>;
 }
 
@@ -26,8 +26,8 @@ export interface DispatchRequest {
   store: AttemptStore;
   /** 요청의 응답 기한(epoch ms) — 준비 대기·넣기가 이 안에서 끝난다. */
   deadline: number;
-  /** 넣기 출처 — 준비 때 본 화면 확인 번호를 싣는다(연결·임대 세대·남은 기한은 holder 가 채운다). */
-  origin(checkNo: number): InputOrigin;
+  /** 넣기 출처 — 연결·임대 세대·남은 기한(holder 가 채운다). */
+  origin(): InputOrigin;
   /** 요청 연결이 끊기면 — 본문 전이면 미실행. */
   signal: AbortSignal;
   /** 07 가드 — 같은 시도·총괄 생존·임대를 본문 직전과 Enter 직전에 다시 본다. 던지면 그 쓰기를 하지 않는다. */
@@ -57,7 +57,7 @@ export async function dispatchAttempt(request: DispatchRequest): Promise<Attempt
   if (!opened || opened.stage !== "running" || opened.dispatch.state !== "waiting") return opened as Attempt;
   const { brief } = opened.dispatch;
   let line: string;
-  let ready: { checkNo: number; mark: number };
+  let ready: { mark: number };
   try {
     line = buildWorkerInput({ parentInstance: opened.parentInstance, taskId: opened.taskId, attemptId: opened.attemptId }, brief);
     ready = await session.awaitAgentReady(request.deadline - Date.now(), request.signal);
@@ -75,7 +75,7 @@ export async function dispatchAttempt(request: DispatchRequest): Promise<Attempt
   };
   let failure: unknown;
   try {
-    await session.submitWorkerInput(line, request.origin(ready.checkNo), ready.mark, { check: current, written: () => undefined, enter: current });
+    await session.submitWorkerInput(line, request.origin(), ready.mark, { check: current, written: () => undefined, enter: current });
   } catch (error) {
     failure = error ?? new Error("the task write failed without an error");
   }

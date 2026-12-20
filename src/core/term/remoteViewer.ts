@@ -31,15 +31,13 @@ export interface FrameBody {
   cursor?: ScreenCursor;
   instance: string;
   executedThrough: number;
-  /** 화면 확인 상태(term 우편함 03 — 새 holder) — 웹은 키를 누른 순간 본 no 를 입력에 싣는다. 옛 holder 면 없다. */
-  check?: ScreenCheck;
+  /**
+   * 옛 화면 확인 칸 — 0.21.6 은 잠그지 않아 우편 칸이 있을 때만 늘 {no 0, needed false} 를 싣는다. ★지금 웹은 이 칸이 있어야 우편 조작을 열고
+   * 그 no 를 우편 명령(계약의 check)에 싣는다 — 웹이 이 칸을 안 보게 바뀌면 지운다. holder 의 값은 읽지 않는다(옛 holder 의 잠금을 웹에 보이지 않는다).
+   */
+  check?: { no: 0; needed: false };
   /** 묶인 세션의 우편 칸(term 우편함 05c · mailView.MailView) — 이 링크가 mailV1 을 쓰고 holder 가 칸을 줄 때만. 본문 없음. */
   mail?: MailView;
-}
-
-export interface ScreenCheck {
-  no: number;
-  needed: boolean;
 }
 
 export interface ViewerDeps {
@@ -236,18 +234,17 @@ export class RemoteViewer {
       const lines = readLines(data);
       const attributes = readStyles(data, lines.length);
       const outer = { linkId: target.linkId, channelId: this.deps.channelId, session: name, cols, rows };
-      const check = readCheck(data);
       // 우편 칸은 이 링크가 쓸 때만 싣는다 — 끈 뒤(서버 거절) 옛 holder 답에 남은 칸이 실리지 않게.
       const mail = this.deps.mail() ? readMailView(data) : undefined;
-      // ★확인·우편 칸도 화면 글자보다 먼저 자리를 잡는다 — 상한 안에서 글자를 줄이지 칸을 버리지 않는다.
-      const sealed = { ...(modes ? { modes } : {}), ...(attributes ? { styles: attributes.styles } : {}), instance, ...(check ? { check } : {}),
-        ...(mail ? { mail } : {}) };
+      // ★우편 칸(과 웹 호환 확인 칸)도 화면 글자보다 먼저 자리를 잡는다 — 상한 안에서 글자를 줄이지 칸을 버리지 않는다.
+      const sealed: Pick<FrameBody, "modes" | "styles" | "instance" | "check" | "mail"> = { ...(modes ? { modes } : {}),
+        ...(attributes ? { styles: attributes.styles } : {}), instance, ...(mail ? { mail, check: { no: 0, needed: false } } : {}) };
       const frame = screenFrame(lines, frameBudget(target.frameMaxBytes, outer, sealed), attributes);
       if (frame.dropped !== dropped) {
         dropped = frame.dropped;
         this.deps.log.write({ event: "remote_frame_trimmed", channelId: this.deps.channelId, session: name, dropped });
       }
-      const key = `${frame.hash}:${cols}x${rows}:${JSON.stringify(modes ?? null)}:${instance}:${executedThrough}:${JSON.stringify(check ?? null)}`
+      const key = `${frame.hash}:${cols}x${rows}:${JSON.stringify(modes ?? null)}:${instance}:${executedThrough}`
         + `:${JSON.stringify(mail ?? null)}`;
       if (key === sentKey) continue;
       let box: { n: number; c: string };
@@ -314,13 +311,4 @@ export class RemoteViewer {
     this.wakeUp = undefined;
     wake?.();
   }
-}
-
-/** read 답의 화면 확인 상태 — 옛 holder 면 undefined. 순수 함수. */
-function readCheck(data: unknown): ScreenCheck | undefined {
-  if (!data || typeof data !== "object" || !("check" in data)) return undefined;
-  const check = (data as { check: unknown }).check;
-  if (!check || typeof check !== "object") return undefined;
-  const { no, needed } = check as { no?: unknown; needed?: unknown };
-  return Number.isSafeInteger(no) && (no as number) >= 0 && typeof needed === "boolean" ? { no: no as number, needed } : undefined;
 }

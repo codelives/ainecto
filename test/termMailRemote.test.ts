@@ -93,7 +93,7 @@ const mailOf = (frame: OpenedFrame) => frame.mail as { revision: number; pending
 const VERIFIED = process.platform === "darwin" || process.platform === "linux";
 
 describe.runIf(VERIFIED)("웹 우편 조작(05c) — 가짜 서버 한 바퀴", () => {
-  it("묶인 두 세션 · 세 건 송신 → 출력 없이 건수 3 → 넣기 한 번(본문+Enter 한 번) → 3→2건 · 같은 opId 다시 보내도 0회 · 다른 탭의 옛 표 폐기는 stale → 폐기 2건 → 잠금(partial) → 풀기·폐기로 복구", async () => {
+  it("묶인 두 세션 · 세 건 송신 → 출력 없이 건수 3 → 넣기 한 번(본문+Enter 한 번) → 3→2건 · 같은 opId 다시 보내도 0회 · 다른 탭의 옛 표 폐기는 stale → 폐기 2건 → partial 이어도 채널·세션 그대로(같은 탭에서 입력·폐기 — 0.21.6)", async () => {
     fake.features = ["submitV1", "mailV1", "holderOutdatedV1"];
     fake.principal = { userId: USER_ID, callerAgentUuid: null, pcId: PC_ID };
     const { w, out } = await boundPair();
@@ -160,26 +160,30 @@ describe.runIf(VERIFIED)("웹 우편 조작(05c) — 가짜 서버 한 바퀴", 
     expect(mailOf(empty)).toEqual({ revision: expect.any(Number), pending: 0, needsUser: false, droppableCount: 0, reason: "empty",
       canInsert: false, canDrop: false });
 
-    // 잠금 — 붙여넣기 순간 에이전트가 막힘을 알린다 → partial · 채널 닫힘 · 잠금
+    // partial — 붙여넣기 순간 에이전트가 막힘을 알린다 → partial(봉인 답에 실림) · ★채널을 닫지 않고 세션도 잠그지 않는다(0.21.6 · Ryan 12-20)
     writeFileSync(`${out}.block`, "");
     await mailFromB(w, "MAILMARK-4 넷째");
     const blocked = await frameWhere(tab1, (frame) => mailOf(frame)?.canInsert === true && mailOf(frame)?.pending === 1, "insertable again");
     const partial = await tab1.mail("w", blocked.instance, mailOf(blocked)!.opId!,
       { action: "insert", revision: mailOf(blocked)!.revision, check: blocked.check!.no });
-    expect((await answered(tab1, partial)).sealed).toMatchObject({ ok: false, result: { action: "insert", outcome: "partial", reason: "partial" } });
-    await until(() => tab1.closedReason() !== undefined, "channel closed after partial");
-    const locked = await frameWhere(tab2, (frame) => frame.check?.needed === true && mailOf(frame)?.reason === "partial", "locked frame");
-    expect(mailOf(locked)).toMatchObject({ canInsert: false, canDrop: true, pending: 1 });
+    const partialAnswer = (await answered(tab1, partial)).sealed as { result: { requestN: number } };
+    expect(partialAnswer).toMatchObject({ ok: false, result: { action: "insert", outcome: "partial", reason: "partial" } });
+    const after = await frameWhere(tab1, (frame) => mailOf(frame)?.reason === "partial" && frame.executedThrough >= partialAnswer.result.requestN,
+      "same tab after partial — executed through the partial insert");
+    expect(after.check, "확인 칸은 늘 0·false(웹 호환)").toEqual({ no: 0, needed: false });
+    expect(mailOf(after)).toMatchObject({ canInsert: false, canDrop: true, pending: 1 });
 
-    // 복구 — 맞는 번호로 풀기(PTY 0바이트) → 맨 앞 건 폐기 → 0건
+    // 같은 탭에서 그대로 — 직접 입력은 쓰고, 맨 앞 건 폐기 → 0건
     const before = readFileSync(out, "utf8");
-    await tab2.send("unlock", { session: "w", instance: locked.instance, check: locked.check!.no }, { session: "w" });
-    const released = await frameWhere(tab2, (frame) => frame.check?.needed === false && frame.n > locked.n, "released");
-    const clear = await tab2.mail("w", released.instance, mailOf(released)!.opId!,
-      { action: "drop", revision: mailOf(released)!.revision, check: released.check!.no, droppableCount: 1 });
-    expect((await answered(tab2, clear)).sealed).toMatchObject({ ok: true, result: { outcome: "dropped", count: 1 } });
-    await until(() => listedRow("w")?.mailPending === 0, "badge 0 after recovery");
-    expect(readFileSync(out, "utf8"), "풀기·폐기는 PTY 에 쓰지 않는다").toBe(before);
+    const typedAfter = await tab1.input("w", after.instance, "Z");
+    await until(() => readFileSync(out, "utf8") === `${before}Z`, "input after partial");
+    const next = await frameWhere(tab1, (frame) => frame.executedThrough >= typedAfter.n && mailOf(frame)?.opId !== undefined, "frame after the input");
+    const clear = await tab1.mail("w", next.instance, mailOf(next)!.opId!,
+      { action: "drop", revision: mailOf(next)!.revision, check: next.check!.no, droppableCount: 1 });
+    expect((await answered(tab1, clear)).sealed).toMatchObject({ ok: true, result: { outcome: "dropped", count: 1 } });
+    await until(() => listedRow("w")?.mailPending === 0, "badge 0 after drop");
+    expect(readFileSync(out, "utf8"), "폐기는 PTY 에 쓰지 않는다").toBe(`${before}Z`);
+    expect(tab1.closedReason(), "partial 로 채널을 닫지 않는다").toBeUndefined();
 
     // 일반 서버 본문·로그에 우편 본문 0자
     expect(fake.calls.map((call) => call.raw).join("\n")).not.toContain("MAILMARK");
@@ -204,7 +208,7 @@ describe.runIf(VERIFIED)("웹 우편 조작(05c) — 가짜 서버 한 바퀴", 
     tab.watch("w");
     const frame = await frameWhere(tab, () => true, "frame");
     expect(frame.mail).toBeUndefined();
-    const forced = await tab.mail("w", frame.instance, "00000000-0000-4000-8000-0000000000aa", { action: "insert", revision: 1, check: frame.check!.no });
+    const forced = await tab.mail("w", frame.instance, "00000000-0000-4000-8000-0000000000aa", { action: "insert", revision: 1, check: 0 });
     expect((await answered(tab, forced)).sealed).toMatchObject({ ok: false, result: { outcome: "not-sent" } });
     await sleep(300);
     expect(existsSync(out) ? readFileSync(out, "utf8") : "").toBe("");

@@ -124,7 +124,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·검
     const brief = "빈 경로 오류를 재현하라 \"인용\"\n둘째 줄\x1b[31m";
     const started = await call("lead", { op: "worker-start", parentInstance: lead, taskId: task, name: "audit", tool: "codex", brief });
     expect(started).toMatchObject({ ok: true, data: { name: "audit", parentInstance: lead, taskId: task, tool: "codex", stage: "running", version: 3,
-      dispatch: { state: "submitted", check: { no: 0, needed: false } }, rules: { role: "sub", channel: "first-input", version: 1 } } });
+      dispatch: { state: "submitted" }, rules: { role: "sub", channel: "first-input", version: 1 } } });
     if (!started.ok) return;
     const { attemptId, instance: audit } = started.data as { attemptId: string; instance: string };
     const first = `\x1b[200~${buildWorkerInput({ parentInstance: lead, taskId: task, attemptId }, brief)}\x1b[201~\r`;

@@ -263,13 +263,12 @@ describe("TermSession (real PTY)", () => {
       const body = parts ?? ["BODY"];
       const want = `${body.map((part) => pasteBytes(part, (result as PromiseFulfilledResult<boolean>).value)).join("")}\r`;
       expect(await readFile(out, "utf8"), name).toBe(want);
-      expect(session.screenCheck().needed, name).toBe(false);
       session.kill();
     }
     await rm(dir, { recursive: true, force: true });
   }, 60_000);
 
-  it("화면 확인(term 우편함 03 P0-1) — 본문 뒤 붙은 화면이 생겨 partial 이면 다른 탭이 기다리던 Enter 는 미실행 거절(남은 글 제출 0) · 확인 전 새 입력 거절 · 웹 확인(번호가 맞을 때만)이 PTY 0바이트로 풀고 새 번호의 입력은 쓴다", async () => {
+  it("잠금 없음(0.21.6 · Ryan 12-20) — 본문 뒤 붙은 화면이 생겨 partial 이어도 다른 탭이 기다리던 Enter 는 그 뒤 쓰고, 뒤에 온 새 입력도 쓴다", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-submit-check-"));
     const out = join(dir, "got");
     const session = await TermSession.start(
@@ -285,21 +284,10 @@ describe("TermSession (real PTY)", () => {
     const sink = new RecordingSink();
     session.attach(sink, 80, 24);
     await expect(a).rejects.toMatchObject({ code: "TERM_SUBMIT_PARTIAL" });
-    await expect(b).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
+    await b;
     session.detach(sink);
-    expect(session.screenCheck().needed).toBe(true);
-    await expect(session.send("x", false, tabB)).rejects.toMatchObject({ code: "TERM_SCREEN_CHECK" });
-    await sleep(300);
-    expect(await readFile(out, "utf8"), "본문만 — 다른 탭의 Enter 가 제출하지 않았다").toBe("abcd");
-    // 재확인 P0-1 — 웹의 «확인 후 직접 입력»: 번호가 맞아야 풀린다 · PTY 0바이트 · 번호가 오른다.
-    const locked = session.screenCheck();
-    expect(() => session.confirmCheck(locked.no - 1)).toThrow(expect.objectContaining({ code: "TERM_SCREEN_CHECK" }));
-    session.confirmCheck(locked.no);
-    expect(session.screenCheck()).toEqual({ no: locked.no + 1, needed: false });
-    await sleep(300);
-    expect(await readFile(out, "utf8"), "풀기는 쓰지 않는다").toBe("abcd");
-    await session.send("z", false, { ...tabB, checkNo: locked.no + 1 });
-    await until(async () => (await readFile(out, "utf8")) === "abcdz", "input after the check");
+    await session.send("z", false, tabB);
+    await until(async () => (await readFile(out, "utf8")) === "abcd\rz", "waiting Enter and the next input");
     session.kill();
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
@@ -360,7 +348,7 @@ describe("TermSession — 우편 넣기(05b)", () => {
       sender.send(session.mailbox, { to: session.instance, seq, type: "report", body });
     };
     const got = async (): Promise<string> => await readFile(out, "utf8").catch(() => "");
-    const insert = (opId: string) => (armed = true) && session.insertMail({ revision: session.mailbox.status().revision, checkNo: session.screenCheck().no, opId }, ORIGIN);
+    const insert = (opId: string) => (armed = true) && session.insertMail({ revision: session.mailbox.status().revision, opId }, ORIGIN);
     return { session, out, mail, got, insert };
   }
 
@@ -395,9 +383,8 @@ describe("TermSession — 우편 넣기(05b)", () => {
     expect(await a.insert("op-1")).toMatchObject({ result: "stale", code: "inserted" });
     a.mail("넷째");
     expect(await a.insert("op-3")).toMatchObject({ result: "stale", code: "inserted" });
-    // 판이 다르거나 화면 확인 번호가 다르면 stale.
-    expect(await a.session.insertMail({ revision: 0, checkNo: a.session.screenCheck().no, opId: "op-4" }, ORIGIN)).toMatchObject({ result: "stale" });
-    expect(await a.session.insertMail({ revision: a.session.mailbox.status().revision, checkNo: 99, opId: "op-5" }, ORIGIN)).toMatchObject({ result: "stale" });
+    // 판이 다르면 stale.
+    expect(await a.session.insertMail({ revision: 0, opId: "op-4" }, ORIGIN)).toMatchObject({ result: "stale" });
     await sleep(400);
     expect(await a.got()).toBe(`${PASTE}\r`);
     // ack 로 첫 건이 사라지면 다음 글을 넣는다.
@@ -408,7 +395,7 @@ describe("TermSession — 우편 넣기(05b)", () => {
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
 
-  it("전경 — 셸 복귀·종료·백그라운드·PID 재사용·실행 파일 교체·관찰 실패: 본문 전이면 0바이트(not-sent·새 잠금 없음) · 본문 뒤면 Enter 0회와 partial 잠금", async () => {
+  it("전경 — 셸 복귀·종료·백그라운드·PID 재사용·실행 파일 교체·관찰 실패: 본문 전이면 0바이트(not-sent) · 본문 뒤면 Enter 0회와 partial", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-agent-front-"));
     const fronts: Front[] = ["shell", "exit", "background", "pid-reuse", "exe-swap", "probe-failed"];
     const runs = await Promise.all(fronts.flatMap((front) => [
@@ -436,15 +423,12 @@ describe("TermSession — 우편 넣기(05b)", () => {
       if (at === "body") {
         expect(results[index], label).toMatchObject({ result: "not-sent", code: "TERM_AGENT_NOT_FRONT" });
         expect(await rig.got(), label).toBe("");
-        expect(rig.session.screenCheck().needed, label).toBe(false);
         // 실행권을 놓았다 — 원인이 사라지면 다시 넣을 수 있다(자동 재시도는 없다).
         expect(rig.session.mailbox.snapshot().droppable, label).toBe(1);
       } else {
         expect(results[index], label).toMatchObject({ result: "partial" });
         expect(await rig.got(), label).toBe(PASTE);
-        expect(rig.session.screenCheck().needed, label).toBe(true);
-        // 해제만으로 재입력 0회 · 같은 판본은 다시 넣지 않는다.
-        rig.session.confirmCheck(rig.session.screenCheck().no);
+        // 재입력 0회 · 같은 판본은 다시 넣지 않는다.
         expect(await rig.insert("op-again"), label).toMatchObject({ result: "stale", code: "inserted" });
       }
       rig.session.kill();
@@ -487,7 +471,6 @@ describe("TermSession — 우편 넣기(05b)", () => {
     for (const [index, { name, rig, want }] of runs.entries()) {
       expect(results[index], name).toMatchObject({ result: want });
       expect(await rig.got(), name).toBe(want === "not-sent" ? "" : want === "partial" ? PASTE : `${PASTE}\r`);
-      expect(rig.session.screenCheck().needed, name).toBe(want === "partial");
       rig.session.kill();
     }
     await rm(dir, { recursive: true, force: true });
@@ -544,7 +527,7 @@ describe.skipIf(process.platform === "win32")("TermSession — 실기 전경 관
     };
     const insert = async () => {
       sender.send(session.mailbox, { to: session.instance, seq: 1, type: "report", body: "보고" });
-      return await session.insertMail({ revision: session.mailbox.status().revision, checkNo: session.screenCheck().no, opId: "op" }, ORIGIN);
+      return await session.insertMail({ revision: session.mailbox.status().revision, opId: "op" }, ORIGIN);
     };
     const pid = session.info().pid;
     const shellInFront = async (): Promise<boolean> => {
@@ -623,7 +606,7 @@ describe("TermSession — 작업자 첫 입력(07a)", () => {
     const dispatch = async (hold = pass, remaining = 5_000, signal = new AbortController().signal) => {
       try {
         const ready = await session.awaitAgentReady(remaining, signal);
-        await session.submitWorkerInput(LINE, { ...ORIGIN, checkNo: ready.checkNo }, ready.mark, hold);
+        await session.submitWorkerInput(LINE, ORIGIN, ready.mark, hold);
         return agentInputResult(undefined);
       } catch (error) {
         return agentInputResult(error);
@@ -646,7 +629,7 @@ describe("TermSession — 작업자 첫 입력(07a)", () => {
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
 
-  it("보고 없음·기한 지남·연결 취소·세션 끝은 0바이트 not-sent · 잠금 없음", async () => {
+  it("보고 없음·기한 지남·연결 취소·세션 끝은 0바이트 not-sent", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-worker-none-"));
     const silent = await workerRig(dir, "silent", "stty raw -echo; cat > OUT");
     const abort = new AbortController();
@@ -663,7 +646,6 @@ describe("TermSession — 작업자 첫 입력(07a)", () => {
     ]);
     for (const r of [silent, aborted]) {
       expect(await r.got()).toBe("");
-      expect(r.session.screenCheck().needed).toBe(false);
       r.session.kill();
     }
     await rm(dir, { recursive: true, force: true });
@@ -683,13 +665,13 @@ describe("TermSession — 작업자 첫 입력(07a)", () => {
     await until(() => queued.session.info().agentState === "idle", "idle report");
     const ready = await queued.session.awaitAgentReady(5_000, new AbortController().signal);
     const human = queued.session.send("앞선", false, ORIGIN);
-    results.push(queued.session.submitWorkerInput(LINE, { ...ORIGIN, checkNo: ready.checkNo }, ready.mark, pass).then(
+    results.push(queued.session.submitWorkerInput(LINE, ORIGIN, ready.mark, pass).then(
       () => agentInputResult(undefined), (error: unknown) => agentInputResult(error)));
     await human;
     // 본문 직전 접수 — 넣기가 줄을 쥔 뒤(화면·전경 관찰 중) 사람이 친다.
     await until(() => late.session.info().agentState === "idle", "idle report");
     const lateReady = await late.session.awaitAgentReady(5_000, new AbortController().signal);
-    results.push(late.session.submitWorkerInput(LINE, { ...ORIGIN, checkNo: lateReady.checkNo }, lateReady.mark, pass).then(
+    results.push(late.session.submitWorkerInput(LINE, ORIGIN, lateReady.mark, pass).then(
       () => agentInputResult(undefined), (error: unknown) => agentInputResult(error)));
     void late.session.send("늦은", false, ORIGIN);
     expect(await Promise.all(results)).toEqual([
@@ -710,7 +692,7 @@ describe("TermSession — 작업자 첫 입력(07a)", () => {
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
 
-  it("가드 — 본문 직전 거절은 0바이트 · Enter 직전 거절(총괄 종료)은 Enter 0회와 03 잠금 · 잠긴 세션은 준비에서 거절", async () => {
+  it("가드 — 본문 직전 거절은 0바이트 · Enter 직전 거절(총괄 종료)은 Enter 0회 partial", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-worker-guard-"));
     const before = await workerRig(dir, "before", `stty raw -echo; ${IDLE}; cat > OUT`);
     const enter = await workerRig(dir, "enter", `stty raw -echo; ${IDLE}; cat > OUT`);
@@ -723,9 +705,6 @@ describe("TermSession — 작업자 첫 입력(07a)", () => {
     expect(written).toBe(1);
     await sleep(400);
     expect(await before.got()).toBe("");
-    expect(await enter.got()).toBe(PASTE);
-    expect(enter.session.screenCheck().needed).toBe(true);
-    expect(await enter.dispatch()).toEqual({ result: "not-sent", code: "TERM_SCREEN_CHECK" });
     expect(await enter.got()).toBe(PASTE);
     for (const r of [before, enter]) r.session.kill();
     await rm(dir, { recursive: true, force: true });
@@ -744,7 +723,7 @@ describe("TermSession — 작업자 첫 입력(07a)", () => {
         createdAt: new Date().toISOString() }, () => undefined);
       const ready = await session.awaitAgentReady(5_000, new AbortController().signal);
       await sleep(300);
-      const result = await session.submitWorkerInput(LINE, { ...ORIGIN, checkNo: ready.checkNo }, ready.mark, pass).then(() => agentInputResult(undefined), agentInputResult);
+      const result = await session.submitWorkerInput(LINE, ORIGIN, ready.mark, pass).then(() => agentInputResult(undefined), agentInputResult);
       return { session, result, got: async () => await readFile(out, "utf8").catch(() => "") };
     };
     const direct = await start("direct", true);
@@ -791,25 +770,24 @@ describe("TermSession — 질문 답(0.21.3 · 단일 질문 창의 직접 입�
     return { session, got: async (): Promise<string> => await readFile(out, "utf8").catch(() => "") };
   }
 
-  it("성공 — 첫 보기에서 ↓ 두 번(보기 확인 → 빈 편집 확인) → 붙여넣기 한 번 → Enter 한 번 · 이미 빈 편집이면 이동 0회 · 확인 번호 없이도 답한다 · 잠금 없음", async () => {
+  it("성공 — 첫 보기에서 ↓ 두 번(보기 확인 → 빈 편집 확인) → 붙여넣기 한 번 → Enter 한 번 · 이미 빈 편집이면 이동 0회", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-ask-ok-"));
     const cases: Case[] = [{ name: "first", answer: "1" }, { name: "blank", set: "C", start: "blank", answer: "2. 먼저 설명" }];
     const started = await Promise.all(cases.map(async (item) => ({ item, ...(await askSession(dir, item)) })));
     for (const { session } of started) await until(() => session.info().agentState === "blocked", "question report");
     await sleep(200);
     for (const { item, session, got } of started) {
-      await session.submit([item.answer!], item.name === "first" ? ORIGIN : { ...ORIGIN, checkNo: session.screenCheck().no });
+      await session.submit([item.answer!], ORIGIN);
       const moves = item.start === "blank" ? "" : DOWN + DOWN;
       const want = `${moves}${pasteBytes(item.answer!, true)}\r`;
       await until(async () => (await got()).length >= want.length, `${item.name} — bytes`);
       expect(await got(), item.name).toBe(want);
-      expect(session.screenCheck(), item.name).toEqual({ no: 0, needed: false });
       session.kill();
     }
     await rm(dir, { recursive: true, force: true });
   }, 60_000);
 
-  it("이동 뒤 어긋남 — 무반영·두 칸 이동·다른 질문·권한 창 보고는 ↓ 한 번만 쓰고 partial(글·Enter 0) · 붙인 뒤 권한 창이면 Enter 0회 partial · 모두 잠근다", async () => {
+  it("이동 뒤 어긋남 — 무반영·두 칸 이동·다른 질문·권한 창 보고는 ↓ 한 번만 쓰고 partial(글·Enter 0) · 붙인 뒤 권한 창이면 Enter 0회 partial", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-ask-stop-"));
     const cases: (Case & { got: string; moved: boolean })[] = [
       { name: "stuck", variant: "stuck", got: DOWN, moved: true },
@@ -821,49 +799,41 @@ describe("TermSession — 질문 답(0.21.3 · 단일 질문 창의 직접 입�
     const started = await Promise.all(cases.map(async (item) => ({ item, ...(await askSession(dir, item)) })));
     for (const { session } of started) await until(() => session.info().agentState === "blocked", "question report");
     await sleep(200);
-    const results = await Promise.allSettled(started.map(({ session }) => session.submit(["1"], { ...ORIGIN, checkNo: session.screenCheck().no })));
+    const results = await Promise.allSettled(started.map(({ session }) => session.submit(["1"], ORIGIN)));
     await sleep(400);
     for (const [index, { item, session, got }] of started.entries()) {
       expect(results[index], item.name).toMatchObject({ status: "rejected", reason: { code: "TERM_SUBMIT_PARTIAL",
         message: expect.stringContaining(item.moved ? "the text and Enter were not sent" : "The text was typed but Enter was not sent") } });
       expect(await got(), item.name).toBe(item.got);
-      expect(session.screenCheck().needed, item.name).toBe(true);
       session.kill();
     }
     await rm(dir, { recursive: true, force: true });
   }, 60_000);
 
-  it("못 알아보거나 답으로 붙일 수 없으면 일반 보내기(본문+Enter · 잠금 없음) — 기존 초안 · Claude 가 아닌 전경 · 두 조각 · 여러 줄 · 경로 · 옛 계산 모듈 · 낡은 확인 번호만 0바이트", async () => {
+  it("못 알아보거나 답으로 붙일 수 없으면 일반 보내기(본문+Enter) — 기존 초안 · Claude 가 아닌 전경 · 두 조각 · 여러 줄 · 경로 · 옛 계산 모듈", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-ask-plain-"));
-    const cases: (Case & { stale?: true })[] = [
+    const cases: Case[] = [
       { name: "draft", draftStart: true, start: 2 },
       { name: "not-claude", exe: "/usr/bin/vim" },
       { name: "two-parts", parts: ["1", "/tmp/00000000-0000-4000-8000-000000000000.png"] },
       { name: "two-lines", parts: ["a\nb"] },
       { name: "path", parts: ["/tmp/a.png"] },
       { name: "old-compute", oldCompute: true },
-      { name: "stale", stale: true },
     ];
     const started = await Promise.all(cases.map(async (item) => ({ item, ...(await askSession(dir, item)) })));
     for (const { session } of started) await until(() => session.info().agentState === "blocked", "question report");
     await sleep(200);
     const results = await Promise.allSettled(started.map(async ({ item, session }) => {
       const bracketed = (await session.modes()).bracketedPaste;
-      await session.submit(item.parts ?? ["1"], item.stale ? { ...ORIGIN, checkNo: session.screenCheck().no - 1 } : ORIGIN);
+      await session.submit(item.parts ?? ["1"], ORIGIN);
       return bracketed;
     }));
     await sleep(600);
     for (const [index, { item, session, got }] of started.entries()) {
       const result = results[index]!;
-      if (item.stale) {
-        expect(result, item.name).toMatchObject({ status: "rejected", reason: { code: "TERM_SCREEN_CHECK" } });
-        expect(await got(), item.name).toBe("");
-      } else {
-        expect(result, item.name).toMatchObject({ status: "fulfilled" });
-        const bracketed = (result as PromiseFulfilledResult<boolean>).value;
-        expect(await got(), item.name).toBe(`${(item.parts ?? ["1"]).map((part) => pasteBytes(part, bracketed)).join("")}\r`);
-      }
-      expect(session.screenCheck().needed, item.name).toBe(false);
+      expect(result, item.name).toMatchObject({ status: "fulfilled" });
+      const bracketed = (result as PromiseFulfilledResult<boolean>).value;
+      expect(await got(), item.name).toBe(`${(item.parts ?? ["1"]).map((part) => pasteBytes(part, bracketed)).join("")}\r`);
       session.kill();
     }
     await rm(dir, { recursive: true, force: true });

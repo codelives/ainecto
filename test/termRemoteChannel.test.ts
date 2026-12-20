@@ -186,17 +186,14 @@ describe("E2E 채널 장부 — hello·confirm·순서·봉인", () => {
     expect(sealedCommand(wire, plain({ opId: OP, session: "w", instance: INSTANCE, parts: "a" }))).toBeUndefined();
     expect(sealedCommand(wire, plain({ opId: OP, session: "w", instance: INSTANCE }))).toBeUndefined();
     expect(sealedCommand({ ...wire, session: "other" }, plain({ opId: OP, session: "w", instance: INSTANCE, parts: [] }))).toBeUndefined();
-    expect(sealedCommand(wire, plain({ opId: OP, session: "w", instance: INSTANCE, parts: [], check: 3 })), "화면 확인 번호(P0-1)")
-      .toMatchObject({ kind: "submit", check: 3 });
-    expect(sealedCommand(wire, plain({ opId: OP, session: "w", instance: INSTANCE, parts: [], check: -1 }))).toBeUndefined();
+    // 0.21.6 — 옛 화면 확인 번호(check)는 읽지 않는다: 웹이 실어 와도(모양이 틀려도) 명령은 그대로, 번호는 싣지 않는다.
+    for (const check of [3, -1, "2"]) {
+      expect(sealedCommand(wire, plain({ opId: OP, session: "w", instance: INSTANCE, parts: [], check })), `submit check ${String(check)}`)
+        .toEqual({ kind: "submit", opId: OP, session: "w", instance: INSTANCE, parts: [] });
+    }
     const key = { channelId: "c", n: 1, c: "x", kind: "key" as const, session: "w" };
-    expect(sealedCommand(key, plain({ session: "w", instance: INSTANCE, key: "enter", check: 2 }))).toEqual({ kind: "key", session: "w", instance: INSTANCE, key: "enter", check: 2 });
-    expect(sealedCommand(key, plain({ session: "w", instance: INSTANCE, key: "enter", check: "2" }))).toBeUndefined();
-    const unlock = { channelId: "c", n: 1, c: "x", kind: "unlock" as const, session: "w" };
-    expect(sealedCommand(unlock, plain({ session: "w", instance: INSTANCE, check: 1 })), "확인 풀기(재확인 P0-1) — 번호 필수")
-      .toEqual({ kind: "unlock", session: "w", instance: INSTANCE, check: 1 });
-    expect(sealedCommand(unlock, plain({ session: "w", instance: INSTANCE }))).toBeUndefined();
-    expect(sealedCommand({ ...unlock, opId: OP }, plain({ session: "w", instance: INSTANCE, check: 1 }))).toBeUndefined();
+    expect(sealedCommand(key, plain({ session: "w", instance: INSTANCE, key: "enter", check: 2 }))).toEqual({ kind: "key", session: "w", instance: INSTANCE, key: "enter" });
+    expect(wireCommand({ channelId: "c", n: 1, c: "AA", kind: "unlock", session: "w" }), "화면 확인 풀기(unlock)는 명령이 아니다").toBeUndefined();
     expect(wireCommand({ channelId: "c", n: 1, c: "AA", kind: "submit", session: "w", opId: OP, requestId: "r", answerMs: 1500 }), "답 기한(P0-3)")
       .toMatchObject({ answerMs: 1500 });
     expect(wireCommand({ channelId: "c", n: 1, c: "AA", kind: "submit", session: "w", opId: OP, requestId: "r" }))

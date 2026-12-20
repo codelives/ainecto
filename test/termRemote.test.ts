@@ -562,7 +562,7 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     expectLogPairs();
   }, LONG);
 
-  it("화면 확인 번호·답 기한(term 우편함 03 P0-1·P0-3) — 화면에 확인 번호 · 옛 번호를 단 제출은 holder 가 쓰기 전에 거절(not-sent) · 서버 답 기한이 이미 지난 제출은 데몬에 넘기지 않는다(not-sent) · 채널은 그대로", async () => {
+  it("답 기한(term 우편함 03 P0-3) · 확인 번호 없음(0.21.6) — 화면에 확인 칸 없음 · 옛 번호를 단 제출도 쓴다(written) · 서버 답 기한이 이미 지난 제출은 데몬에 넘기지 않는다(not-sent) · 채널은 그대로", async () => {
     await ok("term", "new", "a", "--", "cat");
     fake.features = ["submitV1"];
     const browser = await web();
@@ -571,21 +571,22 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     const channel = await browser.connect();
     channel.watch("a");
     const first = await frameWhere(channel, "a", () => true, "frame a");
-    expect(first.check).toEqual({ no: 0, needed: false });
+    expect(first.check, "우편 칸이 없으면 확인 칸도 싣지 않는다").toBeUndefined();
     const stale = await channel.submit("a", first.instance, ["STALE"], { check: 7 });
     await until(async () => (await channel.answer(stale)) !== undefined, "stale answer");
-    expect((await channel.answer(stale))?.sealed).toMatchObject({ kind: "submit", ok: false, result: { outcome: "not-sent" } });
-    const late = await channel.submit("a", first.instance, ["LATE"], { check: 0, answerMs: 0 });
+    expect((await channel.answer(stale))?.sealed).toMatchObject({ kind: "submit", ok: true, result: { outcome: "written" } });
+    const late = await channel.submit("a", first.instance, ["LATE"], { answerMs: 0 });
     await until(async () => (await channel.answer(late)) !== undefined, "late answer");
     expect((await channel.answer(late))?.sealed).toMatchObject({ kind: "submit", ok: false, result: { outcome: "not-sent" } });
-    const shown = await frameWhere(channel, "a", (frame) => frame.executedThrough === 2, "executed through both refusals");
-    expect(lines(shown.text).some((line) => line.includes("STALE") || line.includes("LATE")), "아무것도 쓰지 않았다").toBe(false);
+    const shown = await frameWhere(channel, "a", (frame) => frame.executedThrough === 2 && lines(frame.text).some((line) => line.includes("STALE")),
+      "executed through both");
+    expect(lines(shown.text).some((line) => line.includes("LATE")), "기한이 지난 제출은 쓰지 않았다").toBe(false);
     expect(channel.closedReason()).toBeUndefined();
     run.stop.abort();
     await run.done;
   }, LONG);
 
-  it("화면 확인 풀기(재확인 P0-1·P0-2) — 본문 뒤 차단으로 partial(잠금) · 새 채널 화면에 needed · 틀린 번호의 unlock 은 아무 일 없음(채널 그대로) · 맞는 번호의 unlock 은 PTY 0바이트로 풀고 번호를 올린다 · 번호 없는 구형 웹 입력은 풀린 뒤에도 쓰지 않는다", async () => {
+  it("잠금 없음(0.21.6 · Ryan 12-20) — 본문 뒤 앱이 답을 기다려도 written(본문+Enter) · 새 채널 화면에 확인 칸 없음 · 옛 번호를 단 입력·번호 없는 입력 모두 쓴다 · 채널 그대로", async () => {
     const out = join(rig.home, "got-lock");
     const rule = "─".repeat(20);
     const script = ["stty raw -echo", `printf '\\033[2J\\033[H%s\\r\\n❯ \\r\\n%s\\033[2;3H\\033]7501;state=idle\\007' '${rule}' '${rule}'`,
@@ -597,31 +598,26 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     await until(() => fake.submitV1 === true, "submitV1 in sessions");
     const first = await browser.connect();
     first.watch("a");
-    const seen = await frameWhere(first, "a", (frame) => frame.check !== undefined && lines(frame.text).some((line) => line.includes("❯")), "prompt frame");
-    const submitted = await first.submit("a", seen.instance, ["abcd"], { check: seen.check!.no });
+    const seen = await frameWhere(first, "a", (frame) => lines(frame.text).some((line) => line.includes("❯")), "prompt frame");
+    const submitted = await first.submit("a", seen.instance, ["abcd"], { check: 3 });
     await until(async () => (await first.answer(submitted)) !== undefined, "submit answer");
-    expect((await first.answer(submitted))?.sealed).toMatchObject({ kind: "submit", result: { outcome: "partial" } });
+    expect((await first.answer(submitted))?.sealed).toMatchObject({ kind: "submit", ok: true, result: { outcome: "written" } });
+    await until(() => readFileSync(out, "utf8") === "abcd\r", "body and one Enter");
     const tab = await browser.connect();
     tab.watch("a");
-    const locked = await frameWhere(tab, "a", (frame) => frame.check?.needed === true, "locked frame");
-    await tab.send("unlock", { session: "a", instance: locked.instance, check: locked.check!.no - 1 }, { session: "a" });
-    await tab.send("unlock", { session: "a", instance: locked.instance, check: locked.check!.no }, { session: "a" });
-    const released = await frameWhere(tab, "a", (frame) => frame.check?.needed === false, "released frame");
-    expect(released.check).toEqual({ no: locked.check!.no + 1, needed: false });
-    expect(tab.closedReason(), "틀린 번호의 풀기도 채널을 닫지 않는다").toBeUndefined();
-    await sleep(300);
-    expect(readFileSync(out, "utf8"), "풀기는 PTY 에 쓰지 않는다").toBe("abcd");
-    await tab.send("input", { session: "a", instance: locked.instance, d: Buffer.from("z").toString("base64"), check: released.check!.no }, { session: "a" });
-    await until(() => readFileSync(out, "utf8") === "abcdz", "input after release");
-    await tab.input("a", locked.instance, "y");
-    await until(() => tab.closedReason() !== undefined, "old web input refused");
-    await sleep(300);
-    expect(readFileSync(out, "utf8"), "번호 없는 구형 입력은 쓰지 않는다").toBe("abcdz");
+    const open = await frameWhere(tab, "a", () => true, "frame");
+    expect(open.check).toBeUndefined();
+    await tab.send("input", { session: "a", instance: open.instance, d: Buffer.from("z").toString("base64"), check: 9 }, { session: "a" });
+    await until(() => readFileSync(out, "utf8") === "abcd\rz", "input with an old check number");
+    await tab.input("a", open.instance, "y");
+    await until(() => readFileSync(out, "utf8") === "abcd\rzy", "input without a check number");
+    expect(first.closedReason()).toBeUndefined();
+    expect(tab.closedReason()).toBeUndefined();
     run.stop.abort();
     await run.done;
   }, LONG);
 
-  it("전체 화면 입력란(0.21.1 웹 보내기 03) — Claude 대체 화면의 빈 입력란이면 웹 제출 written(본문+Enter) · 빈 제출은 not-sent(Enter 0) · 승인 메뉴가 보이면 not-sent(0바이트)", async () => {
+  it("전체 화면 입력란(0.21.1 웹 보내기 03 · 0.21.5 거절 제거 — Ryan 12-19) — Claude 대체 화면의 빈 입력란이면 웹 제출 written(본문+Enter) · 빈 제출도 written(Enter 한 번) · 승인 메뉴가 보여도 화면 판독으로 거절하지 않고 written(본문+Enter)", async () => {
     const paste = pasteBytes("BODY", true);
     const screen = (name: string, text: string): string => {
       const path = join(rig.home, `${name}.screen`);
@@ -643,21 +639,23 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     await until(() => fake.submitV1 === true, "submitV1 in sessions");
     const channel = await browser.connect();
     channel.watch("a", "b");
-    const a = await frameWhere(channel, "a", (frame) => frame.check !== undefined && lines(frame.text).some((line) => line.includes("auto mode on")), "frame a");
-    const b = await frameWhere(channel, "b", (frame) => frame.check !== undefined && lines(frame.text).some((line) => line.includes("auto mode on")), "frame b");
-    const sent = await channel.submit("a", a.instance, ["BODY"], { check: a.check!.no });
+    const a = await frameWhere(channel, "a", (frame) => lines(frame.text).some((line) => line.includes("auto mode on")), "frame a");
+    const b = await frameWhere(channel, "b", (frame) => lines(frame.text).some((line) => line.includes("auto mode on")), "frame b");
+    const sent = await channel.submit("a", a.instance, ["BODY"]);
     await until(async () => (await channel.answer(sent)) !== undefined, "submit answer");
     expect((await channel.answer(sent))?.sealed).toMatchObject({ kind: "submit", ok: true, result: { outcome: "written" } });
     await until(() => readFileSync(outA, "utf8") === `${paste}\r`, "body and one Enter");
-    const empty = await channel.submit("a", a.instance, [], { check: a.check!.no });
+    const empty = await channel.submit("a", a.instance, []);
     await until(async () => (await channel.answer(empty)) !== undefined, "empty answer");
-    expect((await channel.answer(empty))?.sealed).toMatchObject({ kind: "submit", ok: false, result: { outcome: "not-sent" } });
-    const refused = await channel.submit("b", b.instance, ["BODY"], { check: b.check!.no });
-    await until(async () => (await channel.answer(refused)) !== undefined, "menu answer");
-    expect((await channel.answer(refused))?.sealed).toMatchObject({ kind: "submit", ok: false, result: { outcome: "not-sent" } });
+    expect((await channel.answer(empty))?.sealed).toMatchObject({ kind: "submit", ok: true, result: { outcome: "written" } });
+    await until(() => readFileSync(outA, "utf8") === `${paste}\r\r`, "empty submit is one Enter");
+    const onMenu = await channel.submit("b", b.instance, ["BODY"]);
+    await until(async () => (await channel.answer(onMenu)) !== undefined, "menu answer");
+    expect((await channel.answer(onMenu))?.sealed).toMatchObject({ kind: "submit", ok: true, result: { outcome: "written" } });
+    await until(() => existsSync(outB) && readFileSync(outB, "utf8") === `${paste}\r`, "menu screen body and one Enter");
     await sleep(300);
-    expect(readFileSync(outA, "utf8"), "빈 제출은 Enter 를 쓰지 않았다").toBe(`${paste}\r`);
-    expect(existsSync(outB) ? readFileSync(outB, "utf8") : "", "승인 메뉴 화면에는 0바이트").toBe("");
+    expect(readFileSync(outA, "utf8"), "빈 제출은 Enter 한 번").toBe(`${paste}\r\r`);
+    expect(readFileSync(outB, "utf8"), "승인 메뉴 화면에도 본문+Enter 한 번").toBe(`${paste}\r`);
     expect(channel.closedReason()).toBeUndefined();
     run.stop.abort();
     await run.done;
@@ -673,7 +671,7 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     channel.watch("a");
     const first = await frameWhere(channel, "a", () => true, "frame a");
     fake.pollReplyDelayMs = 740;
-    const late = await channel.submit("a", first.instance, ["LATE"], { check: first.check!.no, answerMs: 453 });
+    const late = await channel.submit("a", first.instance, ["LATE"], { answerMs: 453 });
     await until(async () => (await channel.answer(late)) !== undefined, "late answer");
     fake.pollReplyDelayMs = 0;
     expect((await channel.answer(late))?.sealed).toMatchObject({ kind: "submit", ok: false, result: { outcome: "not-sent" } });
@@ -842,7 +840,7 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     await run.done;
   }, LONG);
 
-  it("키 이름 → 데몬 key(Ctrl-D 로 cat 이 끝남 → 목록에서 빠짐) · 크기 → set-size 와 frame 크기 · 화면 모드 표지 · 모르는 키는 채널을 닫는다(A6)", async () => {
+  it("키 이름 → 데몬 key(Ctrl-D 로 cat 이 끝남 → 목록에서 빠짐) · 크기 → set-size 와 frame 크기 · 화면 모드 표지 · 모르는 키는 그 명령만 실패(채널 그대로 · 실행 확인 지점은 넘긴다 · 뒤 명령은 쓴다 — 0.21.6)", async () => {
     await ok("term", "new", "cat", "--", "cat");
     await ok("term", "new", "app", "--", "/bin/sh", "-c", "printf '\\033[?1h'; echo app-mode; sleep 600");
     const browser = await web();
@@ -859,9 +857,12 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     await until(async () => !(await sessions()).some((s) => s.name === "cat"), "cat ended");
     await until(() => !fake.listedNames().includes("cat"), "cat gone from the list");
     await channel.key("app", app.instance, "no-such-key");
-    await until(() => channel.closedReason() !== undefined, "unknown key closes the channel");
-    expect(channel.closedReason()).toBe("COMMAND_FAILED");
-    expect(remoteLog().some((r) => r.event === "remote_command_result" && r.code === "TERM_UNKNOWN_KEY")).toBe(true);
+    await until(() => remoteLog().some((r) => r.event === "remote_command_result" && r.code === "TERM_UNKNOWN_KEY"), "unknown key result");
+    const failed = remoteLog().find((r) => r.event === "remote_command_result" && r.code === "TERM_UNKNOWN_KEY")!;
+    expect(failed).toMatchObject({ ok: false, executedThrough: failed.n });
+    await channel.resize("app", app.instance, 90, 28);
+    await frameWhere(channel, "app", (frame) => frame.cols === 90 && frame.rows === 28 && frame.executedThrough > (failed.n as number), "next command after the failed key");
+    expect(channel.closedReason(), "명령 하나의 실패로 채널을 닫지 않는다").toBeUndefined();
     run.stop.abort();
     expect((await run.done).exitCode).toBe(0);
   }, LONG);
@@ -887,6 +888,38 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     const mouse = await frameWhere(channel, "mouse", (frame) => frame.modes?.mouse === true, "mouse frame");
     await channel.key("mouse", mouse.instance, "wheel-up");
     await frameWhere(channel, "mouse", (frame) => frame.text.includes("[<64;40;12M"), "app got the wheel report");
+    run.stop.abort();
+    expect((await run.done).exitCode).toBe(0);
+  }, LONG);
+
+  it("Ryan 12-20 실측 재현(0.21.6) — 보내기 하나가 실패해도(모르는 키·기한 지난 제출) 채널을 닫지 않는다 · 뒤의 wheel-up 7번·키·글이 모두 앱에 닿고 실행 확인 지점이 끝까지 오른다", async () => {
+    const out = join(rig.home, "got-wheel");
+    const app = "import os,tty; tty.setraw(0); os.write(1, b'\\x1b[?1049h\\x1b[?1000h\\x1b[?1006hready\\r\\n')\n"
+      + `f=open('${out}','ab', buffering=0)\nwhile True: f.write(os.read(0, 1024))`;
+    await ok("term", "new", "wheel", "--", "python3", "-c", app);
+    await ok("term", "wait", "wheel", "--match", "ready", "--timeout", "10");
+    fake.features = ["submitV1"];
+    const browser = await web();
+    const run = start();
+    await until(() => fake.submitV1 === true, "submitV1 in sessions");
+    const channel = await browser.connect();
+    channel.watch("wheel");
+    const shown = await frameWhere(channel, "wheel", (frame) => frame.modes?.mouse === true, "mouse frame");
+    await channel.key("wheel", shown.instance, "no-such-key");
+    const late = await channel.submit("wheel", shown.instance, ["LATE"], { answerMs: 0 });
+    await until(async () => (await channel.answer(late)) !== undefined, "late answer");
+    expect((await channel.answer(late))?.sealed).toMatchObject({ kind: "submit", ok: false, result: { outcome: "not-sent" } });
+    let last = 0;
+    for (let index = 0; index < 7; index += 1) last = (await channel.key("wheel", shown.instance, "wheel-up")).n;
+    last = (await channel.key("wheel", shown.instance, "enter")).n;
+    last = (await channel.input("wheel", shown.instance, "hi")).n;
+    await frameWhere(channel, "wheel", (frame) => frame.executedThrough === last, "executed through the last input");
+    const got = readFileSync(out, "latin1");
+    expect(got.split("\x1b[<64;").length - 1, "wheel-up 7번").toBe(7);
+    expect(got.endsWith("\rhi"), "키·글").toBe(true);
+    expect(got, "기한 지난 제출은 쓰지 않았다").not.toContain("LATE");
+    expect(remoteLog().filter((r) => r.event === "remote_command_result" && r.ok === false).map((r) => r.code)).toEqual(["TERM_UNKNOWN_KEY", "TERM_SUBMIT_EXPIRED"]);
+    expect(channel.closedReason(), "명령 하나의 실패로 채널을 닫지 않는다").toBeUndefined();
     run.stop.abort();
     expect((await run.done).exitCode).toBe(0);
   }, LONG);
@@ -1254,7 +1287,7 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     await run.done;
   }, LONG);
 
-  it("U6 규칙 3 — 웹 만들기의 결과를 모르면(데몬이 답하기 전에 끊음) 거절로 답하지 않는다 · 실행 확인 지점 그대로 · 채널을 닫는다 · 세션 폴더를 지우지 않는다", async () => {
+  it("U6 규칙 3 — 웹 만들기의 결과를 모르면(데몬이 답하기 전에 끊음) 거절로 답하지 않는다 · 세션 폴더를 지우지 않는다 · 채널은 닫지 않고 실행 확인 지점을 넘긴다(0.21.6)", async () => {
     await ok("term", "new", "base", "--", "cat");
     const browser = await web();
     const run = start();
@@ -1272,12 +1305,11 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     point("silent.sock");
     try {
       const made = await channel.create({ name: "made" });
-      await until(() => channel.closedReason() !== undefined, "channel closed");
-      expect(channel.closedReason()).toBe("COMMAND_FAILED");
-      expect(await channel.answer(made)).toBeUndefined();
+      await until(() => remoteLog().some((r) => r.event === "remote_command_result" && r.type === "create"), "create result");
       const results = remoteLog().filter((r) => r.event === "remote_command_result" && r.type === "create");
-      expect(results).toEqual([expect.objectContaining({ ok: false, code: "TERM_DAEMON_GONE" })]);
-      expect(results[0]).not.toHaveProperty("executedThrough");
+      expect(results).toEqual([expect.objectContaining({ ok: false, code: "TERM_DAEMON_GONE", executedThrough: results[0]!.n })]);
+      expect(await channel.answer(made), "결과를 모르면 답하지 않는다(웹은 답 기한으로 «결과 미확정»)").toBeUndefined();
+      expect(channel.closedReason(), "명령 하나의 실패로 채널을 닫지 않는다").toBeUndefined();
       expect(existsSync(join(rig.home, "app", "sessions", made.opId))).toBe(true);
     } finally {
       point(real);

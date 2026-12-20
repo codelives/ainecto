@@ -3,16 +3,16 @@ import type { TermAgentTool } from "./termRules";
 
 /**
  * 작업 담당과 시도의 전이(term 우편함 07b · 설계 _workspace/design/ainecto-term-mail-07-impl-design.md «7.1~7.4»·«8.2»). ★순수 함수만 —
- * 시계·UUID·PTY·IPC 를 직접 다루지 않는다(UUID·화면 확인 번호·생존 여부는 holder 가 넘긴다). 바뀐 값을 돌려주고 받은 값은 바꾸지 않는다.
+ * 시계·UUID·PTY·IPC 를 직접 다루지 않는다(UUID·생존 여부는 holder 가 넘긴다). 바뀐 값을 돌려주고 받은 값은 바꾸지 않는다.
  *
  * - 작업당 담당 하나(TaskSlot) · 작업자당 활성 시도 하나. 작업자 수·작업당 누적 시도는 세지 않는다(상한 없음 · Ryan 12-17).
- * - 시도 판본은 1부터 전이마다 오른다. 화면 확인 번호(03)와 섞어 쓰지 않는다.
+ * - 시도 판본은 1부터 전이마다 오른다.
  * - 과제 원문은 waiting·submitting·notSent 동안만 보관한다. 종결 뒤에는 전달 상태와 원인만 남는다.
  * - 검토와 결과 참조 정리가 모두 끝나면 요약으로 줄인다(근거·참조 제거).
  */
 
 export type Dispatch =
-  | { state: "waiting" | "submitting"; brief: string; seen: number }
+  | { state: "waiting" | "submitting"; brief: string }
   | { state: "notSent"; brief: string; code: string }
   | { state: "submitted" }
   | { state: "partial" | "unknown"; code: string };
@@ -55,10 +55,10 @@ export type AttemptEvent =
   | { kind: "submit"; version: number }
   /** 공통 넣기의 끝(agentInputResult) — waiting 에서는 not-sent(준비 실패)만. */
   | { kind: "dispatched"; result: InsertResult; code?: string }
-  /** notSent 만 같은 판본의 명시적 재전달(mail dispatch) — seen = 새로 읽은 화면 확인 번호. */
-  | { kind: "redispatch"; version: number; seen: number }
-  /** 작업자의 done — 참조는 우편함이 배정한 값. screenClear = 화면 확인 잠금이 없다. */
-  | { kind: "result"; finding: Extract<Finding, { kind: "done" }>; notice: Notice; screenClear: boolean }
+  /** notSent 만 같은 판본의 명시적 재전달(mail dispatch). */
+  | { kind: "redispatch"; version: number }
+  /** 작업자의 done — 참조는 우편함이 배정한 값. */
+  | { kind: "result"; finding: Extract<Finding, { kind: "done" }>; notice: Notice }
   /** 결과 참조의 반영 — 승격(queued)·읽음(cleared). */
   | { kind: "notice"; delivery: "queued" | "cleared" }
   /** 사람 검토 — openDecisions = 그 시도의 열린 결정 질문 수. */
@@ -95,30 +95,29 @@ export function releaseTask(slot: TaskSlot | undefined, requestId: string): Task
 }
 
 /** 새 시도의 첫 상태 — running · waiting · 판본 1. */
-function opening(start: Omit<Assignment, "version">, brief: string, seen: number): Attempt {
-  return { ...start, version: 1, stage: "running", dispatch: { state: "waiting", brief, seen } };
+function opening(start: Omit<Assignment, "version">, brief: string): Attempt {
+  return { ...start, version: 1, stage: "running", dispatch: { state: "waiting", brief } };
 }
 
 /** 등록(설계 «7.2» 2) — 자기 예약을 실제 작업자 인스턴스와 새 시도로 묶는다. 대체였으면 holder 가 직전 시도를 지운다(slot.previous). */
-export function assignTask(slot: TaskSlot | undefined, requestId: string, start: Omit<Assignment, "version">, brief: string,
-  seen: number): Verdict<{ slot: TaskSlot; attempt: Attempt }> {
+export function assignTask(slot: TaskSlot | undefined, requestId: string, start: Omit<Assignment, "version">,
+  brief: string): Verdict<{ slot: TaskSlot; attempt: Attempt }> {
   if (slot?.kind !== "starting" || slot.requestId !== requestId || slot.parentInstance !== start.parentInstance) {
     return refuse("TERM_ATTEMPT_STALE", "The task reservation for this request is gone.");
   }
-  return { ok: true, value: { slot: { kind: "assigned", attemptId: start.attemptId }, attempt: opening(start, brief, seen) } };
+  return { ok: true, value: { slot: { kind: "assigned", attemptId: start.attemptId }, attempt: opening(start, brief) } };
 }
 
-/** 살아 있는 담당자에게 재개(설계 «3.3»·«7.3») — rework 검토를 받은 현재 시도에서만 같은 작업자로 새 시도 하나. 화면이 잠겼으면 열지 않는다. */
+/** 살아 있는 담당자에게 재개(설계 «3.3»·«7.3») — rework 검토를 받은 현재 시도에서만 같은 작업자로 새 시도 하나. */
 export function continueTask(slot: TaskSlot | undefined, previous: Attempt,
-  request: { parentInstance: string; attemptId: string; brief: string; seen: number; workerAlive: boolean; locked: boolean }): Verdict<{ slot: TaskSlot; attempt: Attempt }> {
+  request: { parentInstance: string; attemptId: string; brief: string; workerAlive: boolean }): Verdict<{ slot: TaskSlot; attempt: Attempt }> {
   if (slot?.kind !== "assigned" || slot.attemptId !== previous.attemptId) return refuse("TERM_ATTEMPT_STALE", "That is not the current attempt of this task.");
   if (previous.parentInstance !== request.parentInstance) return refuse("TERM_MAIN_REQUIRED", "That attempt belongs to another coordinator.");
   if (previous.stage !== "reviewed" || previous.decision !== "rework") return refuse("TERM_REVIEW_REQUIRED", "Only an attempt reviewed as rework can continue.");
   if (!request.workerAlive) return refuse("TERM_ATTEMPT_STALE", "The worker has ended; replace it with --after instead.");
-  if (request.locked) return refuse("TERM_SCREEN_CHECK", "The worker's screen needs a check first; nothing was sent.");
   const { taskId, parentInstance, workerInstance, tool } = previous;
   return { ok: true, value: { slot: { kind: "assigned", attemptId: request.attemptId },
-    attempt: opening({ taskId, attemptId: request.attemptId, parentInstance, workerInstance, tool }, request.brief, request.seen) } };
+    attempt: opening({ taskId, attemptId: request.attemptId, parentInstance, workerInstance, tool }, request.brief) } };
 }
 
 /** 총괄 수명 끝(설계 «7.4») — 예약은 지우고, 살아 있는 작업자의 담당만 orphan 으로 남긴다(승격·후임 연결 없음). */
@@ -126,14 +125,15 @@ export function orphanTask(slot: TaskSlot, attempt: Attempt | undefined, workerA
   return slot.kind === "assigned" && attempt && workerAlive ? { kind: "orphan", workerInstance: attempt.workerInstance } : undefined;
 }
 
-/** 작업자 전용 보고(질문 needs-user·done)를 지금 받을 수 있나(설계 «8.1» 3) — 받을 수 있으면 undefined. */
-export function canReport(attempt: Attempt, workerInstance: string, screenClear: boolean): Refusal | undefined {
+/**
+ * 작업자 전용 보고(질문 needs-user·done)를 지금 받을 수 있나(설계 «8.1» 3) — 받을 수 있으면 undefined. 과제가 들어간 시도(submitted)와
+ * 들어갔을 수 있는 시도(partial·unknown)는 받는다 — 0.21.6 부터 화면 확인 잠금이 없어 partial·unknown 도 «확인된 화면»과 같다.
+ */
+export function canReport(attempt: Attempt, workerInstance: string): Refusal | undefined {
   if (attempt.workerInstance !== workerInstance) return refuse("TERM_MAIL_WORKER_ONLY", "Only the current worker of this attempt can report on it.");
   if (attempt.stage !== "running") return refuse("TERM_ATTEMPT_STALE", "This attempt already has its result.");
   const { state } = attempt.dispatch;
-  if (state === "submitted") return undefined;
-  if ((state === "partial" || state === "unknown") && screenClear) return undefined;
-  if (state === "partial" || state === "unknown") return refuse("TERM_SCREEN_CHECK", "The assignment may be half typed; the screen must be checked first.");
+  if (state === "submitted" || state === "partial" || state === "unknown") return undefined;
   return refuse("TERM_ATTEMPT_STALE", "The assignment has not been delivered to this worker.");
 }
 
@@ -172,13 +172,13 @@ export function reduceAttempt(attempt: Attempt, event: AttemptEvent): Verdict<At
     }
     case "redispatch":
       if (attempt.stage !== "running" || attempt.dispatch.state !== "notSent" || attempt.version !== event.version) return stale;
-      return next({ ...attempt, dispatch: { state: "waiting", brief: attempt.dispatch.brief, seen: event.seen } });
+      return next({ ...attempt, dispatch: { state: "waiting", brief: attempt.dispatch.brief } });
     case "result": {
       if (attempt.stage !== "running") {
         return "finding" in attempt && sameFinding(attempt.finding, event.finding) ? stale
           : refuse("TERM_RESULT_CONFLICT", "This attempt already has a different result; the first one is kept.");
       }
-      const refused = canReport(attempt, attempt.workerInstance, event.screenClear);
+      const refused = canReport(attempt, attempt.workerInstance);
       if (refused) return refused;
       return next({ ...attempt, stage: "review", dispatch: recordOf(attempt.dispatch), finding: event.finding, notice: event.notice });
     }

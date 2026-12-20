@@ -38,8 +38,9 @@ type CryptoKey = Awaited<ReturnType<typeof importMessageKey>>;
  *          그 밖(재생·범위 밖·열기 실패)은 버린다(skipped) — 채널을 닫지 않고 답도 없다
  *          AAD = 선 위 kind·session·opId·projectUuid(A3) · 복호한 본문의 값과 다시 대조 — 어긋나거나 태그가 틀리면 DECRYPT_FAILED
  * 봉인     PC→웹(frame·answer) 번호는 채널마다 하나 — 봉인 «전에» 동기로 배정(같은 번호 두 번 없음) · 2^32(C-E4)에 닿으면 MESSAGE_LIMIT
- * 실행 확인  executedThrough = 이 연결에서 데몬 실행이 연속으로 확인된 마지막 웹→PC 번호(confirm 0 · 성공한 input·key·resize · 답한 CRUD — A6 · 이미지 제외)
- * mail     우편 조작(05c) — CRUD 순번(submit 과 같은 줄) · 결과가 확정일 때만 실행 확인 · 미확정(partial·unknown)이면 답 뒤 채널을 닫는다
+ * 실행 확인  executedThrough = 이 연결에서 데몬이 연속으로 처리를 마친 마지막 웹→PC 번호(confirm 0 · input·key·resize 는 실패해도 · 답한 CRUD — A6 ·
+ *          이미지 제외). ★명령 한 건의 실패로 채널을 닫지 않는다(0.21.6) — 실패는 그 명령의 결과(답 또는 결과 줄)일 뿐이다
+ * mail     우편 조작(05c) — CRUD 순번(submit 과 같은 줄) · 결과(partial·unknown 포함)는 봉인 답이 알리고 답 뒤 실행 확인
  * </pre>
  */
 
@@ -66,7 +67,7 @@ export function answerCodeOf(code: string): AnswerCode {
   return (ANSWER_CODES as readonly string[]).includes(code) ? code as AnswerCode : "TERM_FAILED";
 }
 
-export const COMMAND_KINDS = ["confirm", "input", "key", "resize", "create", "kill", "label", "device", "image", "submit", "unlock", "mail"] as const;
+export const COMMAND_KINDS = ["confirm", "input", "key", "resize", "create", "kill", "label", "device", "image", "submit", "mail"] as const;
 export type CommandKind = (typeof COMMAND_KINDS)[number];
 
 /** poll 의 cmd 항목(A3) — 봉인 밖 평문 칸. kind·session·opId·projectUuid 는 AAD 칸이고, requestId 는 서버 상관 id(봉인 밖). */
@@ -89,9 +90,8 @@ export interface WireCommand {
 /** 복호·대조를 마친 웹→PC 명령(§14-3 봉인 본문). 실행 값은 여기서만 읽는다(§12-2). */
 export type ChannelCommand =
   | { kind: "confirm" }
-  // check = 웹이 키를 누른 순간 본 화면 확인 번호(term 우편함 03 — 선택) · holder 가 지금 번호와 대조한다.
-  | { kind: "input"; session: string; instance: string; bytes: Buffer; check?: number }
-  | { kind: "key"; session: string; instance: string; key: string; check?: number }
+  | { kind: "input"; session: string; instance: string; bytes: Buffer }
+  | { kind: "key"; session: string; instance: string; key: string }
   | { kind: "resize"; session: string; instance: string; cols: number; rows: number }
   | { kind: "create"; opId: string; name: string; projectUuid?: string; cwd?: string; command?: string }
   | { kind: "kill"; opId: string; session: string; instance: string }
@@ -104,15 +104,11 @@ export type ChannelCommand =
    * 웹 사용자 제출 한 건(term 우편함 03) — kill 과 같은 선 위 칸 · 답 result.outcome. parts = 빈 글 없는 조각(빈 배열 = Enter 한 번) —
    * holder 가 붙여넣기 규칙·Enter 를 붙인다.
    */
-  | { kind: "submit"; opId: string; session: string; instance: string; parts: string[]; check?: number }
-  /**
-   * 웹 «확인 후 직접 입력»(term 우편함 03 재확인 P0-1) — 답 없는 명령(input 과 같은 선 위 칸). check = 사용자가 누른 화면에서 본 확인 번호(필수).
-   * holder 가 잠금·번호를 한 번에 보고 풀기만 한다(PTY 0바이트).
-   */
-  | { kind: "unlock"; session: string; instance: string; check: number }
+  | { kind: "submit"; opId: string; session: string; instance: string; parts: string[] }
   /**
    * 웹 우편 조작 한 건(term 우편함 05c · 설계 «6.1») — kill 과 같은 선 위 칸 · 답 {@link mailAnswer}. opId = 화면 mail.opId(holder 가 발급한 일회용 표).
    * ★정의한 칸만 받는다(본문·owner·문구를 웹이 지정할 수 없다) — 칸이 더 있거나 action 별 칸이 틀리면 명령이 아니다.
+   * check = 3저장소 공통 계약의 칸 — 0.21.6 holder 는 보지 않고, 다리는 0.21.5 이하 holder(필수로 읽는다)를 위해 그대로 넘긴다.
    */
   | ({ kind: "mail"; opId: string; session: string; instance: string; revision: number; check: number }
     & ({ action: "insert" } | { action: "drop"; droppableCount: number }));
@@ -444,9 +440,6 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
   const session = text(body.session);
   const instance = text(body.instance);
   const opId = text(body.opId);
-  /** 화면 확인 번호(선택) — 칸이 있는데 0 이상의 정수가 아니면 모양 틀림. */
-  const check = body.check === undefined ? undefined : Number.isSafeInteger(body.check) && (body.check as number) >= 0 ? body.check as number : null;
-  const checked = check === undefined || check === null ? {} : { check };
   /** 세션을 겨누는 명령 — 바깥 session 이 본문과 같고, 바깥 opId·projectUuid 는 본문과 같다(없으면 없음). */
   const targets = (withOp: boolean): boolean => session !== undefined && instance !== undefined && wire.session === session
     && wire.opId === (withOp ? opId : undefined) && (!withOp || opId !== undefined) && wire.projectUuid === undefined;
@@ -455,14 +448,12 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
       return wire.session === undefined && wire.opId === undefined && wire.projectUuid === undefined ? { kind: "confirm" } : undefined;
     case "input": {
       const bytes = base64Bytes(body.d);
-      return targets(false) && bytes && check !== null ? { kind: "input", session: session!, instance: instance!, bytes, ...checked } : undefined;
+      return targets(false) && bytes ? { kind: "input", session: session!, instance: instance!, bytes } : undefined;
     }
     case "key": {
       const key = text(body.key);
-      return targets(false) && key && check !== null ? { kind: "key", session: session!, instance: instance!, key, ...checked } : undefined;
+      return targets(false) && key ? { kind: "key", session: session!, instance: instance!, key } : undefined;
     }
-    case "unlock":
-      return targets(false) && check !== undefined && check !== null ? { kind: "unlock", session: session!, instance: instance!, check } : undefined;
     case "resize": {
       const { cols, rows } = body;
       return targets(false) && isSize(cols) && isSize(rows) ? { kind: "resize", session: session!, instance: instance!, cols, rows } : undefined;
@@ -490,8 +481,8 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
     }
     case "submit": {
       const { parts } = body;
-      return targets(true) && check !== null && Array.isArray(parts) && parts.every((part): part is string => typeof part === "string" && part !== "")
-        ? { kind: "submit", opId: opId!, session: session!, instance: instance!, parts, ...checked } : undefined;
+      return targets(true) && Array.isArray(parts) && parts.every((part): part is string => typeof part === "string" && part !== "")
+        ? { kind: "submit", opId: opId!, session: session!, instance: instance!, parts } : undefined;
     }
     case "mail":
       return targets(true) ? mailCommand(body) : undefined;

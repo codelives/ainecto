@@ -6,6 +6,10 @@ import type { AgentState } from "./programStatus";
  * ★우편 본문·붙여넣기 바이트는 어느 값에도 없다 — 웹은 대상·건수·사유·결과만 안다.
  * 세 저장소 공통 예시: test/fixtures/mail05c-contract.json(api·front 와 같은 파일).
  */
+/**
+ * 사유 허용값(계약 G — api·front 와 같은 목록). ★"locked" 는 이 holder 가 더는 만들지 않는다(0.21.6 화면 확인 잠금 제거) — 남기는 까닭은 둘:
+ * 세 저장소 공통 계약 파일이 그 값을 싣고, 아직 도는 0.21.5 이하 holder 의 화면·답이 그 값을 실어 오면 다리가 받아야 한다(모르는 값이면 우편 칸을 버린다).
+ */
 export const MAIL_REASONS = ["empty", "available", "not-agent", "blocked", "unverified", "sending", "submitted", "partial", "unknown", "locked"] as const;
 export type MailReason = (typeof MAIL_REASONS)[number];
 
@@ -26,14 +30,13 @@ export interface MailView {
   opId?: string;
 }
 
-/** 화면 자료를 만드는 사실 — 우편함 판·건수·맨 앞 건의 넣기 상태 + 화면 확인 잠금 + OSC 7501 집계. */
+/** 화면 자료를 만드는 사실 — 우편함 판·건수·맨 앞 건의 넣기 상태 + OSC 7501 집계. */
 export interface MailFacts {
   revision: number;
   pending: number;
   droppable: number;
   /** 맨 앞 건 — 넣는 중이거나 이미 넣은 결과(없으면 아직 안 넣음). */
   head?: "sending" | "submitted" | "partial" | "unknown";
-  locked: boolean;
   state: AgentState;
   /** 루트 보고가 있나 — 없으면 에이전트가 전경이라고 볼 근거가 없다. */
   rooted: boolean;
@@ -41,17 +44,16 @@ export interface MailFacts {
 }
 
 /**
- * 사유 규칙(계약 G) — 빈 우편함 → 맨 앞 건의 넣기 상태 → 잠금 → 차단 → 보고 없음 → 오류·상태 상실 → 가능. ★허용값 자체로 넣기 직전 두 확인을
- * 통과시키지 않는다(holder 가 쓰기 직전에 다시 본다). 폐기는 PTY 를 쓰지 않으므로 잠금·상태와 상관없이 버릴 수 있는 건수만 본다.
+ * 사유 규칙(계약 G) — 빈 우편함 → 맨 앞 건의 넣기 상태 → 차단 → 보고 없음 → 오류·상태 상실 → 가능. ★허용값 자체로 넣기 직전 두 확인을
+ * 통과시키지 않는다(holder 가 쓰기 직전에 다시 본다). 폐기는 PTY 를 쓰지 않으므로 상태와 상관없이 버릴 수 있는 건수만 본다.
  */
 export function mailView(facts: MailFacts): MailView {
   const reason: MailReason = facts.pending === 0 ? "empty"
     : facts.head !== undefined ? facts.head
-      : facts.locked ? "locked"
-        : facts.state === "blocked" ? "blocked"
-          : !facts.rooted ? "not-agent"
-            : facts.state === "error" || facts.state === "unknown" || facts.lost ? "unverified"
-              : "available";
+      : facts.state === "blocked" ? "blocked"
+        : !facts.rooted ? "not-agent"
+          : facts.state === "error" || facts.state === "unknown" || facts.lost ? "unverified"
+            : "available";
   return { revision: facts.revision, pending: facts.pending, needsUser: false, droppableCount: facts.droppable, reason,
     canInsert: reason === "available", canDrop: facts.droppable > 0 };
 }
@@ -63,9 +65,6 @@ export function mailReasonOf(code: string): MailReason | undefined {
       return "empty";
     case "busy":
       return "sending";
-    case "check":
-    case "TERM_SCREEN_CHECK":
-      return "locked";
     case "TERM_AGENT_NOT_FRONT":
       return "not-agent";
     case "TERM_SUBMIT_BLOCKED":
