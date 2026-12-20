@@ -648,6 +648,20 @@ export function processGroupUnavailableHint(platform: NodeJS.Platform = process.
     : "";
 }
 
+/**
+ * 프로그램 도움말에 그 옵션이 있나(term 세션의 Codex --no-daemon — term/codexAttach.ts). 찾지 못함·오류·시간 초과·Windows 는 false.
+ * ★Windows 는 보지 않는다 — 붙이는 경로를 macOS·Linux 에서만 확인했다.
+ */
+export function helpMentions(file: string, args: readonly string[], option: string, env: Env, timeoutMs: number,
+  platform: NodeJS.Platform = process.platform): Promise<boolean> {
+  if (platform === "win32") return Promise.resolve(false);
+  return new Promise((resolve) => {
+    execFile(file, [...args], { env, timeout: timeoutMs, maxBuffer: 1 << 20 }, (error, stdout) => {
+      resolve(!error && String(stdout).split(/\s+/).includes(option));
+    });
+  });
+}
+
 /** 파일을 인자 배열로 실행하고 끝난 상태만 — 출력·stderr 원문은 받지 않는다(PC 알림 도구). 실패하면 그 오류로 던진다. */
 export function runQuiet(file: string, args: readonly string[]): Promise<void> {
   return new Promise((resolve, reject) => {

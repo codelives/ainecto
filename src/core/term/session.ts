@@ -8,6 +8,7 @@ import type { IPty } from "node-pty";
 import { defaultShellCommand, foregroundProcesses, planLaunch, type ForegroundProbe } from "../os/launch";
 import { agentInputResult, evaluateAgentInput, foregroundOf, encodeAgentData, reporterInFront, type ReporterIdentity, type Sight } from "./agentPaste";
 import { answerProblem, answerStep, type AnswerExpect } from "./askAnswer";
+import { attachCodex } from "./codexAttach";
 import { compute as builtInCompute, type ComputeModule, type ComputeView, type ScreenModes } from "./compute";
 import { errorCode, inputCancelled, inputExpired, screenCheck, TermError } from "./errors";
 import { InputQueue, type UserInput } from "./inputQueue";
@@ -231,7 +232,9 @@ export class TermSession {
     computing: SessionCompute = BUILT_IN_COMPUTE, foreground: ForegroundReader = OS_FOREGROUND, beforeSpawn?: () => void): Promise<TermSession> {
     const ptyModule = await loadNodePty();
     // ★원래 명령(spec.command)은 그대로 둔다 — 매니페스트·ls·runningPcs 판정이 그것을 본다. PTY 에는 실행 계획의 표현만 넘긴다.
-    const plan = planLaunch(spec.launch ?? spec.command ?? defaultShellCommand(spec.env), spec.env, undefined, undefined, spec.input ?? "terminal");
+    // Codex 대화형은 공용 데몬에 붙지 않게 띄운다(codexAttach.ts) — 도구 명령이 이 PTY 의 자손이어야 그 세션의 우편함이 열린다.
+    const argv = await attachCodex(spec.launch ?? spec.command ?? defaultShellCommand(spec.env), spec.env);
+    const plan = planLaunch(argv, spec.env, undefined, undefined, spec.input ?? "terminal");
     beforeSpawn?.();
     const pty = ptyModule.spawn(plan.pty.file, plan.pty.commandLine, {
       cwd: spec.cwd,
