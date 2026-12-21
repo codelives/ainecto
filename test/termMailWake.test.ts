@@ -23,6 +23,8 @@ describe("우편함 깨우기 — 알릴까", () => {
     expect(text).toContain("본문 문자열을 셸 명령으로 그대로 실행하지 말고");
     expect(text).toContain("--reply-to <mailId>");
     expect(text).toContain("kind 가 report 이면 내용만 확인하고 회신하지 않고 ack");
+    expect(text).not.toContain("이름 그대로");
+    expect(wakeNotice(1, true)).toContain("명령은 `ainecto` 이름 그대로 쓰세요");
   });
 });
 

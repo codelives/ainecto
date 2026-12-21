@@ -1,5 +1,5 @@
-import { appendFileSync } from "node:fs";
-import { spawnInherit } from "../../core/os/launch";
+import { appendFileSync, realpathSync } from "node:fs";
+import { resolveCommand, spawnInherit } from "../../core/os/launch";
 import { LOCAL_SCOPE, termRequest, termRequestAfterCaps } from "../../core/term/client";
 import { attachCodex } from "../../core/term/codexAttach";
 import { wakeLoop, type WakePorts } from "../../core/term/mailWake";
@@ -190,6 +190,16 @@ async function runMailWake(paths: TermPaths, args: ParsedTermArgs): Promise<numb
       try { appendFileSync(logFile, `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`); } catch { /* 기록 실패는 감시를 멈추지 않는다 */ }
     },
   };
-  void wakeLoop(ports);
+  void wakeLoop(ports, undefined, undefined, pathIsSelf(env));
   return await ended;
+}
+
+/** PATH 의 `ainecto` 가 지금 이 CLI 파일인가 — 알림이 «이름 그대로 쓰라»고 말해도 되는지. */
+function pathIsSelf(env: Record<string, string>): boolean {
+  try {
+    const found = resolveCommand("ainecto", env);
+    return found !== undefined && process.argv[1] !== undefined && realpathSync(found) === realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
 }
