@@ -388,7 +388,7 @@ describe("TermSession — 우편 넣기(05b)", () => {
     await sleep(400);
     expect(await a.got()).toBe(`${PASTE}\r`);
     // ack 로 첫 건이 사라지면 다음 글을 넣는다.
-    if ("empty" in before) throw new Error("expected mail");
+    if (!("receipt" in before)) throw new Error("expected mail");
     a.session.mailbox.ack(before.receipt);
     expect(await a.insert("op-6")).toEqual({ result: "submitted" });
     a.session.kill();

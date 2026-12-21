@@ -18,6 +18,8 @@ import { MAIL_MAX_BYTES, MAILBOX_MAX_ITEMS } from "./limits";
  *   ★보이는 상태가 바뀌는 곳은 모두 changed() 한 곳을 거친다 — 판을 올리고 알린다.
  *   07(설계 _workspace/design/ainecto-term-mail-07-impl-design.md «8»): 작업자 결과(done)·사람 결정 질문(needsUser)도 같은 송신 번호 순서를 쓴다.
  *         점유 = 미확인 ∪ 열린 결정(겹치면 한 자리). 결과는 자리가 없으면 시도에만 보류(deferred)했다가 빈자리가 나는 공통 경로에서 같은 ID 로 승격한다.
+ *   자동 안내(총괄 자동 수신 설계 «2»): 시도 관계의 글만 claimNotice 로 ID·항목 판을 묶어 선점한다 — 웹 넣기와 같은 insert 표시라 둘이 같은 건을 쓰지 못한다.
+ *         본문·수령표는 take 가 제출된 묶음에서 한 건씩 준다(수령 기록). check 가 먼저 본 건은 수동으로 넘긴다. 보류 결과의 수령은 승격 뒤에도 같은 표로 잇는다.
  *         수신함에 넣는 곳은 deliver 한 곳이다. 시도 상태는 holder(workerAttempt)가 갖고, 여기는 guard·results 로만 묻는다.
  */
 export type MailType = "report" | "question";
@@ -33,6 +35,8 @@ export interface Letter {
   body: string;
   /** 답장 대상 — 내 우편함에 있는, 받는 쪽이 보낸 질문의 mailId. */
   replyTo?: string;
+  /** 시도 관계의 글(총괄 ↔ 그 작업자) — holder 가 확인한 값. 없으면 04 일반 우편(자동 수신 대상 아님). */
+  attempt?: { taskId: string; attemptId: string };
 }
 
 /** 작업자의 사람 결정 질문(07) — 시도 메타데이터는 holder 가 찾은 값. */
@@ -82,14 +86,14 @@ export interface ResultRef {
   finding: Finding;
 }
 
-/** 총괄 우편함이 holder 의 시도 기록에 묻는 곳 — 보류 결과 목록, 승격·읽음 알림. */
+/** 총괄 우편함이 holder 의 시도 기록에 묻는 곳 — 보류 결과 목록(version = 그 시도의 판), 승격·읽음 알림. */
 export interface ResultSource {
-  deferred(): Array<{ notice: Notice; ref: ResultRef }>;
+  deferred(): Array<{ notice: Notice; ref: ResultRef; version: number }>;
   promoted(mailId: string): void;
   cleared(mailId: string): void;
 }
 
-/** 저장 영수증 — 아직 상대가 읽었다는 뜻은 없다. 결과면 시도와 그때의 반영(queued·deferred — 뒤에 바뀌지 않는다). */
+/** 저장 영수증 — 아직 상대가 읽었다는 뜻은 없다. 시도 관계의 글이면 시도, 결과면 그때의 반영(queued·deferred — 뒤에 바뀌지 않는다). */
 export interface StoredReceipt {
   status: "stored";
   mailId: string;
@@ -135,7 +139,49 @@ export interface CheckedMail extends MailExtras {
   remaining: number;
 }
 
-export type CheckResult = CheckedMail | { empty: true; remaining: 0 };
+/** 자동 안내가 아직 제출되지 않은 건 — 상태만(본문·수령표는 제출 뒤 take 나 check 로). */
+export interface PendingNotice {
+  notice: { noticeId: string; state: NoticeState };
+  remaining: number;
+}
+
+export type CheckResult = CheckedMail | PendingNotice | { empty: true; remaining: 0 };
+
+/**
+ * 자동 안내 한 묶음의 진행(설계 «2») — claimed: 선점(0바이트) · held: 붙였고 Enter 는 아직 · submitted: Enter 뒤 입력칸을 떠남(또는 수령) ·
+ * leftover: Enter 뒤에도 입력칸에 남음(제출 누락) · unknown: 제출 여부를 확인할 수 없음. 뒤의 셋은 다시 넣지 않는다.
+ */
+export type NoticeState = "claimed" | "held" | "submitted" | "leftover" | "unknown";
+
+/** 안내가 고정한 한 건 — 항목 판(보류 결과면 시도 판). */
+export interface MailRef {
+  mailId: string;
+  version: number;
+}
+
+/** 자동 안내의 후보 한 건(아직 누구도 선점하지 않은 시도 관계의 미확인) — 본문 없이 관계와 깨움 판단에 쓰는 메타데이터만. */
+export interface WakeCandidate extends MailRef, Omit<MailExtras, "taskId" | "attemptId"> {
+  kind: MailKind;
+  from: string;
+  replyTo?: string;
+  attemptId: string;
+}
+
+/** 안내의 지금 — 아직 유효한 건과 수령 여부(status 가 보여 준다). */
+export interface NoticeView {
+  noticeId: string;
+  state: NoticeState;
+  mails: Array<{ mailId: string; taken: boolean }>;
+}
+
+/**
+ * take 의 답 — mail: 다음 유효한 한 건(수령 기록) · taken: 이미 준 건의 중복 호출(본문 없음 — 직전 수령 ID) · pending: 아직 제출되지 않은 안내 ·
+ * done: 그 묶음에 남은 건이 없음 · gone: 모르는 안내.
+ */
+export type TakeResult =
+  | { status: "mail"; noticeId: string; mail: Omit<CheckedMail, "remaining">; remaining: number }
+  | { status: "taken"; noticeId: string; mailId: string }
+  | { status: "pending" | "done" | "gone"; noticeId: string };
 
 export type AckResult = { status: "acked"; mailId: string; remaining: number } | { status: "gone" };
 
@@ -158,6 +204,8 @@ interface MailExtras {
   taskId?: string;
   attemptId?: string;
   outcome?: Outcome;
+  /** 이 질문에 이미 저장한 답의 ID(시도 관계) — 응답 유실 뒤 같은 답을 다시 만들지 않게. */
+  answeredBy?: string;
 }
 
 /** 열린 결정 질문 한 건(status --decisions) — 읽음은 바꾸지 않는다. */
@@ -175,7 +223,16 @@ export interface DecisionView {
 export type DecideAction = { kind: "answer"; body: string } | { kind: "dismiss" };
 export type DecideResult = { mailId: string; status: "answered"; replyId: string } | { mailId: string; status: "dismissed" };
 
-interface Mail extends Omit<MailExtras, "decision"> {
+/** 한 건의 처리 표시 — 보류 결과는 승격 전부터 갖고, 승격하면 그대로 항목에 옮긴다. */
+interface Marks {
+  receipt: string;
+  /** 넣기 실행권(05b · 자동 안내는 opId = 안내 번호) — 쥔 요청 · 쓰기에 들어섰나 · 끝난 결과(없으면 넣는 중). */
+  insert?: { opId: string; written: boolean; result?: InsertResult };
+  /** 전용 도구가 가져갔다(take). */
+  taken?: true;
+}
+
+interface Mail extends Omit<MailExtras, "decision">, Marks {
   mailId: string;
   kind: MailKind;
   from: string;
@@ -183,15 +240,19 @@ interface Mail extends Omit<MailExtras, "decision"> {
   /** 일반 글·질문의 글(결과는 data). */
   body: string;
   data?: ResultData;
-  receipt: string;
+  /** check 로 먼저 읽었다 — 자동 안내에서 뺀다(수동 처리). */
+  manual?: true;
   /** 미확인 — ack 가 끈다. 열린 결정 질문은 읽어도 남는다. */
   unread: boolean;
   /** 항목 판본 — 결정이 닫혀 수령표를 바꿀 때 오른다. */
   version: number;
   decision?: "open" | "closed";
-  /** 넣기 실행권(05b) — 쥔 요청 · 쓰기에 들어섰나 · 끝난 결과(없으면 넣는 중). */
-  insert?: { opId: string; written: boolean; result?: InsertResult };
 }
+
+const newReceipt = (): string => randomBytes(18).toString("base64url");
+
+/** 아직 Enter 를 누르지 않은 안내인가 — 그 건은 상태만 보여 주고 본문을 주지 않는다. */
+const unsent = (state: NoticeState): boolean => state === "claimed" || state === "held";
 
 /** 결과 참조(작업자 done·보고 없는 종료) — 시도의 근거라 버리지 않는다. */
 function isResult(mail: Mail): boolean {
@@ -218,6 +279,12 @@ export class Mailbox {
   private orders = 0;
   /** 총괄 우편함이면 holder 의 시도 기록(07c 가 단다) — 빈자리 승격·읽음 알림. */
   results: ResultSource | undefined;
+  /** 자동 안내 번호 → 고정한 건·진행·직전 수령. 유효한 건이 없어지면 지운다. */
+  private readonly notices = new Map<string, { refs: MailRef[]; state: NoticeState; last?: string }>();
+  /** 마지막으로 다 처리한 안내 — 뒤따르는 take 에 done 으로 답한다. */
+  private finishedNotice: string | undefined;
+  /** 아직 보류(deferred)인 결과의 처리 표시 — 승격 때 항목으로 옮긴다. */
+  private readonly early = new Map<string, Marks>();
 
   constructor(
     /** 주소 = 세션 인스턴스 UUID. */
@@ -238,7 +305,7 @@ export class Mailbox {
   send(recipient: Mailbox | undefined, letter: AnyLetter, guard?: (notice: Notice | undefined) => void): StoredReceipt {
     const data = letter.type === "done" ? parseResultBody(letter.body) : undefined;
     const fingerprint = createHash("sha256").update(JSON.stringify([letter.to, letter.type, "replyTo" in letter ? letter.replyTo ?? null : null,
-      "needsUser" in letter ? true : null, "attemptId" in letter ? letter.attemptId : null, letter.type === "done" ? letter.outcome : null,
+      "needsUser" in letter ? true : null, "attemptId" in letter ? letter.attemptId : "attempt" in letter ? letter.attempt?.attemptId ?? null : null, letter.type === "done" ? letter.outcome : null,
       data ? [data.result, data.evidence] : letter.body])).digest("hex");
     const earlier = this.admit(letter.seq, fingerprint);
     if (earlier) return earlier;
@@ -254,6 +321,7 @@ export class Mailbox {
         throw new TermError("TERM_MAIL_BAD_REPLY", "--reply-to must name a question in your mailbox sent by the session you reply to, "
           + "and the reply must be a report; nothing was stored.");
       }
+      if (letter.attempt) checkAttemptReply(question, letter.attempt.attemptId);
     }
     const notice = letter.type === "done" ? recipient.nextNotice() : undefined;
     if (!notice && recipient.items.length >= MAILBOX_MAX_ITEMS) {
@@ -269,8 +337,11 @@ export class Mailbox {
     } else {
       const mailId = recipient.deliver("needsUser" in letter
         ? { kind: "question", from: this.address, body: letter.body, needsUser: true, decision: "open", taskId: letter.taskId, attemptId: letter.attemptId }
-        : { kind: letter.type, from: this.address, body: letter.body, ...(letter.replyTo !== undefined ? { replyTo: letter.replyTo } : {}) });
-      receipt = { status: "stored", mailId, to: letter.to, seq: letter.seq };
+        : { kind: letter.type, from: this.address, body: letter.body, ...(letter.replyTo !== undefined ? { replyTo: letter.replyTo } : {}), ...letter.attempt });
+      const attempt = "attempt" in letter ? letter.attempt : undefined;
+      receipt = { status: "stored", mailId, to: letter.to, seq: letter.seq, ...(attempt ? { attemptId: attempt.attemptId } : {}) };
+      const question = attempt && "replyTo" in letter ? this.items.find((item) => item.mailId === letter.replyTo) : undefined;
+      if (question) question.answeredBy = mailId;
     }
     this.sent = { seq: letter.seq, fingerprint, receipt };
     return receipt;
@@ -329,7 +400,11 @@ export class Mailbox {
     if (question.unread) {
       question.decision = "closed";
       question.version += 1;
-      question.receipt = randomBytes(18).toString("base64url");
+      question.receipt = newReceipt();
+      // 새 판본이다 — 옛 판본에 준 실행권·수령은 무효(쥔 쪽은 holds 로 안다).
+      delete question.insert;
+      delete question.taken;
+      delete question.manual;
     } else {
       this.items = this.items.filter((item) => item !== question);
     }
@@ -351,9 +426,9 @@ export class Mailbox {
   }
 
   /** 수신함에 넣는 한 곳 — 수령표·미확인·판본 1 을 붙이고 판을 올린다. */
-  private deliver(mail: Omit<Mail, "mailId" | "receipt" | "unread" | "version"> & { mailId?: string }): string {
+  private deliver(mail: Omit<Mail, "mailId" | "receipt" | "unread" | "version"> & { mailId?: string; receipt?: string }): string {
     const mailId = mail.mailId ?? randomUUID();
-    this.items.push({ ...mail, mailId, receipt: randomBytes(18).toString("base64url"), unread: true, version: 1 });
+    this.items.push({ receipt: newReceipt(), ...mail, mailId, unread: true, version: 1 });
     this.changed();
     return mailId;
   }
@@ -363,24 +438,134 @@ export class Mailbox {
     if (!this.results) return;
     for (const { notice, ref } of [...this.results.deferred()].sort((a, b) => a.notice.order - b.notice.order)) {
       if (this.items.length >= MAILBOX_MAX_ITEMS) return;
-      this.deliver(resultMail(notice.mailId, ref));
+      // 보류 중에 선점·수령했으면 그 표시를 잇는다 — 안내가 고정한 판도 항목 판(1)으로 옮긴다.
+      const marks = this.early.get(notice.mailId);
+      this.early.delete(notice.mailId);
+      for (const held of this.notices.values()) {
+        held.refs = held.refs.map((item) => (item.mailId === notice.mailId ? { ...item, version: 1 } : item));
+      }
       this.results.promoted(notice.mailId);
+      this.deliver({ ...resultMail(notice.mailId, ref), ...marks });
     }
   }
 
-  /** 가장 오래된 한 건 — 소비하지 않는다. */
+  /** 가장 오래된 한 건 — 소비하지 않는다. 먼저 본 건은 자동 안내에서 빼고(수동), 자동 안내가 아직 넣는 중이면 상태만 준다. */
   check(): CheckResult {
     const mail = this.peekPending();
     if (!mail) return { empty: true, remaining: 0 };
-    return { kind: mail.kind, mailId: mail.mailId, receipt: mail.receipt, trusted: false, from: mail.from,
-      ...(mail.replyTo !== undefined ? { replyTo: mail.replyTo } : {}), ...extrasOf(mail), data: dataOf(mail), remaining: this.unread() - 1 };
+    const remaining = this.unread() - 1;
+    const notice = mail.insert && this.notices.get(mail.insert.opId);
+    if (mail.insert && notice && unsent(notice.state)) return { notice: { noticeId: mail.insert.opId, state: notice.state }, remaining };
+    mail.manual = true;
+    return { ...checkedOf(mail), remaining };
+  }
+
+  /** 자동 안내의 후보 — 시도 관계의 미확인 중 아무도 선점·수동 처리하지 않은 것. 수신 순서 그대로, 보류 결과는 그 뒤에 배정 순서로. */
+  candidates(): WakeCandidate[] {
+    const waiting = this.items.filter((item) => item.unread && !item.insert && !item.manual).map((item) => ({ mail: item, version: item.version }));
+    const deferred = this.deferredMails().filter(({ mail }) => !this.early.has(mail.mailId));
+    return [...waiting, ...deferred].flatMap(({ mail, version }) => {
+      const { taskId: _task, attemptId, ...extras } = extrasOf(mail);
+      return attemptId === undefined ? [] : [{ mailId: mail.mailId, version, kind: mail.kind, from: mail.from, attemptId,
+        ...(mail.replyTo !== undefined ? { replyTo: mail.replyTo } : {}), ...extras }];
+    });
+  }
+
+  /** 자동 안내 한 묶음을 선점한다(동기) — 지금도 같은 판의 후보인 건만 안내 번호에 고정한다. 남는 건이 없으면 undefined. */
+  claimNotice(refs: readonly MailRef[]): string | undefined {
+    const open = new Map(this.candidates().map((item) => [item.mailId, item.version]));
+    const held = refs.filter((ref) => open.get(ref.mailId) === ref.version).map(({ mailId, version }) => ({ mailId, version }));
+    if (held.length === 0) return undefined;
+    const noticeId = randomUUID();
+    for (const { mailId } of held) {
+      const insert = { opId: noticeId, written: false };
+      const item = this.items.find((candidate) => candidate.mailId === mailId);
+      if (item) item.insert = insert;
+      else this.early.set(mailId, { receipt: newReceipt(), insert });
+    }
+    this.notices.set(noticeId, { refs: held, state: "claimed" });
+    this.changed();
+    return noticeId;
+  }
+
+  /** 안내가 고정한 건 중 아직 유효한 것 — 확인·폐기·결정 변경·수동 처리로 빠진 건은 없다. 모르는 안내면 빈 목록. */
+  noticeRefs(noticeId: string): MailRef[] {
+    return (this.notices.get(noticeId)?.refs ?? []).filter((ref) => this.heldMail(noticeId, ref) !== undefined);
+  }
+
+  /** 안내의 진행을 적는다 — 붙인 순간(held)부터는 결과와 상관없이 다시 넣지 않는다. */
+  markNotice(noticeId: string, state: Exclude<NoticeState, "claimed">): void {
+    const notice = this.notices.get(noticeId);
+    if (!notice || notice.state === state) return;
+    notice.state = state;
+    for (const ref of this.noticeRefs(noticeId)) {
+      const insert = this.marksOf(ref.mailId)?.insert;
+      if (!insert) continue;
+      insert.written = true;
+      if (state !== "held") insert.result = state === "submitted" ? "submitted" : "unknown";
+    }
+    this.changed();
+  }
+
+  /** 전달되지 않은 것이 확실한 안내를 놓는다(0바이트, 또는 제출 전에 지워진 것을 확인) — 그 건들은 다시 후보가 된다. */
+  releaseNotice(noticeId: string): void {
+    if (!this.notices.delete(noticeId)) return;
+    for (const item of this.items) if (item.insert?.opId === noticeId) delete item.insert;
+    for (const [mailId, marks] of [...this.early]) if (marks.insert?.opId === noticeId) this.early.delete(mailId);
+    this.changed();
+  }
+
+  /** 안내의 지금 상태들 — status 와 화면이 같이 본다. */
+  noticeViews(): NoticeView[] {
+    return [...this.notices].map(([noticeId, { state }]) => ({ noticeId, state,
+      mails: this.noticeRefs(noticeId).map(({ mailId }) => ({ mailId, taken: this.marksOf(mailId)?.taken === true })) }));
+  }
+
+  /**
+   * 제출된 안내에서 다음 유효한 한 건 — 돌려주기 직전에 수령을 기록한다. after = 직전에 받은 mailId(처음이면 없음). 직전 수령과 다르면
+   * 중복 호출이라 상태만 준다(원문은 status·check 로 대조한다).
+   */
+  take(noticeId: string, after?: string): TakeResult {
+    const notice = this.notices.get(noticeId);
+    if (!notice) return { status: this.finishedNotice === noticeId ? "done" : "gone", noticeId };
+    if (unsent(notice.state)) return { status: "pending", noticeId };
+    if (notice.last !== undefined && notice.last !== after) return { status: "taken", noticeId, mailId: notice.last };
+    const open = this.noticeRefs(noticeId).filter(({ mailId }) => !this.marksOf(mailId)?.taken);
+    const mail = open[0] && this.heldMail(noticeId, open[0]);
+    const marks = mail && this.marksOf(mail.mailId);
+    if (!mail || !marks) return { status: "done", noticeId };
+    marks.taken = true;
+    notice.last = mail.mailId;
+    // 도구가 받았다 — 입력칸에서 확인하지 못했어도 제출된 것이다.
+    notice.state = "submitted";
+    const given = checkedOf({ ...mail, ...marks });
+    this.changed();
+    return { status: "mail", noticeId, mail: given, remaining: open.length - 1 };
+  }
+
+  /** 그 안내가 고정한 판의 글(본문 포함) — 이미 빠진 건이면 undefined. */
+  private heldMail(noticeId: string, ref: MailRef): Omit<Mail, keyof Marks | "unread" | "version"> | undefined {
+    if (this.marksOf(ref.mailId)?.insert?.opId !== noticeId) return undefined;
+    const item = this.items.find((candidate) => candidate.mailId === ref.mailId);
+    if (item) return item.unread && !item.manual && item.version === ref.version ? item : undefined;
+    return this.deferredMails().find(({ mail, version }) => mail.mailId === ref.mailId && version === ref.version)?.mail;
+  }
+
+  private marksOf(mailId: string): Marks | undefined {
+    return this.items.find((item) => item.mailId === mailId) ?? this.early.get(mailId);
+  }
+
+  /** 보류 결과를 수신함 항목 모양으로 — 배정 순서. */
+  private deferredMails(): Array<{ mail: ReturnType<typeof resultMail>; version: number }> {
+    return [...(this.results?.deferred() ?? [])].sort((a, b) => a.notice.order - b.notice.order)
+      .map(({ notice, ref, version }) => ({ mail: resultMail(notice.mailId, ref), version }));
   }
 
   /** 수령표 한 건을 미확인에서 뺀다(읽은 일반 글은 버린다). */
   ack(receipt: string): AckResult {
     if (this.lastAck?.receipt === receipt) return this.lastAck.result;
     const mail = this.items.find((item) => item.unread && item.receipt === receipt);
-    if (!mail) return { status: "gone" };
+    if (!mail) return this.ackDeferred(receipt);
     // 열린 결정 질문은 미확인만 해제하고 남긴다(같은 항목·본문).
     if (mail.decision === "open") mail.unread = false;
     else this.items = this.items.filter((item) => item !== mail);
@@ -388,6 +573,18 @@ export class Mailbox {
     if (isResult(mail)) this.results?.cleared(mail.mailId);
     this.freed();
     const result: AckResult = { status: "acked", mailId: mail.mailId, remaining: this.unread() };
+    this.lastAck = { receipt, result };
+    return result;
+  }
+
+  /** 아직 보류인 결과를 전용 도구로 받아 처리했다 — 그 참조만 정리한다(자리를 쓰지 않았으니 승격할 것도 없다). */
+  private ackDeferred(receipt: string): AckResult {
+    const mailId = [...this.early].find(([, marks]) => marks.taken && marks.receipt === receipt)?.[0];
+    if (mailId === undefined) return { status: "gone" };
+    this.early.delete(mailId);
+    this.results?.cleared(mailId);
+    this.changed();
+    const result: AckResult = { status: "acked", mailId, remaining: this.unread() };
     this.lastAck = { receipt, result };
     return result;
   }
@@ -456,6 +653,11 @@ export class Mailbox {
 
   /** 보이는 상태가 바뀌었다 — 판을 올리고 알린다(한 곳). */
   private changed(): void {
+    for (const [noticeId, { state }] of [...this.notices]) {
+      if (unsent(state) || this.noticeRefs(noticeId).length > 0) continue;
+      this.notices.delete(noticeId);
+      this.finishedNotice = noticeId;
+    }
     this.revisionValue += 1;
     this.onChange?.();
   }
@@ -466,7 +668,18 @@ export class Mailbox {
     this.items = [];
     this.sent = undefined;
     this.lastAck = undefined;
+    this.notices.clear();
+    this.early.clear();
+    this.finishedNotice = undefined;
   }
+}
+
+/** 시도 관계의 답장 — 같은 시도의, 총괄이 답할 수 있는(사람 결정이 아닌) 질문에 한 번. 뒤따르는 말은 새 지시로 보낸다. */
+function checkAttemptReply(question: Mail, attemptId: string): void {
+  const refuse = (why: string): TermError => new TermError("TERM_MAIL_BAD_REPLY", `${why}; nothing was stored.`);
+  if (question.attemptId !== attemptId) throw refuse("That question belongs to another attempt");
+  if (question.needsUser) throw refuse("Only the user can answer that question (term mail decide). Send what is pending without --reply-to");
+  if (question.answeredBy !== undefined) throw refuse(`That question already has the answer ${question.answeredBy}. Send further instructions without --reply-to`);
 }
 
 /** 일반 글·질문·사람 답의 글 검사(04) — 비었거나 MAIL_MAX_BYTES 를 넘으면 던진다. */
@@ -486,15 +699,21 @@ function resultMail(mailId: string, ref: ResultRef): Omit<Mail, "receipt" | "unr
     : { mailId, kind: "report", source: "holder", reason: finding.reason, from, taskId, attemptId, body: MISSING_RESULT };
 }
 
-function dataOf(mail: Mail): { body: string } | ResultData {
+/** 읽는 쪽에 주는 한 건(남은 수 제외) — check 와 take 가 같은 모양을 준다. */
+function checkedOf(mail: Omit<Mail, "unread" | "version">): Omit<CheckedMail, "remaining"> {
+  return { kind: mail.kind, mailId: mail.mailId, receipt: mail.receipt, trusted: false, from: mail.from,
+    ...(mail.replyTo !== undefined ? { replyTo: mail.replyTo } : {}), ...extrasOf(mail), data: dataOf(mail) };
+}
+
+function dataOf(mail: Pick<Mail, "data" | "body">): { body: string } | ResultData {
   return mail.data ? { result: mail.data.result, evidence: mail.data.evidence } : { body: mail.body };
 }
 
-function extrasOf(mail: Mail): MailExtras {
-  const { source, reason, needsUser, taskId, attemptId, outcome } = mail;
+function extrasOf(mail: Omit<Mail, "unread" | "version" | "receipt">): MailExtras {
+  const { source, reason, needsUser, taskId, attemptId, outcome, answeredBy } = mail;
   return { ...(source ? { source } : {}), ...(reason ? { reason } : {}), ...(needsUser ? { needsUser } : {}),
     ...(mail.decision === "closed" ? { decision: "closed" as const } : {}), ...(taskId ? { taskId } : {}), ...(attemptId ? { attemptId } : {}),
-    ...(outcome ? { outcome } : {}) };
+    ...(outcome ? { outcome } : {}), ...(answeredBy ? { answeredBy } : {}) };
 }
 
 /** 짝 없는 서로게이트가 없는 글인가 — UTF-8 로 옮길 수 있다(잘못된 UTF-8 을 받은 흔적이 없다). 과제·결과가 같이 쓴다. */

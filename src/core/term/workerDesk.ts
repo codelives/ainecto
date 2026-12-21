@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { mainCaller, workerCaller, type LineageEntry, type RoleFacts } from "./caller";
 import { inputCancelled, inputExpired, TermError } from "./errors";
-import { parseResultBody, type Notice, type ResultSource } from "./mailbox";
+import { parseResultBody, type MailType, type Notice, type ResultSource } from "./mailbox";
 import type { OwnerProof, TermWorkerRequestBody, WorkerQuery } from "./protocol";
 import type { InputOrigin, TermSession } from "./session";
 import { assertSessionName } from "./sessionName";
 import { buildWorkerInput, checkWorkerBrief, planWorkerLaunch, type TermAgentTool, type TermRulesInfo } from "./termRules";
 import { dispatchAttempt, type AttemptStore } from "./workerDispatch";
 import {
-  assignTask, canReport, continueTask, observeWorkerExit, orphanTask, reduceAttempt, releaseTask, reserveTask,
+  assignTask, canExchange, canReport, continueTask, observeWorkerExit, orphanTask, reduceAttempt, releaseTask, reserveTask,
   type Attempt, type Refusal, type TaskSlot, type Verdict,
 } from "./workerAttempt";
 
@@ -50,6 +50,16 @@ export interface DeskContext {
   signal: AbortSignal;
   /** 넣기 출처(연결·임대 세대·남은 기한). valid() 가 거짓이면 임대가 바뀌었다. */
   origin(): InputOrigin;
+}
+
+/** 시도 지정 일반 글 한 건 — 총괄의 답·추가 지시, 작업자의 진행·질문. */
+export interface AttemptMail {
+  to: string;
+  seq: number;
+  type: MailType;
+  attemptId: string;
+  replyTo?: string;
+  body: string;
 }
 
 type Worker = Extract<TermWorkerRequestBody, { op: "worker-start" }>;
@@ -180,7 +190,8 @@ export class WorkerDesk {
       return { address: main.instance, name: main.name, role: "main", ...this.counts(main) };
     }
     const session = await this.host.caller(context.caller);
-    const base = { ...session.mailbox.status(), name: session.name, role: session.role, ...(session.spec.rules ? { rules: session.spec.rules } : {}) };
+    const notices = session.mailbox.noticeViews();
+    const base = { ...session.mailbox.status(), ...(notices.length > 0 ? { notices } : {}), name: session.name, role: session.role, ...(session.spec.rules ? { rules: session.spec.rules } : {}) };
     if (session.role === "main") {
       if (query.kind === "decisions") return { decisions: session.mailbox.decisions() };
       if (query.kind === "attempt") return this.attemptView(this.ownAttempt(query.attemptId, session.instance));
@@ -196,6 +207,15 @@ export class WorkerDesk {
       ...(this.host.live(current.parentInstance) ? { parentInstance: current.parentInstance } : {}),
       taskId: current.taskId, attemptId: current.attemptId, tool: current.tool, stage: current.stage, dispatch: this.dispatchView(current),
     } : {}) };
+  }
+
+  /** 시도 지정 일반 글(총괄 자동 수신 설계 «2» 3) — 상대는 관계에서 찾아 --to 와 대조하고, 현재 시도인지 저장 직전에 확인한다. */
+  async exchange(mail: AttemptMail, context: DeskContext): Promise<unknown> {
+    const sender = await this.host.caller(context.caller);
+    const { attemptId, ...letter } = mail;
+    const attempt = this.attempts.get(attemptId);
+    return sender.mailbox.send(this.host.live(mail.to)?.mailbox, { ...letter, attempt: { taskId: attempt?.taskId ?? "", attemptId } },
+      () => this.assertExchange(sender, attempt, mail));
   }
 
   /** 작업자의 사람 결정 질문(--needs-user) — 현재 총괄에게, 현재 시도로. 송신 번호는 04 와 한 순서. */
@@ -374,6 +394,25 @@ export class WorkerDesk {
     return attempt;
   }
 
+  /** 시도 지정 일반 글을 지금 받나 — 그 시도의 현재 총괄과 현재 작업자 사이에서만. 총괄의 답·추가 지시는 report 다. */
+  private assertExchange(sender: TermSession, attempt: Attempt | undefined, mail: AttemptMail): void {
+    if (sender.role !== "main" && sender.role !== "sub") {
+      throw new TermError("TERM_MAIL_WORKER_ONLY", "Only a coordinator and its worker can send mail for an attempt; nothing was stored.");
+    }
+    if (!attempt || this.currentOf(attempt.workerInstance)?.attemptId !== attempt.attemptId) {
+      throw new TermError("TERM_ATTEMPT_STALE", "That is not the current attempt; check ainecto term mail status.");
+    }
+    const fromMain = sender.role === "main";
+    const role = fromMain ? mainCaller(this.facts(sender), attempt.parentInstance) : workerCaller(this.facts(sender), attempt.workerInstance);
+    if (role) throw role;
+    if (mail.to !== (fromMain ? attempt.workerInstance : attempt.parentInstance)) {
+      throw new TermError("TERM_MAIL_NO_RECIPIENT", "Mail for an attempt goes only between its coordinator and its worker; nothing was stored.");
+    }
+    if (fromMain && mail.type !== "report") throw new TermError("TERM_BAD_REQUEST", "A coordinator sends answers and instructions as --type report; nothing was stored.");
+    const refusal = canExchange(attempt);
+    if (refusal) throw refused(refusal);
+  }
+
   private assertMain(main: TermSession, parentInstance: string): void {
     const refusal = mainCaller(this.facts(main), parentInstance);
     if (refusal) throw refusal;
@@ -410,7 +449,7 @@ export class WorkerDesk {
     };
     return {
       deferred: () => [...this.attempts.values()].flatMap((attempt) => attempt.parentInstance === main && attempt.stage === "settled" && attempt.notice.delivery === "deferred"
-        ? [{ notice: attempt.notice, ref: { from: attempt.workerInstance, taskId: attempt.taskId, attemptId: attempt.attemptId, finding: attempt.finding } }] : []),
+        ? [{ notice: attempt.notice, version: attempt.version, ref: { from: attempt.workerInstance, taskId: attempt.taskId, attemptId: attempt.attemptId, finding: attempt.finding } }] : []),
       promoted: (mailId) => update(mailId, "queued"),
       cleared: (mailId) => update(mailId, "cleared"),
     };

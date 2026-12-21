@@ -137,6 +137,13 @@ export function canReport(attempt: Attempt, workerInstance: string): Refusal | u
   return refuse("TERM_ATTEMPT_STALE", "The assignment has not been delivered to this worker.");
 }
 
+/** 시도 지정 일반 글(답·추가 지시·진행·질문)을 지금 주고받나(총괄 자동 수신 설계 «2» 2) — 첫 과제가 확실히 들어간 실행 중 시도에서만. */
+export function canExchange(attempt: Attempt): Refusal | undefined {
+  if (attempt.stage !== "running") return refuse("TERM_ATTEMPT_STALE", "This attempt already has its result; give the worker its next task with mail continue.");
+  if (attempt.dispatch.state === "submitted") return undefined;
+  return refuse("TERM_ATTEMPT_STALE", `The assignment is not confirmed as delivered (dispatch ${attempt.dispatch.state}); check ainecto term mail status.`);
+}
+
 /** 종결한 시도의 전달 기록 — 과제 원문을 버린다. */
 function recordOf(dispatch: Dispatch): DispatchRecord {
   return "code" in dispatch ? { state: dispatch.state, code: dispatch.code } : { state: dispatch.state };

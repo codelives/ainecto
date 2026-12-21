@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Notice } from "../src/core/term/mailbox";
 import {
-  assignTask, canReport, continueTask, observeWorkerExit, orphanTask, reduceAttempt, releaseTask, reserveTask,
+  assignTask, canExchange, canReport, continueTask, observeWorkerExit, orphanTask, reduceAttempt, releaseTask, reserveTask,
   type Attempt, type TaskSlot,
 } from "../src/core/term/workerAttempt";
 
@@ -143,6 +143,15 @@ describe("보고·결과·종료(07b)", () => {
     for (const result of ["partial", "unknown"] as const) {
       const sent = ok(reduceAttempt(sending, { kind: "dispatched", result, code: `TERM_SUBMIT_${result.toUpperCase()}` }));
       expect(canReport(sent, WORKER), result).toBeUndefined();
+    }
+  });
+
+  it("시도 지정 일반 글은 첫 과제가 확실히 들어간(submitted) 실행 중 시도에서만 — waiting·partial·unknown·종결은 거절", () => {
+    expect(canExchange(submitted().attempt)).toBeUndefined();
+    const sending = ok(reduceAttempt(started().attempt, { kind: "submit", version: 1 }));
+    const partial = ok(reduceAttempt(sending, { kind: "dispatched", result: "partial", code: "TERM_SUBMIT_PARTIAL" }));
+    for (const attempt of [started().attempt, sending, partial, settled().attempt]) {
+      expect(canExchange(attempt)).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
     }
   });
 
