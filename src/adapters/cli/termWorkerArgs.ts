@@ -61,17 +61,30 @@ export function splitArgs(argv: string[], spec: Record<string, FlagKind>): Parse
 const NEW_WORKER_USAGE = "term new <name> --parent <coordinatorUUID> --task <taskUUID> [--cwd DIR] [--project UUID] [--after <attemptUUID>] -- claude|codex|agy"
   + "   (the task is read from standard input)";
 
-/** `term new` 의 갈래 — 일반(표준 도구 한 단어면 총괄 후보 tool) 또는 작업자. 이름·폴더·프로젝트는 호출하는 쪽이 읽는다. */
+/**
+ * `term new` 의 갈래 — 일반(표준 도구 한 단어면 총괄 후보 tool · 지정 Claude 재개면 tool claude + resume) 또는 작업자.
+ * 이름·폴더·프로젝트는 호출하는 쪽이 읽는다.
+ */
 export type NewCommand =
-  | { kind: "plain"; command: string[] | null; tool?: TermAgentTool }
+  | { kind: "plain"; command: string[] | null; tool?: TermAgentTool; resume?: string }
   | { kind: "worker"; parent: string; task: string; after?: string; tool: TermAgentTool };
 
+/**
+ * 갈래 고르기(총괄 웹·resume 설계 «4.1» 표 — 위에서부터 한 갈래): 1 작업자 옵션 → 작업자(엄격) · 2 `--no-rules` → 원래 명령 그대로 ·
+ * 3 도구 한 단어 → 07 · 4 정확히 `["claude","--resume",<소문자 전체 UUID>]` → 지정 재개 · 5 그 밖 → 원래 명령 그대로.
+ * `--` 뒤 토큰 배열 전체를 비교한다 — 셸 인용을 다시 풀거나 일부를 찾지 않는다(`-r`·`--resume=`·`--continue`·추가 인자·대문자는 5).
+ */
 export function newCommandKind(args: ParsedTermArgs): NewCommand {
   const { flags, afterDashes } = args;
   const tool = afterDashes.length === 1 ? TERM_AGENT_TOOLS.find((item) => item === afterDashes[0]) : undefined;
   if (flags.parent === undefined && flags.task === undefined && flags.after === undefined) {
     const command = afterDashes.length > 0 ? afterDashes : null;
-    return tool && flags["no-rules"] !== true ? { kind: "plain", command, tool } : { kind: "plain", command };
+    if (flags["no-rules"] === true) return { kind: "plain", command };
+    if (tool) return { kind: "plain", command, tool };
+    const [first, second, id] = afterDashes;
+    return afterDashes.length === 3 && first === "claude" && second === "--resume" && isUuid(id!)
+      ? { kind: "plain", command, tool: "claude", resume: id! }
+      : { kind: "plain", command };
   }
   // ★--parent·--task·--after 중 하나라도 있으면 작업자로 고정한다 — 일반 생성으로 떨어지지 않는다.
   if (args.repeated.length > 0 || flags["no-rules"] === true || !tool) throw usage(NEW_WORKER_USAGE);

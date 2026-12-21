@@ -4,7 +4,9 @@ import type { LineageEntry, SessionRole } from "./caller";
 import type { DecideAction, MailType, Outcome } from "./mailbox";
 import { isAgentState, type AgentState } from "./programStatus";
 import type { CellStyle, ScreenCursor } from "./screen";
+import { HOLDER_TALK } from "./holderTalk";
 import { TERM_AGENT_TOOLS, type TermAgentTool } from "./termRules";
+import { isWebMainTool, WEB_EFFORTS, webOptionsProblem, type WebEffort } from "./webLaunch";
 import type { Review } from "./workerAttempt";
 
 /**
@@ -192,12 +194,20 @@ export type WorkerQuery =
   | { kind: "decisions"; ownerMain?: string };
 
 /**
+ * rules-new 의 선택 칸(총괄 웹·resume 설계 «5.1») — 없으면 07 그대로. resume = 사람이 관리 PTY 밖에서 지정한 Claude 대화 재개(도구 claude 만) ·
+ * web = 등록된 사람 다리가 낸 웹 표준 선택(도구 claude·agy · 옵션은 webLaunch 가 검증). 정확히 한 갈래, 정의한 칸만.
+ */
+export type RulesIntent =
+  | { kind: "resume"; id: string }
+  | { kind: "web"; mode: string; model?: string; effort?: WebEffort };
+
+/**
  * 총괄의 직접 위임(term 우편함 07 · 설계 «4.2»). holder = CLI 가 같은 연결의 기능 묻기로 본 holder uuid. caller·owner 는 바깥이 덮어써 싣는다 —
  * CLI 가 실은 값은 버린다. 모르는 칸·틀린 UUID·도구 밖 단어는 효과 전에 거절한다(자유 명령·환경·권한 모드·첫 입력 조각·화면 확인 번호를 받지 않는다).
  */
 export type TermWorkerRequestBody =
   | { op: "rules-new"; holder: string; name: string; cwd: string; tool: TermAgentTool; env: Record<string, string>; cols?: number; rows?: number;
-      project?: string; caller?: LineageEntry[]; deadline?: number }
+      project?: string; caller?: LineageEntry[]; deadline?: number; intent?: RulesIntent }
   | { op: "worker-start"; holder: string; parentInstance: string; taskId: string; name: string; tool: TermAgentTool; brief: string; cwd?: string;
       project?: string; after?: string; cols?: number; rows?: number; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-continue"; holder: string; taskId: string; attemptId: string; brief: string; caller?: LineageEntry[]; deadline?: number }
@@ -772,29 +782,21 @@ function optionalSize(record: Record<string, unknown>, key: string): number | un
   return record[key] === undefined ? undefined : sizeField(record, key);
 }
 
-/** 07 전용 요청 — 칸 목록 밖(모르는 칸)부터 거절하고 칸마다 좁힌다. 이름은 holder 가 assertSessionName 으로 한 번 더 본다. */
+/** 07 전용 요청 — 칸 목록(holder 말 {@link HOLDER_TALK} 한 곳) 밖부터 거절하고 칸마다 좁힌다. 이름은 holder 가 assertSessionName 으로 한 번 더 본다. */
 function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWorkerRequestBody {
-  const known: Record<string, readonly string[]> = {
-    "rules-new": ["holder", "name", "cwd", "tool", "env", "cols", "rows", "project", "caller", "deadline"],
-    "worker-start": ["holder", "parentInstance", "taskId", "name", "tool", "brief", "cwd", "project", "after", "cols", "rows", "caller", "deadline"],
-    "worker-continue": ["holder", "taskId", "attemptId", "brief", "caller", "deadline"],
-    "worker-dispatch": ["holder", "attemptId", "version", "caller", "deadline"],
-    "worker-status": ["holder", "query", "caller", "owner", "deadline"],
-    "worker-question": ["holder", "to", "seq", "attemptId", "body", "caller", "deadline"],
-    "worker-done": ["holder", "to", "seq", "attemptId", "outcome", "body", "caller", "deadline"],
-    "worker-decide": ["holder", "parentInstance", "mailId", "action", "caller", "owner", "deadline"],
-    "worker-review": ["holder", "attemptId", "decision", "caller", "owner", "deadline"],
-  };
-  const allowed = known[op]!;
+  const allowed = HOLDER_TALK[op]!;
   const unknown = Object.keys(record).filter((key) => key !== "id" && key !== "op" && !allowed.includes(key));
   if (unknown.length > 0) throw new TermProtocolError(`"${op}" does not take ${unknown.map((key) => `"${key}"`).join(", ")}.`);
   const common = { holder: uuidField(record, "holder"), ...callerField(record), ...optionalDeadline(record) };
   const optional = <T>(key: string, read: (record: Record<string, unknown>, key: string) => T): Record<string, T> =>
     record[key] === undefined ? {} : { [key]: read(record, key) };
   switch (op) {
-    case "rules-new":
-      return { op, ...common, name: nonEmptyField(record, "name"), cwd: nonEmptyField(record, "cwd"), tool: toolField(record), env: stringMapField(record, "env"),
-        ...optional("cols", sizeField), ...optional("rows", sizeField), ...optional("project", projectField) };
+    case "rules-new": {
+      const tool = toolField(record);
+      return { op, ...common, name: nonEmptyField(record, "name"), cwd: nonEmptyField(record, "cwd"), tool, env: stringMapField(record, "env"),
+        ...optional("cols", sizeField), ...optional("rows", sizeField), ...optional("project", projectField),
+        ...(record.intent === undefined ? {} : { intent: intentField(record.intent, tool) }) };
+    }
     case "worker-start":
       return { op, ...common, parentInstance: uuidField(record, "parentInstance"), taskId: uuidField(record, "taskId"), name: nonEmptyField(record, "name"),
         tool: toolField(record), brief: stringField(record, "brief"), ...optional("cwd", nonEmptyField), ...optional("project", projectField),
@@ -822,6 +824,28 @@ function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWo
       return { op: "worker-review", ...common, attemptId: uuidField(record, "attemptId"), decision, ...ownerProofField(record) };
     }
   }
+}
+
+/** rules-new.intent — 정확히 한 갈래·정의한 칸만·도구와 맞는 조합만(resume 은 claude · web 은 claude·agy 와 그 도구의 옵션). 빈 값·중첩 자유 명령은 거절. */
+function intentField(value: unknown, tool: TermAgentTool): RulesIntent {
+  const record = asRecord(value);
+  if (record.kind === "resume") {
+    exactKeys(record, ["kind", "id"], `"intent"`);
+    if (tool !== "claude") throw new TermProtocolError(`"intent.kind" "resume" is only for claude.`);
+    return { kind: "resume", id: uuidField(record, "id") };
+  }
+  if (record.kind === "web") {
+    exactKeys(record, ["kind", "mode", "model", "effort"], `"intent"`);
+    if (!isWebMainTool(tool)) throw new TermProtocolError(`"intent.kind" "web" is only for claude or agy.`);
+    const effort = record.effort;
+    if (effort !== undefined && !WEB_EFFORTS.some((item) => item === effort)) throw new TermProtocolError(`"effort" must be one of ${WEB_EFFORTS.join(", ")}.`);
+    const intent: RulesIntent = { kind: "web", mode: stringField(record, "mode"), ...(record.model !== undefined ? { model: stringField(record, "model") } : {}),
+      ...(effort !== undefined ? { effort: effort as WebEffort } : {}) };
+    const problem = webOptionsProblem(tool, intent);
+    if (problem) throw new TermProtocolError(`${problem}.`);
+    return intent;
+  }
+  throw new TermProtocolError(`"intent.kind" must be "resume" or "web".`);
 }
 
 function toolField(record: Record<string, unknown>): TermAgentTool {

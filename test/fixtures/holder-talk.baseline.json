@@ -151,7 +151,8 @@
       "rows",
       "project",
       "caller",
-      "deadline"
+      "deadline",
+      "intent"
     ],
     "worker-start": [
       "holder",

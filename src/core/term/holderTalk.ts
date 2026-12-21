@@ -4,6 +4,12 @@
  *   이 목록은 기준 파일(test/fixtures/holder-talk.baseline.json — 덧붙이기만)과 견주는 시험이 지킨다.
  * 선 위 모양(파싱)은 protocol.ts 한 곳이다 — 이 표는 «holder 가 무엇을 아는가»를 바깥에 알리는 기능 묻기(caps)의 값이다.
  */
+/**
+ * 07 의 rules-new 칸 — ★07 지원 판정({@link supportsWorkerV1}·{@link outerWorkerMarks})은 이 배열만 본다. 전체 말({@link HOLDER_TALK})·파서는 여기에
+ * 선택 칸 intent(총괄 웹·resume 설계 «5.1» — 지정 재개·웹 표준 실행)를 더한 값이다. intent 를 모르는 holder 에서도 07 위임은 그대로 켜진다.
+ */
+export const RULES_NEW_07 = ["holder", "name", "cwd", "tool", "env", "cols", "rows", "project", "caller", "deadline"] as const;
+
 export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   hello: ["nonce"],
   caps: [],
@@ -46,7 +52,7 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
    * 총괄의 직접 위임(term 우편함 07) — caller 는 바깥이 확인해 싣는 호출자 계보, owner 는 사람 전용 op 에 바깥이 붙이는 소유자 확인 결과,
    * holder 는 CLI 가 기능 묻기로 본 holder uuid(다르면 거절). 바깥·holder 가 모두 알고 바깥이 workerV1 을 알릴 때만 CLI 가 쓴다({@link supportsWorkerV1}).
    */
-  "rules-new": ["holder", "name", "cwd", "tool", "env", "cols", "rows", "project", "caller", "deadline"],
+  "rules-new": [...RULES_NEW_07, "intent"],
   "worker-start": ["holder", "parentInstance", "taskId", "name", "tool", "brief", "cwd", "project", "after", "cols", "rows", "caller", "deadline"],
   "worker-continue": ["holder", "taskId", "attemptId", "brief", "caller", "deadline"],
   "worker-dispatch": ["holder", "attemptId", "version", "caller", "deadline"],
@@ -143,8 +149,17 @@ export function supportsWorkerV1(caps: OuterCaps): boolean {
 function speaksWorker(talk: Record<string, string[]> | undefined): boolean {
   return WORKER_REQUIRED.every((op) => {
     const fields = talk?.[op];
-    return Array.isArray(fields) && fields.every((field) => typeof field === "string") && HOLDER_TALK[op]!.every((field) => fields.includes(field));
+    const need: readonly string[] = op === "rules-new" ? RULES_NEW_07 : HOLDER_TALK[op]!;
+    return Array.isArray(fields) && fields.every((field) => typeof field === "string") && need.every((field) => fields.includes(field));
   });
+}
+
+/**
+ * 이 조합에서 rules-new.intent(지정 재개·웹 표준 실행)를 보낼 수 있나 — 07 + holder 말과 바깥 말 «양쪽»의 rules-new 에 intent(설계 «5.1» 표).
+ * 한쪽이라도 없으면 새 요청을 보내지 않는다(로컬 재개는 원래 new 한 번 · 웹은 광고 없음). 순수 함수.
+ */
+export function supportsRulesIntent(caps: OuterCaps): boolean {
+  return supportsWorkerV1(caps) && [caps.talk, caps.outerTalk].every((talk) => talk?.["rules-new"]?.includes("intent") === true);
 }
 
 /**

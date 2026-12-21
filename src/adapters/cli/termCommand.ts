@@ -8,7 +8,7 @@ import { FULL_TERMINAL_RESET } from "../../core/term/screen";
 import { noSession, TermError } from "../../core/term/errors";
 import { KEY_NAMES } from "../../core/term/keys";
 import { isUuid, termPaths, type TermPaths } from "../../core/term/paths";
-import { agyMainReady, delegationRefusal, outdatedHolder, outdatedHolderText, supportsWorkerV1 } from "../../core/term/holderTalk";
+import { agyMainReady, delegationRefusal, outdatedHolder, outdatedHolderText, supportsRulesIntent, supportsWorkerV1 } from "../../core/term/holderTalk";
 import { listedSessions, type TermRequestBody } from "../../core/term/protocol";
 import { checkWorkerBrief, renderTermRules, TERM_RULES_VERSION } from "../../core/term/termRules";
 import { lookupTarget } from "../../core/term/target";
@@ -27,6 +27,9 @@ export const TERM_HELP_LINES: readonly string[] = [
   "  ainecto term new <name> [--cwd DIR] [--project UUID] [--no-rules] [-- command args…]   start a session (default: your login shell); AINECTO_TERM_SESSION=<name> inside; --project files it under that AiNecto project on the web",
   "      `-- claude` or `-- agy` alone, typed in your own terminal, starts a coordinator that may start workers (see `term rules show --role main`);",
   "      --no-rules, extra arguments, or starting it inside a term session keeps the tool as it is. `-- codex` starts Codex as it is (it can still be a worker)",
+  "      `-- claude --resume <conversation UUID>` (full lowercase UUID, conversation already closed) reopens it as a coordinator: Claude then rebuilds its",
+  "      system prompt on every request (--system-prompt-snapshot off), so text only an earlier run added may not stay. --no-rules reopens it as it is",
+  "      (it does not remove rules Claude saved earlier). Any other resume form (-c, -r, --continue, extra arguments) opens as it is",
   "  ainecto term new <name> --parent <coordinatorUUID> --task <taskUUID> [--after <attemptUUID>] [--cwd DIR] -- claude|codex|agy   (inside a coordinator) start a worker;",
   "      the task comes from standard input and is typed in once with the worker rules — it is not retried; check `term mail status --attempt <attemptUUID>`",
   "  ainecto term rules show --role main|sub [--json]          the fixed coordinator or worker rules (no daemon needed)",
@@ -158,20 +161,33 @@ async function newSession(paths: TermPaths, argv: string[], input: TermCommandIn
     kind: "user",
   };
   // 표준 도구 한 단어(--no-rules 없음)는 07 을 아는 조합에서만 총괄 시작문을 붙여 연다(rules-new) — 아니면 주입 없이 원래 new 한 번(설계 07 «4.1» 4).
-  const tool = kind.tool;
+  // 지정 Claude 재개는 바깥·holder 양쪽이 rules-new.intent 를 알 때만(총괄 웹·resume 설계 «5.1») — 아니면 원래 명령의 new 한 번.
+  const { tool, resume } = kind;
   const result = tool === undefined
     ? await termRequest(paths, plain, { start: true, scope: LOCAL_SCOPE })
-    : await termRequestAfterCaps(paths, { start: true, scope: LOCAL_SCOPE }, (caps) => caps && supportsWorkerV1(caps) && (tool !== "agy" || agyMainReady(caps))
-      ? { op: "rules-new", holder: caps.holder, name, cwd, tool, env: stringEnv(), ...tty, ...(project ? { project } : {}) }
-      : plain);
+    : await termRequestAfterCaps(paths, { start: true, scope: LOCAL_SCOPE }, (caps) => {
+      const ready = caps !== undefined && (resume !== undefined ? supportsRulesIntent(caps) : supportsWorkerV1(caps) && (tool !== "agy" || agyMainReady(caps)));
+      return ready ? { op: "rules-new", holder: caps.holder, name, cwd, tool, env: stringEnv(), ...tty, ...(project ? { project } : {}),
+        ...(resume !== undefined ? { intent: { kind: "resume" as const, id: resume } } : {}) } : plain;
+    });
   const data = result.daemon ? result.data : undefined;
   // ★0.15.4 앞의 데몬은 project 칸을 모르고 버린다(protocol.ts) — 세션은 꼬리표 없이 뜬다. 조용히 넘기지 않고 한 줄로 알린다.
   const dropped = project !== undefined && keptProject(data) !== project;
   const started = `Started ${name}. Attach with: ainecto term attach ${name}`;
-  return print(input, data, dropped
-    ? `${started}\nThe running term background process is older and did not keep --project; the session has no project. `
-      + "Run `ainecto term kill-server` when no session needs it, then start the session again."
-    : started);
+  const lines = [started, ...(tool !== undefined ? [rulesLine(data)] : []), ...(dropped
+    ? ["The running term background process is older and did not keep --project; the session has no project. "
+      + "Run `ainecto term kill-server` when no session needs it, then start the session again."] : [])];
+  return print(input, data, lines.join("\n"));
+}
+
+/**
+ * 총괄 후보의 결과 한 줄(설계 «4.2») — 응답의 rules 가 main·applied 일 때만 «총괄». 규칙 증거가 없는 응답(구판·주입 없는 new)은 적용됐다고 하지 않는다.
+ */
+function rulesLine(data: unknown): string {
+  const rules = data && typeof data === "object" ? (data as { rules?: { role?: unknown; applied?: unknown; reason?: unknown } }).rules : undefined;
+  if (rules?.role === "main" && rules.applied === true) return "Opened as a coordinator: it may start workers (see `ainecto term rules show --role main`).";
+  const why = typeof rules?.reason === "string" ? rules.reason : "the running term service does not support it";
+  return `Opened as a plain session; coordinator rules were not added (${why}).`;
 }
 
 /**

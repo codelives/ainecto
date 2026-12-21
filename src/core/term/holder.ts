@@ -8,7 +8,7 @@ import { checkAgyRules, disposeAgyRules, prepareAgyRules, type AgyRules } from "
 import { matchCaller, ownerPrincipal, processStarted, type LineageEntry } from "./caller";
 import { acquireDaemonLock } from "./daemonLock";
 import { DaemonLog } from "./daemonLog";
-import { errorCode, errorMessage, TermError } from "./errors";
+import { errorCode, errorMessage, inputCancelled, inputExpired, TermError } from "./errors";
 import { HOLDER_TALK, type HolderCaps } from "./holderTalk";
 import { afterListen, helloProof, prepareListen, type IpcAddress } from "./ipc";
 import { mergeEnded, readEndedBook, removeEndedBook, withEnded, withListedTo, withoutAcked, writeEndedBook } from "./endedBook";
@@ -36,7 +36,8 @@ import { mailReasonOf, type MailResult, type MailView } from "./mailView";
 import { ComputeSlot } from "./computeSlot";
 import { runningImage, sweepHolderImages } from "./holderImage";
 import { TermSession, type InputOrigin, type SessionCompute, type SessionSink, type SessionSpec } from "./session";
-import { planMainLaunch, type TermAgentTool } from "./termRules";
+import { mainCommand, planMainLaunch, type MainFacts, type MainStart, type TermAgentTool } from "./termRules";
+import { probeSnapshotOff } from "./snapshotProbe";
 import { WorkerDesk, type DeskContext } from "./workerDesk";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 
@@ -747,11 +748,24 @@ class Holder {
 
   /**
    * 표준 새 실행(term 우편함 07 «3.1»·«6.1») — 관리 PTY 밖에서 연 사용자 세션임을 확인했을 때만 총괄 시작문을 붙인다(Claude·Codex·agy 통로).
-   * 확인 불가·충돌·미지원이면 원래 도구 한 단어의 plain 으로 한 번만 연다. 매니페스트에는 원래 명령만 — restore 는 역할 없는 일반 세션이다.
+   * 확인 불가·충돌·미지원이면 원래 명령의 plain 으로 한 번만 연다. 매니페스트에는 원래 명령만 — restore 는 역할 없는 일반 세션이다.
+   * intent(총괄 웹·resume 설계 «4»·«5.1») — resume 은 같은 로컬 확인 + `claude --help` 확인(snapshotProbe), 시작 직전 연결·기한·임대를 다시 본다.
    */
   private async rulesNew(connection: HolderConnection, request: Extract<TermRequest, { op: "rules-new" }>): Promise<Record<string, unknown>> {
     assertSessionName(request.name);
+    const intent = request.intent;
+    if (intent?.kind === "web") {
+      throw new TermError("TERM_BAD_REQUEST", "Starting a coordinator from the web is not available in this term holder yet; no session was started.");
+    }
+    const start: MainStart = intent?.kind === "resume" ? { kind: "resume", id: intent.id } : { kind: "standard", tool: request.tool };
+    const deadline = request.deadline ?? Date.now() + DAEMON_RESPONSE_TIMEOUT_MS;
+    const origin = this.origin(connection, deadline);
     const outside = request.caller !== undefined && await this.outsideSessions(request.caller);
+    const facts: MainFacts = { verified: outside ? "local" : "none" };
+    if (start.kind === "resume" && outside) {
+      const snapshot = await probeSnapshotOff({ cwd: request.cwd, env: request.env, remainingMs: deadline - Date.now(), signal: connection.gone.signal });
+      if (snapshot) facts.snapshot = snapshot;
+    }
     let agy: AgyRules | undefined;
     if (request.tool === "agy" && outside) {
       try {
@@ -767,14 +781,21 @@ class Holder {
       await disposeAgyRules(agy!);
       agy = undefined;
     }
-    const plan = planMainLaunch(request.tool, { outside, ...(agy ? { agy } : {}) });
-    const entry: ManifestEntry = { name: request.name, cwd: request.cwd, command: [request.tool], createdAt: new Date().toISOString(),
+    if (agy) facts.agy = agy;
+    const plan = planMainLaunch(start, facts);
+    const entry: ManifestEntry = { name: request.name, cwd: request.cwd, command: mainCommand(start), createdAt: new Date().toISOString(),
       ...(request.project !== undefined ? { project: request.project } : {}), kind: "user" };
     const viewer = this.viewer(connection);
+    // ★intent 요청은 띄우기 직전에 연결·기한·임대를 다시 본다(설계 «4.3» — 도움말 확인이 기한을 쓴 뒤라도 늦은 시작을 하지 않는다).
+    const beforeSpawn = intent === undefined ? undefined : (): void => {
+      if (connection.gone.signal.aborted) throw inputCancelled("the command that asked for it is gone");
+      if (Date.now() >= deadline) throw inputExpired();
+      if (!origin.valid()) throw inputCancelled("the term daemon that sent it was replaced");
+    };
     let session: TermSession;
     try {
       session = await this.startSession(entry, request.env, request.cols, request.rows, viewer === "all" ? undefined : viewer,
-        { launch: plan.argv, role: plan.rules.role === "main" ? "main" : "plain", rules: plan.rules });
+        { launch: plan.argv, role: plan.rules.role === "main" ? "main" : "plain", rules: plan.rules, ...(beforeSpawn ? { beforeSpawn } : {}) });
     } catch (error) {
       if (agy) await disposeAgyRules(agy);
       throw error;
@@ -783,7 +804,7 @@ class Holder {
     else if (agy) await disposeAgyRules(agy);
     if (session.role === "main") this.desk.adoptMain(session);
     this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), { ...entry, instance: session.instance }]);
-    this.log.write({ event: "rules_new", name: request.name, tool: request.tool, role: plan.rules.role,
+    this.log.write({ event: "rules_new", name: request.name, tool: request.tool, ...(intent ? { intent: intent.kind } : {}), role: plan.rules.role,
       ...(plan.rules.role === "plain" ? { reason: plan.rules.reason } : {}) });
     return { ...session.info(), rules: plan.rules };
   }

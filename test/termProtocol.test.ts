@@ -162,6 +162,42 @@ describe("07 작업자 요청 — 판별 유니온 · 모르는 칸·틀린 UUID
     expect(() => parse({ op: "worker-review", id: "9", holder: H, attemptId: A, decision: "close", owner: { principal: "501" } })).toThrow(TermProtocolError);
   });
 
+  it("rules-new.intent(총괄 웹·resume «4.1»·«5.1») — 없으면 07 그대로 · resume 은 claude + 소문자 전체 UUID · web 은 claude·agy 와 그 도구의 옵션만", () => {
+    const base = { op: "rules-new", id: "2", holder: H, name: "lead", cwd: "/w", tool: "claude", env: {} };
+    expect(parse(base)).not.toHaveProperty("intent");
+    expect(parse({ ...base, intent: { kind: "resume", id: A } })).toMatchObject({ intent: { kind: "resume", id: A } });
+    expect(parse({ ...base, intent: { kind: "web", mode: "manual", effort: "high" } })).toMatchObject({ intent: { kind: "web", mode: "manual", effort: "high" } });
+    expect(parse({ ...base, tool: "agy", intent: { kind: "web", mode: "acceptEdits", model: "gemini-3.1-pro" } }))
+      .toMatchObject({ tool: "agy", intent: { kind: "web", mode: "acceptEdits", model: "gemini-3.1-pro" } });
+    for (const [tool, intent] of [
+      ["claude", { kind: "resume", id: A.toUpperCase() }],
+      ["claude", { kind: "resume", id: A.slice(0, 8) }],
+      ["claude", { kind: "resume", id: A, extra: 1 }],
+      ["claude", { kind: "resume" }],
+      ["agy", { kind: "resume", id: A }],
+      ["codex", { kind: "resume", id: A }],
+      ["codex", { kind: "web", mode: "mine" }],
+      ["agy", { kind: "web", mode: "manual" }],
+      ["agy", { kind: "web", mode: "bypassPermissions" }],
+      ["claude", { kind: "web" }],
+      ["claude", { kind: "web", mode: "mine", effort: "huge" }],
+      ["claude", { kind: "web", mode: "mine", model: "" }],
+      ["claude", { kind: "web", mode: "mine", model: "-x" }],
+      ["claude", { kind: "web", mode: "mine", model: "opus 4" }],
+      ["claude", { kind: "web", mode: "mine", model: "opus\n" }],
+      ["claude", { kind: "web", mode: "mine", model: "x".repeat(2000) }],
+      ["claude", { kind: "web", mode: "mine", command: "claude" }],
+      ["claude", { kind: "web", mode: "mine", argv: ["claude"] }],
+      ["claude", { kind: "web", mode: { nested: "claude" } }],
+      ["claude", { kind: "continue" }],
+      ["claude", "resume"],
+      ["claude", null],
+    ] as const) {
+      expect({ tool, intent, thrown: (() => { try { parse({ ...base, tool, intent }); return false; } catch (error) { return error instanceof TermProtocolError; } })() })
+        .toEqual({ tool, intent, thrown: true });
+    }
+  });
+
   it("07 기한 대상은 03 입력 라우팅과 따로 — 작업자 요청에도 기한을 찍지만 입력 요청은 아니다", () => {
     const request = { op: "worker-review" as const, holder: H, attemptId: A, decision: "close" as const };
     expect(isWorkerRequest(request)).toBe(true);

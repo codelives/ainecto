@@ -123,10 +123,36 @@ export interface AgyDefinition {
   name: string;
 }
 
-/** 총괄 실행을 정하는 사실 — 호출자가 관리 PTY 밖으로 확인됐나 · 준비한 agy 정의. */
+/**
+ * 총괄 후보의 갈래(총괄 웹·resume 설계 «4.1»·«4.3») — 원래 명령은 {@link mainCommand} 한 곳이 만든다(매니페스트·restore 에 남는 그 명령).
+ * standard = 07 단독 도구 · resume = `claude --resume <소문자 전체 UUID>` · web = 웹 표준 선택(`[tool, …옵션]`, 옵션은 webLaunch 가 검증·조립).
+ */
+export type MainStart =
+  | { kind: "standard"; tool: TermAgentTool }
+  | { kind: "resume"; id: string }
+  | { kind: "web"; tool: "claude" | "agy"; command: readonly string[] };
+
+/** 원래 명령 — 사용자가 준 그대로(제품이 넣는 스냅샷 옵션·지휘 문구·agy 정의는 들어가지 않는다). 순수 함수. */
+export function mainCommand(start: MainStart): string[] {
+  switch (start.kind) {
+    case "standard":
+      return [start.tool];
+    case "resume":
+      return ["claude", "--resume", start.id];
+    case "web":
+      return [...start.command];
+  }
+}
+
+/**
+ * 총괄 실행을 정하는 사실 — holder 안에서만 만든다. verified = 누가 확인했나: local(관리 PTY 밖의 사람 터미널) · bridge(등록된 사람 다리 · 웹) · none.
+ * ★로컬 확인으로 웹을, 웹 확인으로 로컬 갈래를 열지 않는다. snapshot = 지정 재개 때 확인한 실행 파일과 그 `claude --help` 가 스냅샷 끄기를
+ * 선언했나(snapshotProbe — 확인 못 했으면 없음). 검사한 실행 파일을 그대로 띄운다.
+ */
 export interface MainFacts {
-  outside: boolean;
+  verified: "local" | "bridge" | "none";
   agy?: AgyDefinition;
+  snapshot?: { exe: string; off: boolean };
 }
 
 export interface TermLaunch {
@@ -135,26 +161,46 @@ export interface TermLaunch {
 }
 
 /**
- * 표준 새 총괄의 실행 배열(설계 «6.1» 표) — Claude `--append-system-prompt R` · agy `--add-dir D --agent N`. 확인 불가·미지원이면 원래 도구 한 단어로
- * (한 번만 시작 — 다른 명령으로 다시 띄우지 않는다). 순수 함수.
+ * 총괄 후보의 실행 배열(07 설계 «6.1» 표 · 총괄 웹·resume 설계 «4.2» 표) — Claude `--append-system-prompt R` · 지정 재개는 그 앞에
+ * `--system-prompt-snapshot off` · agy `--add-dir D --agent N`. 확인 불가·미지원이면 원래 명령 그대로(재개 ID·고른 옵션을 지우지 않는다 ·
+ * 한 번만 시작 — 다른 명령으로 다시 띄우지 않는다). 순수 함수.
  * ★Codex 는 늘 원래 codex(unverified) — `-c developer_instructions` 는 사용자 값을 덮으므로 먼저 확인해야 하는데, 유일한 확인 수단(app-server config/read)은
  *   Codex 자체를 띄워 기다리게 하고(느린 사용자 설정이면 세션이 안 생긴다) 매번 부수효과를 낸다(07 검토 P1-1 → 루트 P0). 띄우지 않고 판정할 길이 없다.
+ * ★웹 갈래는 다리 확인이 없으면 일반으로 낮추지 않고 던진다(설계 «3.2» — 웹 자격 오류는 거절).
  */
-export function planMainLaunch(tool: TermAgentTool, facts: MainFacts): TermLaunch {
-  const plain = (reason: RulesSkip): TermLaunch => ({ argv: [tool], rules: plainRules(reason) });
-  if (!facts.outside) return plain("unverified");
+export function planMainLaunch(start: MainStart, facts: MainFacts): TermLaunch {
+  const command = mainCommand(start);
+  const plain = (reason: RulesSkip): TermLaunch => ({ argv: command, rules: plainRules(reason) });
   const rules: TermRulesInfo = { role: "main", channel: "system", version: TERM_RULES_VERSION, applied: true };
+  const append = ["--append-system-prompt", MAIN_RULES];
+  if (start.kind === "web" && facts.verified !== "bridge") {
+    throw new TermError("TERM_BAD_REQUEST", "This web request did not come through this PC's registered connection; no session was started.");
+  }
+  if (start.kind !== "web" && facts.verified !== "local") return plain("unverified");
+  const tool = start.kind === "resume" ? "claude" : start.tool;
   switch (tool) {
     case "claude":
-      return { argv: [tool, "--append-system-prompt", MAIN_RULES], rules };
+      if (start.kind !== "resume") return { argv: [...command, ...append], rules };
+      if (facts.snapshot === undefined) return plain("unverified");
+      return facts.snapshot.off ? { argv: [facts.snapshot.exe, ...command.slice(1), "--system-prompt-snapshot", "off", ...append], rules } : plain("unsupported");
     case "codex":
       return plain("unverified");
     case "agy":
-      return facts.agy ? { argv: [tool, "--add-dir", facts.agy.dir, "--agent", facts.agy.name], rules } : plain("unsupported");
+      return facts.agy ? { argv: [...command, "--add-dir", facts.agy.dir, "--agent", facts.agy.name], rules } : plain("unsupported");
   }
 }
 
-/** 작업자 실행 배열 — 원래 도구 한 단어(사용자 추가 argv 0개 · Ryan 12-17). 시작문은 첫 입력으로 간다. 순수 함수. */
+/**
+ * `claude --help` 출력이 지정 재개에 필요한 두 옵션을 «선언»하는가(설계 «4.2») — `--system-prompt-snapshot <…off…>` 과 `--append-system-prompt <…>`.
+ * 설명 문장 속 언급은 세지 않는다(줄 머리의 옵션 선언만). 버전 문자열은 보지 않는다. 순수 함수.
+ */
+export function helpDeclaresSnapshotOff(help: string): boolean {
+  const declared = (name: string): RegExpMatchArray[] =>
+    [...help.matchAll(new RegExp(`^\\s*(?:-[A-Za-z], )?--${name} <([^>]*)>`, "gm"))];
+  return declared("system-prompt-snapshot").some((match) => match[1]!.split("|").includes("off")) && declared("append-system-prompt").length > 0;
+}
+
+/** 작업자 실행 배열 — 원래 도구 한 단어(★지정 재개·웹 옵션은 작업자에 넘기지 않는다)(사용자 추가 argv 0개 · Ryan 12-17). 시작문은 첫 입력으로 간다. 순수 함수. */
 export function planWorkerLaunch(tool: TermAgentTool): TermLaunch {
   return { argv: [tool], rules: { role: "sub", channel: "first-input", version: TERM_RULES_VERSION } };
 }

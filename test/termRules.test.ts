@@ -1,6 +1,7 @@
 import { AGENT_PASTE_CLOSE, AGENT_PASTE_OPEN } from "../src/core/term/agentPaste";
 import { INPUT_QUEUE_MAX_BYTES, MAIL_MAX_BYTES } from "../src/core/term/limits";
-import { buildWorkerInput, planMainLaunch, planWorkerLaunch, renderTermRules, TERM_AGENT_TOOLS, TERM_RULES_VERSION, toolInFront, toolOfExe } from "../src/core/term/termRules";
+import { buildWorkerInput, helpDeclaresSnapshotOff, planMainLaunch, planWorkerLaunch, renderTermRules, TERM_AGENT_TOOLS, TERM_RULES_VERSION, toolInFront, toolOfExe }
+  from "../src/core/term/termRules";
 
 /** 시작문·작업자 첫 입력(term 우편함 07a · 설계 07 «6.3·6.4»·«10.1 시작문»). */
 const ASSIGNMENT = {
@@ -76,21 +77,61 @@ describe("buildWorkerInput — 규칙과 과제를 한 줄로(07a)", () => {
 });
 
 describe("termRules — 역할별 실행 계획(07c · 설계 «6.1»)", () => {
-  const verified = { outside: true };
+  const verified = { verified: "local" } as const;
+  const standard = (tool: "claude" | "codex" | "agy") => ({ kind: "standard", tool }) as const;
+  const main = renderTermRules("main");
+  const applied = { role: "main", channel: "system", version: TERM_RULES_VERSION, applied: true };
+  const plain = (reason: string) => ({ role: "plain", applied: false, reason });
 
   it("총괄: Claude 는 시스템 문구 추가 · agy 는 임시 정의 폴더와 이름", () => {
-    const main = renderTermRules("main");
-    expect(planMainLaunch("claude", verified)).toEqual({ argv: ["claude", "--append-system-prompt", main],
-      rules: { role: "main", channel: "system", version: TERM_RULES_VERSION, applied: true } });
+    expect(planMainLaunch(standard("claude"), verified)).toEqual({ argv: ["claude", "--append-system-prompt", main], rules: applied });
     const agy = { dir: "/tmp/ainecto-main-x", name: "ainecto-main-0f088a0f-44e8-4ded-9287-39c063c919be" };
-    expect(planMainLaunch("agy", { ...verified, agy }).argv).toEqual(["agy", "--add-dir", agy.dir, "--agent", agy.name]);
+    expect(planMainLaunch(standard("agy"), { ...verified, agy }).argv).toEqual(["agy", "--add-dir", agy.dir, "--agent", agy.name]);
   });
 
   it("생략: 관리 PTY 안은 unverified, Codex 는 사용자 값을 띄우지 않고는 확인할 수 없어 늘 unverified, agy 정의 없음은 unsupported — 원래 도구 한 단어", () => {
-    const plain = (reason: string) => ({ role: "plain", applied: false, reason });
-    expect(planMainLaunch("claude", { outside: false })).toEqual({ argv: ["claude"], rules: plain("unverified") });
-    expect(planMainLaunch("codex", verified)).toEqual({ argv: ["codex"], rules: plain("unverified") });
-    expect(planMainLaunch("agy", verified)).toEqual({ argv: ["agy"], rules: plain("unsupported") });
+    expect(planMainLaunch(standard("claude"), { verified: "none" })).toEqual({ argv: ["claude"], rules: plain("unverified") });
+    expect(planMainLaunch(standard("codex"), verified)).toEqual({ argv: ["codex"], rules: plain("unverified") });
+    expect(planMainLaunch(standard("agy"), verified)).toEqual({ argv: ["agy"], rules: plain("unsupported") });
+  });
+
+  it("지정 재개(총괄 웹·resume «4.2»): 확인한 실행 파일로 스냅샷 끄기 + 시스템 문구 · 미지원·미확인·관리 PTY 안은 원래 재개 명령 그대로", () => {
+    const id = "0f088a0f-44e8-4ded-9287-39c063c919be";
+    const resume = { kind: "resume", id } as const;
+    const snapshot = { exe: "/opt/bin/claude", off: true };
+    expect(planMainLaunch(resume, { ...verified, snapshot })).toEqual({
+      argv: ["/opt/bin/claude", "--resume", id, "--system-prompt-snapshot", "off", "--append-system-prompt", main], rules: applied });
+    const original = ["claude", "--resume", id];
+    expect(planMainLaunch(resume, { ...verified, snapshot: { ...snapshot, off: false } })).toEqual({ argv: original, rules: plain("unsupported") });
+    expect(planMainLaunch(resume, verified)).toEqual({ argv: original, rules: plain("unverified") });
+    expect(planMainLaunch(resume, { verified: "none", snapshot })).toEqual({ argv: original, rules: plain("unverified") });
+    // ★다리 확인으로 로컬 재개를 열지 않는다.
+    expect(planMainLaunch(resume, { verified: "bridge", snapshot })).toEqual({ argv: original, rules: plain("unverified") });
+    expect(planMainLaunch(standard("claude"), { verified: "bridge" })).toEqual({ argv: ["claude"], rules: plain("unverified") });
+  });
+
+  it("웹 표준 실행: 고른 옵션 뒤에 규칙 · ★다리 확인이 아니면 일반으로 낮추지 않고 거절", () => {
+    const web = { kind: "web", tool: "claude", command: ["claude", "--permission-mode", "manual", "--effort", "high"] } as const;
+    expect(planMainLaunch(web, { verified: "bridge" })).toEqual({ argv: [...web.command, "--append-system-prompt", main], rules: applied });
+    const agyWeb = { kind: "web", tool: "agy", command: ["agy", "--mode", "plan"] } as const;
+    const agy = { dir: "/tmp/ainecto-main-x", name: "ainecto-main-0f088a0f-44e8-4ded-9287-39c063c919be" };
+    expect(planMainLaunch(agyWeb, { verified: "bridge", agy }).argv).toEqual(["agy", "--mode", "plan", "--add-dir", agy.dir, "--agent", agy.name]);
+    expect(planMainLaunch(agyWeb, { verified: "bridge" })).toEqual({ argv: ["agy", "--mode", "plan"], rules: plain("unsupported") });
+    expect(() => planMainLaunch(web, verified)).toThrow(expect.objectContaining({ code: "TERM_BAD_REQUEST" }));
+    expect(() => planMainLaunch(web, { verified: "none" })).toThrow(expect.objectContaining({ code: "TERM_BAD_REQUEST" }));
+  });
+
+  it("도움말 판정 — 줄 머리의 옵션 선언만 · off 선택지가 있어야", () => {
+    const help = [
+      "  --append-system-prompt <prompt>       Add text to the end of the default",
+      "  --system-prompt-snapshot <on|off>     Record the system prompt once per",
+    ].join("\n");
+    expect(helpDeclaresSnapshotOff(help)).toBe(true);
+    expect(helpDeclaresSnapshotOff("  --append-system-prompt <prompt>  x\n  --system-prompt-snapshot <on>  y")).toBe(false);
+    expect(helpDeclaresSnapshotOff("  --system-prompt-snapshot <on|off>  x")).toBe(false);
+    // 설명 속 언급(줄 머리가 아님)은 선언이 아니다.
+    expect(helpDeclaresSnapshotOff("  --bare   ignores --append-system-prompt <x> and --system-prompt-snapshot <on|off>")).toBe(false);
+    expect(helpDeclaresSnapshotOff("")).toBe(false);
   });
 
   it("작업자: 세 도구 모두 원래 도구 한 단어 · 첫 입력 통로", () => {

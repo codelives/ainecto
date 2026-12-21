@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { holderPids, LONG, ok, rig, ROOT, sessions, TSX, until, useTermRig } from "./termRig";
+import { cli, holderPids, LONG, ok, rig, ROOT, sessions, TSX, until, useTermRig } from "./termRig";
 import { daemonCaps, termRequestAfterCaps } from "../src/core/term/client";
 import { termPaths } from "../src/core/term/paths";
 import { buildWorkerInput, renderTermRules } from "../src/core/term/termRules";
@@ -315,4 +315,108 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 구판 조합(07d)", () => {
     const rows = await sessions() as unknown as { name: string; role?: string }[];
     expect(rows.find((row) => row.name === "lead")).toMatchObject({ role: "plain" });
   }, LONG);
+});
+
+describe.runIf(VERIFIED)("term 총괄 — 지정 Claude 재개(총괄 웹·resume «4»)", () => {
+  const ID = "0f088a0f-44e8-4ded-9287-39c063c919be";
+  /** claude 자리를 --help 에 답하는 가짜로 — help 줄(없으면 선언 없음)을 찍고 조회 횟수를 남긴다. 그 밖은 가짜 도구. */
+  const claudeHelp = (lines: string[]): void => {
+    const help = `[ "$1" = --help ] && { echo 1 >> "$HOME/claude-help.count"; printf '%s\\n' ${lines.map(quote).join(" ")}; exit 0; }\n`;
+    writeFileSync(join(rig.home, "bin", "claude"), `#!/bin/sh\n${help}exec ${quote(process.execPath)} ${quote(AGENT)} "$@"\n`);
+  };
+  const helpCount = (): number => (existsSync(join(rig.home, "claude-help.count")) ? readFileSync(join(rig.home, "claude-help.count"), "utf8").trim().split("\n").length : 0);
+  /** --json 을 구분자 앞에(뒤에 붙이면 도구 인자가 된다). */
+  const json = async (...args: string[]): Promise<Record<string, unknown>> => {
+    const run = await cli("--json", ...args);
+    return JSON.parse(run.code === 0 ? run.stdout : run.stderr) as Record<string, unknown>;
+  };
+  const SUPPORTED = ["  --append-system-prompt <prompt>  Add text", "  --system-prompt-snapshot <on|off>  Record the system prompt"];
+
+  it("관리 PTY 밖 진짜 CLI: 도움말 확인 1회 → 같은 실행 파일로 스냅샷 끄기 + 총괄 원문 · 목록·매니페스트의 명령은 원래 재개 명령", async () => {
+    claudeHelp(SUPPORTED);
+    await ok("term", "new", "keep", "--", "cat");
+    const lead = await json("term", "new", "lead", "--", "claude", "--resume", ID);
+    expect(lead).toMatchObject({ ok: true, data: { name: "lead", role: "main", command: ["claude", "--resume", ID],
+      rules: { role: "main", channel: "system", version: 1, applied: true } } });
+    await until(() => existsSync(agentFile("lead", "args")), "lead started");
+    expect(firstArgs("lead")).toEqual(["--resume", ID, "--system-prompt-snapshot", "off", "--append-system-prompt", renderTermRules("main")]);
+    expect(helpCount()).toBe(1);
+    const rows = await sessions() as unknown as { name: string; role?: string; command: string[] }[];
+    expect(rows.find((row) => row.name === "lead")).toMatchObject({ role: "main", command: ["claude", "--resume", ID] });
+    expect(JSON.stringify(rows)).not.toContain("system-prompt-snapshot");
+    // 사람용 한 줄
+    expect(await ok("term", "new", "lead2", "--", "claude", "--resume", randomUUID())).toContain("Opened as a coordinator");
+  }, LONG);
+
+  it("도움말에 선언이 없으면 unsupported · 관리 PTY 안이면 조회 없이 unverified — 둘 다 원래 재개 명령 그대로 한 번", async () => {
+    claudeHelp(["  --append-system-prompt <prompt>  Add text"]);
+    await ok("term", "new", "sh1", "--", "/bin/sh");
+    const plain = await outside({ op: "rules-new", name: "old", cwd: rig.home, tool: "claude", env: env(), intent: { kind: "resume", id: ID } });
+    expect(plain).toMatchObject({ ok: true, data: { role: "plain", command: ["claude", "--resume", ID], rules: { role: "plain", applied: false, reason: "unsupported" } } });
+    await until(() => existsSync(agentFile("old", "args")), "old started");
+    expect(firstArgs("old")).toEqual(["--resume", ID]);
+    expect(helpCount()).toBe(1);
+    const nested = await call("sh1", { op: "rules-new", name: "inner", cwd: rig.home, tool: "claude", env: env(), intent: { kind: "resume", id: ID } });
+    expect(nested).toMatchObject({ ok: true, data: { role: "plain", rules: { role: "plain", applied: false, reason: "unverified" } } });
+    await until(() => existsSync(agentFile("inner", "args")), "inner started");
+    expect(firstArgs("inner")).toEqual(["--resume", ID]);
+    expect(helpCount()).toBe(1);
+  }, LONG);
+
+  it("--no-rules·다른 재개 모양은 도움말 확인 없이 원래 명령 · 작업자에 재개 인자는 사용법 오류(생성 0)", async () => {
+    claudeHelp(SUPPORTED);
+    await ok("term", "new", "keep", "--", "cat");
+    expect(await json("term", "new", "plain1", "--no-rules", "--", "claude", "--resume", ID)).toMatchObject({ ok: true, data: { role: "plain" } });
+    expect(await json("term", "new", "plain2", "--", "claude", "-r", ID)).toMatchObject({ ok: true, data: { command: ["claude", "-r", ID] } });
+    await until(() => existsSync(agentFile("plain2", "args")), "plain2 started");
+    expect(firstArgs("plain2")).toEqual(["-r", ID]);
+    expect(helpCount()).toBe(0);
+    const worker = await json("term", "new", "w", "--parent", randomUUID(), "--task", randomUUID(), "--", "claude", "--resume", ID);
+    expect(worker).toMatchObject({ ok: false, error: { code: "TERM_USAGE" } });
+    expect((await sessions()).map((row) => row.name).sort()).toEqual(["keep", "plain1", "plain2"]);
+  }, LONG);
+});
+
+describe.runIf(VERIFIED)("term 총괄 — 지정 재개 혼합 배포(총괄 웹·resume «5.3»)", () => {
+  /** 0.21.6 — 07 은 있고 rules-new.intent 는 없는 실제 구 holder. */
+  const OLD_COMMIT = "afd8e9f";
+  const ID = "0f088a0f-44e8-4ded-9287-39c063c919be";
+  let oldRoot = "";
+
+  beforeAll(async () => {
+    oldRoot = await mkdtemp(join(tmpdir(), "aterm-resume-old-"));
+    execFileSync("/bin/sh", ["-c", `git -C "${ROOT}" archive ${OLD_COMMIT} | tar -x -C "${oldRoot}"`]);
+    symlinkSync(join(ROOT, "node_modules"), join(oldRoot, "node_modules"));
+  });
+
+  afterAll(async () => {
+    if (oldRoot) await rm(oldRoot, { recursive: true, force: true });
+  });
+
+  it("새 CLI·새 바깥 + 0.21.6 holder — 07 단독 도구는 그대로 총괄 · 재개는 도움말 조회 없이 원래 명령 한 번 · 바깥은 intent 요청을 holder 에 넘기지 않는다", async () => {
+    const help = `[ "$1" = --help ] && { echo 1 >> "$HOME/claude-help.count"; exit 0; }\n`;
+    writeFileSync(join(rig.home, "bin", "claude"), `#!/bin/sh\n${help}exec ${quote(process.execPath)} ${quote(AGENT)} "$@"\n`);
+    const child = spawn(process.execPath, ["--import", TSX, `--conditions=${rig.marker}`, join(oldRoot, "src/bin/ainecto.ts"), "term", "holder", "--ready-fd", "3"], {
+      cwd: rig.home, env: rig.env, stdio: ["ignore", "ignore", "ignore", "pipe"], detached: true,
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.stdio[3]!.once("data", () => resolve());
+      child.once("exit", (code) => reject(new Error(`old holder exited ${code}`)));
+    });
+    child.unref();
+    await ok("term", "new", "lead", "--", "claude");
+    expect(holderPids()).toEqual([child.pid]);
+    const caps = await daemonCaps(termPaths(rig.home));
+    expect(caps.daemon && caps.caps?.workerV1).toBe(true);
+    await until(() => existsSync(agentFile("lead", "args")), "lead started");
+    expect(firstArgs("lead")).toEqual(["--append-system-prompt", renderTermRules("main")]);
+
+    expect(await ok("term", "new", "again", "--", "claude", "--resume", ID)).toContain("Opened as a plain session");
+    await until(() => existsSync(agentFile("again", "args")), "again started");
+    expect(firstArgs("again")).toEqual(["--resume", ID]);
+    const raw = await outside({ op: "rules-new", name: "raw", cwd: rig.home, tool: "claude", env: env(), intent: { kind: "resume", id: ID } });
+    expect(raw).toMatchObject({ ok: false, code: "TERM_MAIL_UNSUPPORTED" });
+    expect(existsSync(join(rig.home, "claude-help.count"))).toBe(false);
+    expect((await sessions()).map((row) => row.name).sort()).toEqual(["again", "lead"]);
+  }, LONG * 2);
 });

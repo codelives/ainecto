@@ -28,6 +28,32 @@ describe("term new — 일반·표준 총괄·작업자 분기", () => {
     expect(kind(["lead"])).toEqual({ kind: "plain", command: null });
   });
 
+  it("지정 Claude 재개(총괄 웹·resume «4.1» 4) — 정확히 claude --resume <소문자 전체 UUID> 만 · 나머지 모양은 원래 명령 그대로", () => {
+    expect(kind(["lead", "--", "claude", "--resume", A])).toEqual({ kind: "plain", command: ["claude", "--resume", A], tool: "claude", resume: A });
+    expect(kind(["lead", "--cwd", "/x", "--project", T, "--", "claude", "--resume", A]))
+      .toEqual({ kind: "plain", command: ["claude", "--resume", A], tool: "claude", resume: A });
+    for (const command of [
+      ["claude", "--resume", A.toUpperCase()],
+      ["claude", "--resume", ` ${A}`],
+      ["claude", "--resume", A.slice(0, 8)],
+      ["claude", "--resume"],
+      ["claude", `--resume=${A}`],
+      ["claude", "-r", A],
+      ["claude", "-c"],
+      ["claude", "--continue"],
+      ["claude", "--resume", A, "--model", "opus"],
+      ["claude", "--resume", A, "--resume", A],
+      ["claude", "--resume", A, "--system-prompt-snapshot", "off"],
+      ["/usr/local/bin/claude", "--resume", A],
+      ["codex", "resume", A],
+      ["agy", "--resume", A],
+    ]) {
+      expect(kind(["lead", "--", ...command])).toEqual({ kind: "plain", command });
+    }
+    // --no-rules 는 구분자 앞에서 재개도 원래 명령 그대로.
+    expect(kind(["lead", "--no-rules", "--", "claude", "--resume", A])).toEqual({ kind: "plain", command: ["claude", "--resume", A] });
+  });
+
   it("--parent·--task·--after 중 하나라도 있으면 작업자 — 전체 UUID(대문자는 소문자로)·도구 한 단어 필수", () => {
     expect(kind(["audit", "--parent", M.toUpperCase(), "--task", T, "--", "codex"])).toEqual({ kind: "worker", parent: M, task: T, tool: "codex" });
     expect(kind(["audit", "--parent", M, "--task", T, "--after", A, "--", "agy"])).toEqual({ kind: "worker", parent: M, task: T, after: A, tool: "agy" });
@@ -41,6 +67,7 @@ describe("term new — 일반·표준 총괄·작업자 분기", () => {
       ["audit", "--parent", M.slice(0, 8), "--task", T, "--", "codex"],
       ["audit", "--parent", M, "--task", T, "--", "bash"],
       ["audit", "--parent", M, "--task", T, "--", "claude", "--dangerously-skip-permissions"],
+      ["audit", "--parent", M, "--task", T, "--", "claude", "--resume", A],
       ["audit", "--parent", M, "--task", T, "--"],
       ["audit", "--parent", M, "--task", T],
       ["audit", "--parent", M, "--task", T, "--no-rules", "--", "codex"],

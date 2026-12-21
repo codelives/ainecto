@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agyMainReady, delegationRefusal, HOLDER_TALK, holderCaps, outdatedHolder, outerWorkerMarks, supportsWorkerV1, type HolderCaps, type OuterCaps } from "../src/core/term/holderTalk";
+import { agyMainReady, delegationRefusal, HOLDER_TALK, holderCaps, outdatedHolder, outerWorkerMarks, supportsRulesIntent, supportsWorkerV1, type HolderCaps,
+  type OuterCaps } from "../src/core/term/holderTalk";
 import { parseClientMessage } from "../src/core/term/protocol";
 
 /**
@@ -25,6 +26,7 @@ const SAMPLE: Record<string, unknown> = {
 /** 공통 SAMPLE 로 나타낼 수 없는 칸 — op 별 유효 예시(설계 07 «9.1»). 사람 전용 op 의 owner 는 바깥이 붙이는 소유자 확인 결과다. */
 const OWNER_PROOF = { principal: "501", pid: 4243, started: "Thu Dec 17 06:00:01 2026", terminal: "ttys003" };
 const SAMPLE_BY_OP: Record<string, Record<string, unknown>> = {
+  "rules-new": { intent: { kind: "resume", id: "00000000-0000-4000-8000-00000000000b" } },
   "worker-dispatch": { version: 3 },
   "worker-status": { owner: OWNER_PROOF },
   "worker-decide": { owner: OWNER_PROOF, action: { kind: "dismiss" } },
@@ -88,6 +90,18 @@ describe("07 작업자 기능 판정 — 바깥 표지와 실제 holder 말이 �
     expect(holderCaps({ ...holder, agyMainV1: true })?.agyMainV1).toBe(true);
     expect(holderCaps({ ...holder, agyMainV1: "yes" })?.agyMainV1).toBeUndefined();
     expect(supportsWorkerV1({ ...full, ...outerWorkerMarks(holder) })).toBe(true);
+  });
+
+  it("rules-new.intent(총괄 웹·resume «5.1») — 양쪽 말에 있어야 새 요청 · ★한쪽에서 intent 만 빠지면 07·workerV1 은 그대로", () => {
+    expect(supportsRulesIntent(full)).toBe(true);
+    for (const side of ["talk", "outerTalk"] as const) {
+      const caps = { ...full, [side]: without("rules-new", "intent") };
+      expect({ side, worker: supportsWorkerV1(caps), intent: supportsRulesIntent(caps) }).toEqual({ side, worker: true, intent: false });
+    }
+    const holder: HolderCaps = { holder: "h", pid: 1, version: "0.21.6", talk: without("rules-new", "intent"), lease: null };
+    expect(outerWorkerMarks(holder)).toEqual({ workerV1: true });
+    expect(supportsRulesIntent({ ...full, workerV1: undefined })).toBe(false);
+    expect(supportsRulesIntent({ ...full, outerTalk: undefined })).toBe(false);
   });
 });
 
