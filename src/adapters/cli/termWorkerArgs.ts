@@ -81,7 +81,7 @@ export function newCommandKind(args: ParsedTermArgs): NewCommand {
 }
 
 const MAIL_USAGE = "term mail status [--attempt <attemptUUID> | --decisions] [--owner <coordinatorUUID>] | check | ack <receipt>"
-  + " | send --to <uuid> --seq N --type report|question [--reply-to <mailId>] --stdin"
+  + " | send --to <uuid> --seq N --type report|question [--reply-to <mailId>] --stdin|--body <text>"
   + " | send --to <coordinatorUUID> --seq N --type question --needs-user --attempt <attemptUUID> --stdin"
   + " | send --to <coordinatorUUID> --seq N --type done --attempt <attemptUUID> --outcome succeeded|failed --stdin"
   + " | decide --to <coordinatorUUID> <questionUUID> --stdin|--dismiss | review --attempt <attemptUUID> --decision accept|rework|close"
@@ -92,7 +92,7 @@ export type MailCommand =
   | { op: "mail-status" }
   | { op: "mail-check" }
   | { op: "mail-ack"; receipt: string }
-  | { op: "mail-send"; to: string; seq: number; type: "report" | "question"; replyTo?: string }
+  | { op: "mail-send"; to: string; seq: number; type: "report" | "question"; replyTo?: string; body?: string }
   | { op: "worker-status"; query: WorkerQuery }
   | { op: "worker-question"; to: string; seq: number; attemptId: string }
   | { op: "worker-done"; to: string; seq: number; attemptId: string; outcome: "succeeded" | "failed" }
@@ -132,8 +132,12 @@ export function parseMailCommand(args: ParsedTermArgs): MailCommand {
       only([], 1);
       return { op: "mail-ack", receipt: rest[0]! };
     case "send": {
-      only(["to", "seq", "type", "reply-to", "stdin", "needs-user", "attempt", "outcome"]);
-      stdin();
+      only(["to", "seq", "type", "reply-to", "stdin", "needs-user", "attempt", "outcome", "body"]);
+      // 본문은 표준 입력 또는(일반 보고·질문만) --body 하나 — 둘 다·둘 다 없음은 사용법 오류.
+      const inline = typeof flags.body === "string" ? flags.body : undefined;
+      if (flags.body !== undefined && inline === undefined) throw usage(MAIL_USAGE);
+      if (inline === undefined) stdin();
+      else if (flags.stdin === true || flags.type === "done" || flags["needs-user"] === true || flags.attempt !== undefined) throw usage(MAIL_USAGE);
       const to = uuidFlag("--to", flags.to);
       const number = seq();
       const replyTo = flags["reply-to"];
@@ -148,7 +152,8 @@ export function parseMailCommand(args: ParsedTermArgs): MailCommand {
       if ((flags.type !== "report" && flags.type !== "question") || flags["needs-user"] === true || flags.attempt !== undefined || flags.outcome !== undefined) {
         throw usage(MAIL_USAGE);
       }
-      return { op: "mail-send", to, seq: number, type: flags.type, ...(replyTo !== undefined ? { replyTo: uuidFlag("--reply-to", replyTo) } : {}) };
+      return { op: "mail-send", to, seq: number, type: flags.type, ...(replyTo !== undefined ? { replyTo: uuidFlag("--reply-to", replyTo) } : {}),
+        ...(inline !== undefined ? { body: inline } : {}) };
     }
     case "decide":
       only(["to", "stdin", "dismiss"], 1);

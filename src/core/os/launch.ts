@@ -214,6 +214,17 @@ export function spawnCapture(argv: readonly string[], options: { cwd: string; en
   });
 }
 
+/**
+ * 입출력을 물려받는 자식 — 같은 터미널(PTY)에서 그대로 돈다(`term mail wake -- <에이전트>`). 찾기는 planLaunch 그대로.
+ * 자식은 이 프로세스의 자손이라 holder 가 계보로 같은 세션의 우편함을 연다.
+ */
+export function spawnInherit(argv: readonly string[], options: { cwd: string; env: NodeJS.ProcessEnv }): ChildProcess {
+  const plan = planLaunch(argv, options.env);
+  return spawn(plan.child.file, plan.child.args, {
+    cwd: options.cwd, env: options.env, stdio: "inherit", windowsHide: true, windowsVerbatimArguments: plan.child.windowsVerbatimArguments,
+  });
+}
+
 /** 세션 밖 독립 프로세스 — 지금 node 로 이 CLI 자신을 띄운다(찾기 없음). 콘솔 창을 만들지 않는다. */
 export function spawnDetached(file: string, args: readonly string[], options: { cwd: string; env: NodeJS.ProcessEnv; stdio: StdioOptions }): ChildProcess {
   return spawn(file, [...args], { cwd: options.cwd, env: options.env, stdio: options.stdio, detached: true, windowsHide: true });

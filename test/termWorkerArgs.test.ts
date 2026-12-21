@@ -53,7 +53,7 @@ describe("term new — 일반·표준 총괄·작업자 분기", () => {
 
 describe("term mail — 동작별 허용 옵션", () => {
   const MAIL_FLAGS = { to: "string", seq: "count", type: "string", "reply-to": "string", stdin: "boolean", "needs-user": "boolean", attempt: "string",
-    outcome: "string", decisions: "boolean", owner: "string", dismiss: "boolean", decision: "string", task: "string", version: "count" } as const;
+    outcome: "string", decisions: "boolean", owner: "string", dismiss: "boolean", decision: "string", task: "string", version: "count", body: "string" } as const;
   const mail = (argv: string[]) => parseMailCommand(splitArgs(argv, MAIL_FLAGS));
 
   it("04 그대로 — status·check·ack·send report|question", () => {
@@ -62,6 +62,15 @@ describe("term mail — 동작별 허용 옵션", () => {
     expect(mail(["ack", "r1"])).toEqual({ op: "mail-ack", receipt: "r1" });
     expect(mail(["send", "--to", M, "--seq", "1", "--type", "report", "--reply-to", A, "--stdin"])).toEqual({ op: "mail-send", to: M, seq: 1, type: "report", replyTo: A });
     expect(mail(["send", "--to", M, "--seq", "2", "--type", "question", "--stdin"])).toEqual({ op: "mail-send", to: M, seq: 2, type: "question" });
+  });
+
+  it("일반 보고·질문은 --body 로도(파이프 없이 한 명령) — --stdin 과 함께·위임 송신·빈 값 옵션은 거절", () => {
+    expect(mail(["send", "--to", M, "--seq", "1", "--type", "report", "--reply-to", A, "--body", "sha=1"]))
+      .toEqual({ op: "mail-send", to: M, seq: 1, type: "report", replyTo: A, body: "sha=1" });
+    expect(() => mail(["send", "--to", M, "--seq", "1", "--type", "report", "--body", "x", "--stdin"])).toThrow(/Usage/);
+    expect(() => mail(["send", "--to", M, "--seq", "1", "--type", "done", "--attempt", A, "--outcome", "succeeded", "--body", "x"])).toThrow(/Usage/);
+    expect(() => mail(["send", "--to", M, "--seq", "1", "--type", "question", "--needs-user", "--attempt", A, "--body", "x"])).toThrow(/Usage/);
+    expect(() => mail(["send", "--to", M, "--seq", "1", "--type", "report"])).toThrow(/Usage/);
   });
 
   it("07 송신 — 결정 질문(--needs-user --attempt)·결과(done --attempt --outcome)는 전용 op", () => {
