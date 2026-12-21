@@ -1,6 +1,10 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { LONG, ok, pcBridgeSession, rig, ROOT, sessions, TSX, until, useTermRig } from "./termRig";
+import {
+  agentFile, call, env, firstArgs, LONG, MAIL_TOOL_ARGS, noticed, ok, pastes, pcBridgeSession, rig, ROOT, sessions, sleep, tool, TSX, until, useAgentRig, useTermRig,
+  VERIFIED,
+} from "./termRig";
 import { termRequestAfterCaps } from "../src/core/term/client";
 import { termPaths } from "../src/core/term/paths";
 import { renderTermRules } from "../src/core/term/termRules";
@@ -11,41 +15,33 @@ import { renderTermRules } from "../src/core/term/termRules";
  * ★자격이 안 맞으면 일반으로 낮추지 않고 거절 · 만든 세션 0.
  */
 useTermRig();
+useAgentRig();
 
-const AGENT = join(ROOT, "test/fixtures/fakeTermAgent.mjs");
 const CALL = join(ROOT, "test/fixtures/webMainCall.ts");
-const VERIFIED = process.platform === "darwin" || process.platform === "linux";
-const quote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
 const PC = "0b9a8c7d-1111-4222-8333-444455556666";
 const owner = (userId: string, subject = "person") => ({ endpoint: "https://ainecto.test", userId, subject, pcId: PC });
 const A = owner("user-a");
 const MAIN = renderTermRules("main");
 type Result = { ok: true; data: Record<string, any> } | { ok: false; code: string };
 
-beforeEach(() => {
-  const bin = join(rig.home, "bin");
-  mkdirSync(bin);
-  for (const tool of ["claude", "agy"]) {
-    writeFileSync(join(bin, tool), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(AGENT)} "$@"\n`);
-    chmodSync(join(bin, tool), 0o755);
-  }
-  rig.env.PATH = `${bin}:${rig.env.PATH}`;
-});
-
-const env = (): Record<string, string> => Object.fromEntries(Object.entries(rig.env).filter((e): e is [string, string] => typeof e[1] === "string"));
-const agentArgs = (session: string): unknown => JSON.parse(readFileSync(join(rig.home, `agent-${session}.args`), "utf8").split("\n")[0]!);
 const web = (name: string, tool: string, intent: Record<string, unknown>) => ({ op: "rules-new", name, cwd: rig.home, tool, env: env(), intent: { kind: "web", ...intent } });
 
 let runs = 0;
-/** PC 연결 세션 안에서 고정물 한 번 — link(있으면) 뒤 단계마다 rules-new. 끝나면 그 다리 세션도 끝난다. */
-async function inBridge(plan: { link?: { owner: unknown; linkId: string }; steps: { body: object; token?: string }[] }): Promise<{ token?: string; results: Result[] }> {
+/** PC 연결 세션 안에서 고정물 한 번 — link(있으면) 뒤 단계마다 rules-new. 끝나면 그 다리 세션도 끝난다(hold 면 {@link unlink} 까지 산다). */
+async function inBridge(plan: { link?: { owner: unknown; linkId: string }; steps: { body: object; token?: string }[]; hold?: boolean }): Promise<{ token?: string; results: Result[] }> {
   runs += 1;
   const out = join(rig.home, `web-${runs}.json`);
   writeFileSync(`${out}.plan`, JSON.stringify(plan));
   await pcBridgeSession([process.execPath, "--import", TSX, `--conditions=${rig.marker}`, CALL, out, `${out}.plan`]);
   await until(() => existsSync(out), `bridge run ${runs}`);
-  await until(async () => !(await sessions()).some((session) => session.name === "ainecto-pc"), "pc fixture exited");
+  if (!plan.hold) await bridgeGone();
   return JSON.parse(readFileSync(out, "utf8")) as { token?: string; results: Result[] };
+}
+
+const bridgeGone = (): Promise<void> => until(async () => !(await sessions()).some((session) => session.name === "ainecto-pc"), "pc fixture exited");
+async function unlink(): Promise<void> {
+  await ok("term", "kill", "ainecto-pc");
+  await bridgeGone();
 }
 
 /** 관리 PTY 밖(이 시험 프로세스) · 로컬 범위 — 로컬 명령 자리. */
@@ -57,10 +53,6 @@ async function local(body: object, scope: { kind: "local" } | { kind: "remote"; 
     return { ok: false, code: (error as { code: string }).code };
   }
 }
-
-/** 우편 도구 인자(총괄 자동 수신 «3») — 서버 이름은 실행마다 다르다. */
-const MAIL_TOOL_ARGS = ["--mcp-config", expect.stringMatching(/^{"mcpServers":{"ainecto_mail_[0-9a-f]{8}":/), "--allowedTools",
-  expect.stringMatching(/^mcp__ainecto_mail_[0-9a-f]{8}__mail_exchange$/)];
 
 const names = async (): Promise<string[]> => (await sessions()).map((row) => row.name).filter((name) => name !== "keep").sort();
 
@@ -76,13 +68,13 @@ describe.runIf(VERIFIED)("term 총괄 — 웹 표준 실행(총괄 웹·resume �
       command: ["claude", "--permission-mode", "manual", "--model", "claude-opus-5-5", "--effort", "high"],
       rules: { role: "main", channel: "system", version: 1, applied: true } } });
     await until(() => existsSync(join(rig.home, "agent-lead.args")), "lead started");
-    expect(agentArgs("lead")).toEqual(["--permission-mode", "manual", "--model", "claude-opus-5-5", "--effort", "high", "--append-system-prompt", MAIN, ...MAIL_TOOL_ARGS]);
+    expect(firstArgs("lead")).toEqual(["--permission-mode", "manual", "--model", "claude-opus-5-5", "--effort", "high", "--append-system-prompt", MAIN, ...MAIL_TOOL_ARGS]);
     expect(run.results[1]).toMatchObject({ ok: true, data: { role: "main", command: ["claude"] } });
     await until(() => existsSync(join(rig.home, "agent-lead2.args")), "lead2 started");
-    expect(agentArgs("lead2")).toEqual(["--append-system-prompt", MAIN, ...MAIL_TOOL_ARGS]);
+    expect(firstArgs("lead2")).toEqual(["--append-system-prompt", MAIN, ...MAIL_TOOL_ARGS]);
     expect(run.results[2]).toMatchObject({ ok: true, data: { name: "agent", role: "main", owner: A, command: ["agy", "--mode", "accept-edits"] } });
     await until(() => existsSync(join(rig.home, "agent-agent.args")), "agy started");
-    const agy = agentArgs("agent") as string[];
+    const agy = firstArgs("agent") as string[];
     expect(agy.slice(0, 3)).toEqual(["--mode", "accept-edits", "--add-dir"]);
     expect(agy[4]).toBe("--agent");
     expect(JSON.stringify(await sessions())).not.toContain("append-system-prompt");
@@ -114,4 +106,30 @@ describe.runIf(VERIFIED)("term 총괄 — 웹 표준 실행(총괄 웹·resume �
     expect(missing.results[0]).toMatchObject({ ok: false, code: "TERM_BAD_REQUEST" });
     expect(await names()).toEqual([]);
   }, LONG * 2);
+
+  it("웹 총괄의 자동 수신은 그 사람의 연결이 살아 있을 때만(P0) — 연결 없음·다른 계정의 연결이면 0회, 같은 사람이 다시 이으면 한 번", async () => {
+    await ok("term", "new", "keep", "--", "cat");
+    const made = await inBridge({ link: { owner: A, linkId: "l1" }, steps: [{ body: web("lead", "claude", { mode: "mine" }), token: "link" }], hold: true });
+    const lead = made.results[0]!.ok ? made.results[0]!.data.instance as string : "";
+    await until(() => existsSync(agentFile("lead", "args")), "lead started");
+    const started = await call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name: "w1", tool: "claude", brief: "일" });
+    expect(started).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
+    const attemptId = started.ok ? started.data.attemptId as string : "";
+    // 질문은 연결된 동안 저장하고, 총괄 칸의 초안으로 안내만 막아 둔다.
+    await ok("term", "send", "lead", "--", "막는 초안");
+    expect(await tool("w1", { action: "send", seq: 1, type: "question", attemptId, body: "표지-사람 A 의 일" })).toMatchObject({ status: "stored" });
+    await unlink();
+    await ok("term", "key", "lead", "ctrl-u");
+    await sleep(700);
+    expect(pastes("lead"), "연결 없음").toEqual([]);
+    await inBridge({ link: { owner: owner("user-b"), linkId: "l2" }, steps: [], hold: true });
+    await sleep(700);
+    expect(pastes("lead"), "다른 계정의 연결").toEqual([]);
+    expect(await tool("lead", { action: "status" }), "그동안 우편 도구도 읽지 못한다").toContain("TERM_MAIL_CALLER_UNVERIFIED");
+    await unlink();
+    await inBridge({ link: { owner: A, linkId: "l3" }, steps: [], hold: true });
+    const noticeId = await noticed("lead");
+    expect(await tool("lead", { action: "take", noticeId })).toMatchObject({ status: "mail", mail: { data: { body: "표지-사람 A 의 일" } } });
+    expect(pastes("lead").join("")).not.toContain("표지");
+  }, LONG);
 });

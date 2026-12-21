@@ -1,0 +1,238 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  agentFile, attachInPty, call, coordinator, daemonPids, holderPids, LONG, noticed, ok, pastes, personCli, rig, sessions, sleep, tool, typed, until,
+  useAgentRig, useTermRig, VERIFIED,
+} from "./termRig";
+
+/**
+ * 우편 자동 깨우기(총괄 자동 수신 «2»·«8») — 진짜 CLI·바깥·holder·PTY와 가짜 도구로 여러 작업자의 한 바퀴와 붙이기 전후·Enter 직전의 경합을 본다.
+ * 판정표의 세부는 termMailWake.test.ts, 도구·계보·구판 조합은 termWorker.integration.test.ts. 실제 모델의 턴 중 수신은 여기서 증명하지 않는다.
+ */
+useTermRig();
+useAgentRig();
+
+/** 알림이 «오지 않음»을 볼 때 기다리는 시간 — 오는 쪽은 상태 변화 뒤 곧바로다. */
+const QUIET_MS = 700;
+const NOTICE = /^\x1b\[200~\[Mail\] \d+ messages\. Run mail_exchange take [0-9a-f-]{36}\x1b\[201~\r?$/;
+const notices = (session: string): string[] => pastes(session).filter((paste) => paste.includes("[Mail]"));
+const mode = (session: string, value: string): void => writeFileSync(agentFile(session, "mode"), value);
+const done = (seq: number, attemptId: string, result = "끝") => ({ seq, type: "done", attemptId, outcome: "succeeded", result, evidence: "근거" });
+
+interface Worker {
+  name: string;
+  instance: string;
+  attemptId: string;
+  taskId: string;
+}
+
+async function hire(lead: string, name: string, extra: object = {}): Promise<Worker> {
+  const taskId = randomUUID();
+  const made = await call("lead", { op: "worker-start", parentInstance: lead, taskId, name, tool: "codex", brief: "일", ...extra });
+  if (!made.ok) throw new Error(`${made.code} ${made.message}`);
+  expect(made.data.dispatch).toMatchObject({ state: "submitted" });
+  return { name, taskId, ...(extra as object), instance: made.data.instance as string, attemptId: made.data.attemptId as string };
+}
+
+/** 도구로 글 하나 — 저장됐는지까지 본다. */
+async function send(session: string, letter: object): Promise<{ mailId: string }> {
+  const receipt = await tool(session, { action: "send", ...letter });
+  expect(receipt).toMatchObject({ status: "stored" });
+  return receipt as { mailId: string };
+}
+
+/** 안내 하나를 끝까지 — 한 건씩 받고, 처리한 뒤(질문의 답은 확인보다 먼저 저장한다) 확인한다. 받은 순서대로의 우편. */
+async function drain(session: string, noticeId: string, handle?: (mail: any) => Promise<unknown>): Promise<any[]> {
+  const mails: any[] = [];
+  for (;;) {
+    const after = mails.at(-1)?.mailId as string | undefined;
+    const taken = await tool(session, { action: "take", noticeId, ...(after ? { after } : {}) });
+    if (taken.status !== "mail") {
+      expect(taken.status).toBe("done");
+      return mails;
+    }
+    mails.push(taken.mail);
+    await handle?.(taken.mail);
+    expect(await tool(session, { action: "ack", receipt: taken.mail.receipt })).toMatchObject({ status: "acked" });
+  }
+}
+
+describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 바퀴", () => {
+  it("진행만으로는 0회 → 질문과 함께 한 묶음 · 사람 판단이 열린 동안 다른 일이 끝나고 · 무보고 종료는 --after 로 대체 · 안내에는 본문이 없다", async () => {
+    const lead = await coordinator();
+    const [w1, w2, w3, w4] = [await hire(lead, "w1"), await hire(lead, "w2", { tool: "claude" }), await hire(lead, "w3"), await hire(lead, "w4")];
+    await send("w1", { seq: 1, type: "report", attemptId: w1.attemptId, body: "표지-진행1" });
+    await send("w2", { seq: 1, type: "report", attemptId: w2.attemptId, body: "표지-진행2" });
+    await sleep(QUIET_MS);
+    expect(notices("lead"), "진행만").toEqual([]);
+
+    const asked = await send("w2", { seq: 2, type: "question", attemptId: w2.attemptId, body: "표지-질문" });
+    const first = await drain("lead", await noticed("lead"), async (mail) => {
+      if (mail.mailId === asked.mailId) await send("lead", { seq: 1, type: "report", attemptId: w2.attemptId, body: "표지-답", replyTo: asked.mailId });
+    });
+    expect(first.map((mail) => mail.data.body)).toEqual(["표지-진행1", "표지-진행2", "표지-질문"]);
+    expect((await drain("w2", await noticed("w2"))).map((mail) => mail.data.body)).toEqual(["표지-답"]);
+
+    // 사람 판단 — 읽고 확인해도 열린 채 남고, 다른 작업은 계속 끝난다.
+    const decision = await send("w3", { seq: 1, type: "question", attemptId: w3.attemptId, body: "표지-배포할까요", needsUser: true });
+    expect((await drain("lead", await noticed("lead", 2))).map((mail) => mail.mailId)).toEqual([decision.mailId]);
+    await send("w1", done(2, w1.attemptId, "표지-결과1"));
+    expect(await drain("lead", await noticed("lead", 3))).toMatchObject([{ kind: "done", attemptId: w1.attemptId, data: { result: "표지-결과1" } }]);
+    await ok("term", "kill", "w4");
+    expect(await drain("lead", await noticed("lead", 4))).toMatchObject([{ source: "holder", reason: "missing-result", attemptId: w4.attemptId }]);
+    const again = await call("lead", { op: "worker-start", parentInstance: lead, taskId: w4.taskId, name: "w5", tool: "codex", brief: "다시", after: w4.attemptId });
+    expect(again).toMatchObject({ ok: true, data: { taskId: w4.taskId, dispatch: { state: "submitted" } } });
+    const w5 = again.ok ? again.data.attemptId as string : "";
+    expect(await tool("lead", { action: "status" })).toMatchObject({ decisionCount: 1 });
+
+    // 사람이 자기 터미널에서 닫으면 그 답이 작업자를 깨운다.
+    expect(personCli(["term", "mail", "decide", "--to", lead, decision.mailId, "--stdin"], "표지-승인")).toMatchObject({ ok: true, data: { status: "answered" } });
+    expect((await drain("w3", await noticed("w3"))).map((mail) => mail.data.body)).toEqual(["표지-승인"]);
+    await send("w3", done(2, w3.attemptId, "표지-결과3"));
+    await drain("lead", await noticed("lead", 5));
+    await send("w5", done(1, w5, "표지-결과5"));
+    await drain("lead", await noticed("lead", 6));
+    await send("w2", done(3, w2.attemptId, "표지-결과2"));
+    await drain("lead", await noticed("lead", 7));
+
+    // 마지막 모은 보고 — 결과 넷이 원문 그대로 남아 있고, 확인한 뒤 다시 깨우지 않는다.
+    const status = await tool("lead", { action: "status" });
+    expect(status).toMatchObject({ pending: 0, decisionCount: 0 });
+    expect(status.tasks).toHaveLength(4);
+    for (const [attemptId, result] of [[w1.attemptId, "표지-결과1"], [w2.attemptId, "표지-결과2"], [w3.attemptId, "표지-결과3"], [w5, "표지-결과5"]]) {
+      expect(await tool("lead", { action: "status", attemptId })).toMatchObject({ stage: "settled", data: { result } });
+    }
+    await sleep(QUIET_MS);
+    for (const [session, count] of [["lead", 7], ["w2", 1], ["w3", 1]] as const) {
+      expect(notices(session), session).toHaveLength(count);
+      for (const notice of notices(session)) expect(notice).toMatch(NOTICE);
+    }
+  }, LONG * 2);
+
+  it("같은 담당자에게 후속 네 번 — 완료마다 총괄 1회, 이어 맡길 때마다 새 시도의 첫 입력 1회(횟수 제한 없음)", async () => {
+    const lead = await coordinator();
+    const w1 = await hire(lead, "w1");
+    let attemptId = w1.attemptId;
+    for (let round = 1; round <= 5; round += 1) {
+      await send("w1", done(round, attemptId, `${round}차`));
+      expect(await drain("lead", await noticed("lead", round))).toMatchObject([{ attemptId, data: { result: `${round}차` } }]);
+      if (round === 5) break;
+      const next = await call("lead", { op: "worker-continue", taskId: w1.taskId, attemptId, brief: `${round}번째 후속` });
+      expect(next).toMatchObject({ ok: true, data: { instance: w1.instance, dispatch: { state: "submitted" } } });
+      attemptId = next.ok ? next.data.attemptId as string : "";
+    }
+    expect(pastes("w1")).toHaveLength(5);
+    expect(notices("w1")).toEqual([]);
+  }, LONG * 2);
+});
+
+describe.runIf(VERIFIED)("우편 자동 깨우기 — 붙이기 전의 경합", () => {
+  it("쓰던 글(P0)은 그대로 두고 0회 — 비우면 1회 · 그 사이 사람이 닫은 질문은 빠진다", async () => {
+    const lead = await coordinator();
+    const w1 = await hire(lead, "w1");
+    const before = typed("lead");
+    await ok("term", "send", "lead", "--", "표지-쓰던 글");
+    const closed = await send("w1", { seq: 1, type: "question", attemptId: w1.attemptId, body: "닫을 질문", needsUser: true });
+    await sleep(QUIET_MS);
+    expect(typed("lead").slice(before.length), "쓰던 글 말고 아무것도 들어가지 않는다").toBe("표지-쓰던 글");
+    expect(personCli(["term", "mail", "decide", "--to", lead, closed.mailId, "--dismiss"])).toMatchObject({ ok: true, data: { status: "dismissed" } });
+    await ok("term", "key", "lead", "ctrl-u");
+    await sleep(QUIET_MS);
+    expect(notices("lead"), "마지막 사유가 사라졌다").toEqual([]);
+
+    await ok("term", "send", "lead", "--", "표지-또 쓰던 글");
+    await send("w1", done(2, w1.attemptId));
+    await sleep(QUIET_MS);
+    expect(notices("lead")).toEqual([]);
+    await ok("term", "key", "lead", "ctrl-u");
+    await noticed("lead");
+  }, LONG);
+
+  it("로컬 터미널이 붙어 있는 동안 0회 — 떼면 1회", async () => {
+    const lead = await coordinator();
+    const w1 = await hire(lead, "w1");
+    const viewer = attachInPty("lead", 80, 24);
+    await until(async () => (await sessions()).find((row) => row.name === "lead")?.clients === 1, "attached");
+    await send("w1", done(1, w1.attemptId));
+    await sleep(QUIET_MS);
+    expect(notices("lead")).toEqual([]);
+    viewer.pty.kill();
+    await noticed("lead");
+  }, LONG);
+
+  it("같은 이름으로 다시 만든 세션은 앞 세션의 우편을 받지 않는다(P0) — 앞 작업자의 종료만 총괄에게", async () => {
+    const lead = await coordinator();
+    const w1 = await hire(lead, "w1");
+    const asked = await send("w1", { seq: 1, type: "question", attemptId: w1.attemptId, body: "어디?" });
+    await noticed("lead");
+    await ok("term", "send", "w1", "--", "막는 초안");
+    await send("lead", { seq: 1, type: "report", attemptId: w1.attemptId, body: "표지-앞 세션의 답", replyTo: asked.mailId });
+    await ok("term", "kill", "w1");
+    await ok("term", "new", "w1", "--no-rules", "--", "codex");
+    await noticed("lead", 2);
+    await sleep(QUIET_MS);
+    expect(notices("w1")).toEqual([]);
+    expect((await sessions() as unknown as { name: string; instance: string }[]).find((row) => row.name === "w1")!.instance).not.toBe(w1.instance);
+    expect(await call("w1", { op: "mail-check" })).toMatchObject({ ok: true, data: { empty: true, remaining: 0 } });
+  }, LONG);
+});
+
+describe.runIf(VERIFIED)("우편 자동 깨우기 — 붙인 뒤 Enter 직전의 경합", () => {
+  const paste = (session: string): Promise<void> => until(() => notices(session).length === 1, `notice pasted in ${session}`);
+
+  it("막는 창과 임대 단절 — Enter 를 미루고, 바깥이 다시 이으면 같은 줄에 Enter 한 번(다시 붙이지 않는다)", async () => {
+    const lead = await coordinator();
+    const w1 = await hire(lead, "w1");
+    mode("lead", "ask");
+    await send("w1", done(1, w1.attemptId));
+    await paste("lead");
+    const holder = holderPids();
+    for (const pid of daemonPids()) process.kill(pid, "SIGKILL");
+    await until(() => daemonPids().length === 0, "outer gone");
+    await sleep(900 + QUIET_MS);
+    expect(notices("lead")[0], "창이 풀려도 임대가 없으면 누르지 않는다").toMatch(/\x1b\[201~$/);
+    await sessions();
+    const noticeId = await noticed("lead");
+    expect(holderPids()).toEqual(holder);
+    expect(await drain("lead", noticeId)).toMatchObject([{ kind: "done", attemptId: w1.attemptId }]);
+  }, LONG);
+
+  it("사람이 덧붙이면 누르지 않는다(P0) — 사람이 비우면 새 안내 한 번", async () => {
+    const lead = await coordinator();
+    const w1 = await hire(lead, "w1");
+    mode("lead", "ask");
+    await send("w1", done(1, w1.attemptId));
+    await paste("lead");
+    await ok("term", "send", "lead", "--", " 표지-덧붙인 글");
+    await sleep(900 + QUIET_MS);
+    expect(typed("lead").endsWith("\x1b[201~ 표지-덧붙인 글"), "Enter 0").toBe(true);
+    mode("lead", "");
+    await ok("term", "key", "lead", "ctrl-u");
+    await until(() => notices("lead").length === 2, "noticed again");
+    await until(() => notices("lead")[1]!.endsWith("\r"), "submitted");
+    const [first, second] = notices("lead");
+    expect(first!.endsWith("\r")).toBe(false);
+    expect(second).not.toBe(first);
+  }, LONG);
+
+  it("Enter 뒤에도 남으면(제출 여부 모름) 다시 누르거나 지우지 않고 총괄에게 한 번 알린다", async () => {
+    const lead = await coordinator();
+    const w1 = await hire(lead, "w1");
+    const asked = await send("w1", { seq: 1, type: "question", attemptId: w1.attemptId, body: "어디?" });
+    // 총괄이 답을 저장하고 확인을 마칠 때까지 작업자의 안내를 초안으로 막아 둔다(총괄 칸에 치는 명령과 두 번째 안내가 겹치지 않게).
+    await ok("term", "send", "w1", "--", "막는 초안");
+    await drain("lead", await noticed("lead"), () => send("lead", { seq: 1, type: "report", attemptId: w1.attemptId, body: "docs", replyTo: asked.mailId }));
+    mode("w1", "stuck");
+    await ok("term", "key", "w1", "ctrl-u");
+    const told = await drain("lead", await noticed("lead", 2));
+    expect(told).toMatchObject([{ source: "holder", attemptId: w1.attemptId }]);
+    await sleep(QUIET_MS);
+    expect(notices("w1")).toHaveLength(1);
+    expect(typed("w1").endsWith("\x1b[201~\r"), "Enter 한 번, 지우기 0").toBe(true);
+    expect(notices("lead")).toHaveLength(2);
+    const log = readFileSync(join(rig.home, ".ainecto/term/holder.log"), "utf8");
+    expect(log).toContain("mail_notice_missed");
+    expect(log, "로그에 본문 0").not.toContain("docs");
+  }, LONG);
+});

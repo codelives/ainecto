@@ -1,11 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { cli, holderPids, LONG, ok, pcBridgeSession, rig, ROOT, sessions, sleep, TSX, until, useTermRig } from "./termRig";
+import {
+  AGENT, agentFile, call, cli, coordinator, daemonPids, env, firstArgs, holderPids, inside, LONG, MAIL_TOOL_ARGS, noticed, ok, outside, pastes, pcBridgeSession, quote, rig,
+  ROOT, screen, sessions, sleep, tool, TSX, typed, until, useAgentRig, useTermRig, VERIFIED,
+} from "./termRig";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
 import { daemonCaps, termRequestAfterCaps } from "../src/core/term/client";
 import { termPaths } from "../src/core/term/paths";
@@ -17,130 +20,7 @@ import { buildWorkerInput, renderTermRules } from "../src/core/term/termRules";
  * 사용자 명령 한 바퀴와 구판 조합은 진짜 CLI 로 본다. 승인창·진짜 모델에는 아무것도 보내지 않는다.
  */
 useTermRig();
-
-const AGENT = join(ROOT, "test/fixtures/fakeTermAgent.mjs");
-const CALL = join(ROOT, "test/fixtures/workerCall.ts");
-const quote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
-const VERIFIED = process.platform === "darwin" || process.platform === "linux";
-type Reply = { ok: true; data: Record<string, any> } | { ok: false; code: string; message: string };
-
-/** 우편 도구 인자(총괄 자동 수신 «3») — 서버 이름은 실행마다 다르다. */
-const MAIL_TOOL_ARGS = ["--mcp-config", expect.stringMatching(/^{"mcpServers":{"ainecto_mail_[0-9a-f]{8}":/), "--allowedTools",
-  expect.stringMatching(/^mcp__ainecto_mail_[0-9a-f]{8}__mail_exchange$/)];
-
-let counter = 0;
-beforeEach(() => {
-  counter = 0;
-  // 세 도구 자리 — PATH 맨 앞의 가짜 도구(세션 환경은 만드는 명령의 환경이다).
-  const bin = join(rig.home, "bin");
-  mkdirSync(bin);
-  for (const tool of ["claude", "codex", "agy"]) {
-    // codex app-server 는 띄운 횟수만 남기고 응답 없이 잠든다(느린 사용자 설정 자리) — 나머지는 가짜 도구.
-    const appServer = tool === "codex" ? `[ "$1" = app-server ] && { echo 1 >> "$HOME/codex-app-server.count"; exec sleep 600; }\n` : "";
-    writeFileSync(join(bin, tool), `#!/bin/sh\n${appServer}exec ${quote(process.execPath)} ${quote(AGENT)} "$@"\n`);
-    chmodSync(join(bin, tool), 0o755);
-  }
-  rig.env.PATH = `${bin}:${rig.env.PATH}`;
-});
-
-const env = (): Record<string, string> => Object.fromEntries(Object.entries(rig.env).filter((e): e is [string, string] => typeof e[1] === "string"));
-/** 본문은 파일로 넘긴다 — 세션 셸에 치는 줄은 짧게(Linux 의 dash 는 정규 모드 tty 라 한 줄 4095바이트를 넘으면 잘려 요청이 안 나간다 · env 를 실은 rules-new). */
-const callLine = (out: string, body: object): string => {
-  writeFileSync(`${out}.body`, JSON.stringify(body));
-  return [process.execPath, "--import", TSX, `--conditions=${rig.marker}`, CALL, out, `${out}.body`].map(quote).join(" ");
-};
-const agentFile = (session: string, suffix: string): string => join(rig.home, `agent-${session}.${suffix}`);
-const typed = (session: string): string => (existsSync(agentFile(session, "in")) ? readFileSync(agentFile(session, "in"), "utf8") : "");
-/** 받은 바이트 중 붙여넣기(+ 바로 뒤 Enter) 덩어리만 — 그 세션이 스스로 친 명령 줄은 뺀다. */
-const pastes = (session: string): string[] => typed(session).match(/\x1b\[200~[\s\S]*?\x1b\[201~\r?/g) ?? [];
-
-/** 세션 안의 가짜 도구가 07 요청 하나를 자식으로 친다. */
-async function call(session: string, body: object): Promise<Reply> {
-  counter += 1;
-  const out = join(rig.home, `call-${counter}.json`);
-  await ok("term", "send", session, "--", callLine(out, body));
-  await ok("term", "key", session, "Enter");
-  await until(() => existsSync(out), `${JSON.stringify(body).slice(0, 60)} in ${session}`);
-  return JSON.parse(readFileSync(out, "utf8")) as Reply;
-}
-
-/** 그 세션이 받은 자동 안내(붙여넣기 한 번 + Enter 한 번)가 nth 건이 될 때까지 — 마지막 안내 번호. */
-async function noticed(session: string, nth = 1): Promise<string> {
-  const ids = (): string[] => [...typed(session).matchAll(/\x1b\[200~\[Mail\] \d+ messages\. Run mail_exchange take ([0-9a-f-]{36})\x1b\[201~\r/g)].map((found) => found[1]!);
-  await until(() => ids().length >= nth, `mail notice ${nth} in ${session}`);
-  expect(ids()).toHaveLength(nth);
-  return ids().at(-1)!;
-}
-
-/** 그 세션의 도구가 자기 우편 도구(실행 인자의 MCP 자식)를 한 번 부른다 — 결과 JSON 또는 오류 글. */
-async function tool(session: string, args: object): Promise<any> {
-  counter += 1;
-  const out = join(rig.home, `tool-${counter}.json`);
-  writeFileSync(`${out}.args`, JSON.stringify(args));
-  await until(() => existsSync(agentFile(session, "tools")), `${session} mail tool listed`);
-  await ok("term", "send", session, "--", `@mcp ${out} ${out}.args`);
-  await ok("term", "key", session, "Enter");
-  await until(() => existsSync(out), `${JSON.stringify(args).slice(0, 60)} tool in ${session}`);
-  const { isError, content } = JSON.parse(readFileSync(out, "utf8")) as { isError?: boolean; content: [{ text: string }] };
-  return isError ? content[0].text : JSON.parse(content[0].text);
-}
-
-/** 관리 PTY 밖(이 시험 프로세스)에서 한 번 — 사용자가 연 표준 새 실행 자리. */
-async function outside(body: object): Promise<Reply> {
-  try {
-    const result = await termRequestAfterCaps(termPaths(rig.home), { start: false }, (caps) => ({ ...body, holder: caps!.holder }) as never);
-    return { ok: true, data: (result.daemon ? result.data : {}) as Record<string, any> };
-  } catch (error) {
-    return { ok: false, code: (error as { code: string }).code, message: (error as Error).message };
-  }
-}
-
-/** 사람의 터미널 자리 — 관리 PTY 밖의 새 가상 터미널(script)에서 친 07 요청(결정의 소유자 확인). */
-function person(body: object): Reply {
-  counter += 1;
-  const out = join(rig.home, `person-${counter}.json`);
-  const line = callLine(out, body);
-  if (process.platform === "darwin") execFileSync("script", ["-q", "/dev/null", "/bin/sh", "-c", line], { env: rig.env, stdio: "ignore" });
-  else execFileSync("script", ["-qec", line, "/dev/null"], { env: rig.env, stdio: "ignore" });
-  return JSON.parse(readFileSync(out, "utf8")) as Reply;
-}
-
-/** 세션 안에서 진짜 CLI 한 번(--json · 과제·본문은 파일에서 표준 입력으로) — 종료 코드·표준 출력·표준 오류. */
-async function inside(session: string, argv: string[], stdin?: string): Promise<{ code: number; out?: unknown; err?: unknown }> {
-  counter += 1;
-  const file = (suffix: string): string => join(rig.home, `cli-${counter}.${suffix}`);
-  writeFileSync(file("in"), stdin ?? "");
-  const line = [process.execPath, ...rig.nodeArgs, "--json", ...argv].map(quote).join(" ");
-  await ok("term", "send", session, "--", `${line} < ${quote(file("in"))} > ${quote(file("out"))} 2> ${quote(file("err"))}; echo $? > ${quote(file("code.tmp"))}; `
-    + `mv ${quote(file("code.tmp"))} ${quote(file("code"))}`);
-  await ok("term", "key", session, "Enter");
-  await until(() => existsSync(file("code")), `${argv.slice(0, 3).join(" ")} in ${session}`);
-  const parse = (text: string): unknown => (text.trim() === "" ? undefined : JSON.parse(text));
-  return { code: Number(readFileSync(file("code"), "utf8").trim()), out: parse(readFileSync(file("out"), "utf8")), err: parse(readFileSync(file("err"), "utf8")) };
-}
-
-/** 사람의 터미널에서 진짜 CLI 한 번(관리 PTY 밖의 새 가상 터미널) — 성공이면 표준 출력, 아니면 표준 오류의 JSON. */
-function personCli(argv: string[]): unknown {
-  counter += 1;
-  const out = join(rig.home, `person-cli-${counter}`);
-  const line = `${[process.execPath, ...rig.nodeArgs, "--json", ...argv].map(quote).join(" ")} > ${quote(`${out}.out`)} 2> ${quote(`${out}.err`)}`;
-  if (process.platform === "darwin") execFileSync("script", ["-q", "/dev/null", "/bin/sh", "-c", line], { env: rig.env, stdio: "ignore" });
-  else execFileSync("script", ["-qec", line, "/dev/null"], { env: rig.env, stdio: "ignore" });
-  const text = readFileSync(`${out}.out`, "utf8").trim() || readFileSync(`${out}.err`, "utf8");
-  return JSON.parse(text);
-}
-
-const firstArgs = (session: string): unknown => JSON.parse(readFileSync(agentFile(session, "args"), "utf8").split("\n")[0]!);
-
-/** 표준 새 총괄 하나(rules-new · 관리 PTY 밖) — 데몬을 살려 둘 일반 세션과 함께. */
-async function coordinator(tool = "claude"): Promise<string> {
-  await ok("term", "new", "keep", "--", "cat");
-  const lead = await outside({ op: "rules-new", name: "lead", cwd: rig.home, tool, env: env() });
-  if (!lead.ok) throw new Error(`rules-new failed: ${lead.code} ${lead.message}`);
-  expect(lead.data).toMatchObject({ name: "lead", role: "main", command: [tool], rules: { role: "main", channel: "system", version: 1, applied: true } });
-  await until(() => existsSync(agentFile("lead", "args")), "lead started");
-  return lead.data.instance as string;
-}
+useAgentRig();
 
 describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재개(07c)", () => {
   it("총괄이 작업자를 만들면 규칙+과제 한 줄이 붙여넣기 1회·Enter 1회로 들어가고, done 이 바로 종결 → 같은 작업자 재개", async () => {
@@ -501,6 +381,19 @@ describe.runIf(VERIFIED)("term 총괄 — 0.22.0 혼합 배포(총괄 자동 수
     expect(existsSync(join(rig.home, "claude-help.count"))).toBe(false);
     expect((await sessions()).map((row) => row.name).sort()).toEqual(["again", "lead"]);
   }, LONG * 2);
+
+  it("0.22.0 바깥·holder 에서 이미 도는 세션 — 새 바깥이 이어도 같은 프로세스·쓰던 글 그대로 끊기지 않는다", async () => {
+    const old = [process.execPath, "--import", TSX, `--conditions=${rig.marker}`, join(oldRoot, "src/bin/ainecto.ts"), "--json"];
+    execFileSync(old[0]!, [...old.slice(1), "term", "new", "running", "--", "cat"], { env: rig.env });
+    await ok("term", "send", "running", "--", "표지-쓰던 글");
+    const before = (await sessions())[0]!;
+    const holder = holderPids();
+    for (const pid of daemonPids()) process.kill(pid, "SIGKILL");
+    await until(() => daemonPids().length === 0, "old outer gone");
+    expect(await sessions()).toMatchObject([{ name: "running", pid: before.pid }]);
+    expect(holderPids()).toEqual(holder);
+    await until(async () => (await screen("running")).join("\n").includes("표지-쓰던 글"), "draft kept");
+  }, LONG);
 
   it("0.22.0 CLI + 새 바깥·holder — 옛 표지·필수 op 를 찾지 못해 구 위임·검토를 보내지 않고, 일반 실행은 원래 명령 한 번", async () => {
     await ok("term", "new", "keep", "--", "cat");
