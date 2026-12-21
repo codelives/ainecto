@@ -98,6 +98,13 @@ describe("term mail — 동작별 허용 옵션", () => {
       .toEqual({ op: "worker-done", to: M, seq: 4, attemptId: A, outcome: "succeeded" });
   });
 
+  it("시도 지정 일반 글(총괄 자동 수신) — 답·지시·진행·질문은 mail-flow", () => {
+    expect(mail(["send", "--to", M, "--seq", "5", "--type", "report", "--attempt", A, "--reply-to", T, "--stdin"]))
+      .toEqual({ op: "mail-flow", to: M, seq: 5, type: "report", attemptId: A, replyTo: T });
+    expect(mail(["send", "--to", M, "--seq", "6", "--type", "question", "--attempt", A, "--stdin"]))
+      .toEqual({ op: "mail-flow", to: M, seq: 6, type: "question", attemptId: A });
+  });
+
   it("07 조회·결정·재개·재전달", () => {
     expect(mail(["status", "--attempt", A])).toEqual({ op: "worker-status", query: { kind: "attempt", attemptId: A } });
     expect(mail(["status", "--decisions"])).toEqual({ op: "worker-status", query: { kind: "decisions" } });
@@ -115,7 +122,8 @@ describe("term mail — 동작별 허용 옵션", () => {
       ["status", "--attempt", A, "--decisions"],
       ["send", "--to", M, "--seq", "1", "--type", "report", "--needs-user", "--attempt", A, "--stdin"],
       ["send", "--to", M, "--seq", "1", "--type", "question", "--needs-user", "--stdin"],
-      ["send", "--to", M, "--seq", "1", "--type", "question", "--attempt", A, "--stdin"],
+      ["send", "--to", M, "--seq", "1", "--type", "question", "--needs-user", "--attempt", A, "--reply-to", A, "--stdin"],
+      ["send", "--to", M, "--seq", "1", "--type", "report", "--attempt", "x", "--stdin"],
       ["send", "--to", M, "--seq", "1", "--type", "done", "--attempt", A, "--stdin"],
       ["send", "--to", M, "--seq", "1", "--type", "done", "--attempt", A, "--outcome", "ok", "--stdin"],
       ["send", "--to", M, "--seq", "1", "--type", "done", "--attempt", A, "--outcome", "failed", "--reply-to", A, "--stdin"],

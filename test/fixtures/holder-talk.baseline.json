@@ -218,6 +218,12 @@
       "caller",
       "owner",
       "deadline"
+    ],
+    "mail-flow": [
+      "holder",
+      "action",
+      "caller",
+      "deadline"
     ]
   }
 }

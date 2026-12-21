@@ -70,7 +70,8 @@ describe.runIf(VERIFIED)("웹 총괄 생성 — 가짜 서버 한 바퀴(총괄 
     expect(answer.sealed).toEqual({ opId: crud.opId, kind: "create-main", session: "lead", instance: expect.stringMatching(/^[0-9a-f-]{36}$/), ok: true,
       result: { rules: { role: "main", channel: "system", version: 1, applied: true } } });
     await until(() => existsSync(join(rig.home, "agent-lead.args")), "lead started");
-    expect(agentArgs("lead")).toEqual(["--permission-mode", "manual", "--effort", "high", "--append-system-prompt", renderTermRules("main")]);
+    expect(agentArgs("lead")).toEqual(["--permission-mode", "manual", "--effort", "high", "--append-system-prompt", renderTermRules("main"),
+      "--mcp-config", expect.any(String), "--allowedTools", expect.stringContaining("__mail_exchange")]);
     const row = (await sessions() as unknown as Array<{ name: string; instance: string; role?: string; owner?: unknown }>).find((item) => item.name === "lead");
     expect(row).toMatchObject({ instance: answer.sealed.instance, role: "main", owner: { userId: USER_ID, subject: "person" } });
     // 봉인 답·서버 본문에 명령·원문이 없다

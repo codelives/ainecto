@@ -1,6 +1,7 @@
 import { AGENT_STOP_WAIT_MS } from "../agent/limits";
 import { killTree, resolveCommand, spawnCapture } from "../os/launch";
-import { helpDeclaresSnapshotOff } from "./termRules";
+import { helpDeclaresNoDaemon, type CodexSupport } from "./mailLaunch";
+import { helpDeclaresSnapshotOff, type TermAgentTool } from "./termRules";
 
 /**
  * 지정 Claude 재개의 기능 확인(총괄 웹·resume 설계 «4.2» · 결재 3) — 재개할 세션과 같은 cwd·env 에서 `claude --help` 를 비대화식으로 한 번.
@@ -13,15 +14,33 @@ export interface SnapshotSupport {
   off: boolean;
 }
 
-export function probeSnapshotOff(options: { cwd: string; env: Record<string, string>; remainingMs: number; signal: AbortSignal })
-  : Promise<SnapshotSupport | undefined> {
-  const exe = resolveCommand("claude", options.env);
+export async function probeSnapshotOff(options: ProbeOptions): Promise<SnapshotSupport | undefined> {
+  const probe = await probeHelp("claude", options);
+  return probe && { exe: probe.exe, off: helpDeclaresSnapshotOff(probe.help) };
+}
+
+/** Codex 작업자에 우편 도구를 붙일 수 있나(총괄 자동 수신 설계 «3») — 같은 실행 파일의 `codex --help` 가 `--no-daemon` 을 선언하는가. 미확인이면 undefined. */
+export async function probeCodexNoDaemon(options: ProbeOptions): Promise<CodexSupport | undefined> {
+  const probe = await probeHelp("codex", options);
+  return probe && { exe: probe.exe, noDaemon: helpDeclaresNoDaemon(probe.help) };
+}
+
+interface ProbeOptions {
+  cwd: string;
+  env: Record<string, string>;
+  remainingMs: number;
+  signal: AbortSignal;
+}
+
+/** 그 도구의 `--help` 를 세션과 같은 cwd·env 에서 한 번 — 정상 종료면 실행 파일과 출력, 그 밖(없음·띄우기 실패·0 아닌 종료·기한·취소)은 undefined. */
+function probeHelp(tool: TermAgentTool, options: ProbeOptions): Promise<{ exe: string; help: string } | undefined> {
+  const exe = resolveCommand(tool, options.env);
   if (exe === undefined || options.remainingMs <= 0 || options.signal.aborted) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     let stdout = "";
     let settled = false;
     let child: ReturnType<typeof spawnCapture>;
-    const finish = (result: SnapshotSupport | undefined): void => {
+    const finish = (result: { exe: string; help: string } | undefined): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -42,6 +61,6 @@ export function probeSnapshotOff(options: { cwd: string; env: Record<string, str
     child.stdout.on("data", (chunk) => { stdout += String(chunk); });
     child.stderr.resume();
     child.on("error", () => finish(undefined));
-    child.on("close", (code) => finish(code === 0 ? { exe, off: helpDeclaresSnapshotOff(stdout) } : undefined));
+    child.on("close", (code) => finish(code === 0 ? { exe, help: stdout } : undefined));
   });
 }

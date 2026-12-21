@@ -2,15 +2,52 @@
 // 실행 인자는 $HOME/agent-<세션>.args 에 JSON 한 줄, 받은 바이트는 $HOME/agent-<세션>.in 에 그대로 덧붙인다(세션 이름 = AINECTO_TERM_SESSION).
 // 붙여넣기(ESC[200~ … ESC[201~) 뒤 Enter 면 working → idle 을 알린다. 붙여넣기 밖에서 친 한 줄(끝 CR)은 /bin/sh -c 로 자식에서 실행한다 —
 // 세션 안 계보에서 07 요청을 보내는 자리(총괄·작업자의 명령). 승인창·모델은 없다.
-import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+// 우편 도구(총괄 자동 수신) — 실행 인자의 MCP 서버(Claude --mcp-config · Codex -c mcp_servers.*)를 도구처럼 자식으로 띄워 두고,
+// 친 줄이 `@mcp <결과 파일> <인자 파일>` 이면 그 서버의 mail_exchange 를 한 번 불러 결과를 파일에 쓴다. `--help` 에는 --no-daemon 을 선언한다.
+import { execFileSync, spawn } from "node:child_process";
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 
+const args = process.argv.slice(2);
+if (args[0] === "--help") {
+  process.stdout.write("      --no-daemon\n          Run without the shared background server\n");
+  process.exit(0);
+}
 const name = process.env.AINECTO_TERM_SESSION ?? "unknown";
 const file = (suffix) => join(homedir(), `agent-${name}.${suffix}`);
-appendFileSync(file("args"), `${JSON.stringify(process.argv.slice(2))}\n`);
+appendFileSync(file("args"), `${JSON.stringify(args)}\n`);
 const report = (state) => process.stdout.write(`\x1b]7501;state=${state}\x07`);
+
+/** 실행 인자에 실린 MCP 서버 하나 — 없으면 undefined. */
+function mcpServer() {
+  const claude = args.indexOf("--mcp-config");
+  if (claude >= 0) return Object.values(JSON.parse(args[claude + 1]).mcpServers)[0];
+  const read = (key) => args.map((arg) => new RegExp(`^mcp_servers\\.[^.]+\\.${key}=(.*)$`).exec(arg)?.[1]).find(Boolean);
+  return read("command") && { command: JSON.parse(read("command")), args: JSON.parse(read("args")) };
+}
+
+const server = mcpServer();
+const waiting = new Map();
+let request;
+if (server) {
+  const child = spawn(server.command, server.args, { stdio: ["pipe", "pipe", "ignore"] });
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const message = JSON.parse(line);
+    waiting.get(message.id)?.(message);
+    waiting.delete(message.id);
+  });
+  let id = 0;
+  request = (method, params) => new Promise((resolve) => {
+    id += 1;
+    waiting.set(id, resolve);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  });
+  void request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-agent", version: "1" } })
+    .then(() => request("tools/list", {}))
+    .then((message) => writeFileSync(file("tools"), JSON.stringify(message.result.tools.map((tool) => tool.name))));
+}
 
 process.stdin.setRawMode(true);
 let pending = "";
@@ -24,6 +61,14 @@ process.stdin.on("data", (chunk) => {
   if (line.includes("\x1b[200~")) {
     report("working");
     report("idle");
+    return;
+  }
+  const tool = /^@mcp (\S+) (\S+)\r$/.exec(line);
+  if (tool) {
+    void request("tools/call", { name: "mail_exchange", arguments: JSON.parse(readFileSync(tool[2], "utf8")) }).then((message) => {
+      writeFileSync(`${tool[1]}.tmp`, JSON.stringify(message.result));
+      renameSync(`${tool[1]}.tmp`, tool[1]);
+    });
     return;
   }
   try {

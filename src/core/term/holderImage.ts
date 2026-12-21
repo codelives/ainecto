@@ -56,6 +56,15 @@ export function runningImage(paths: TermPaths): string | undefined {
 }
 
 /**
+ * 지금 도는 CLI 를 다시 부르는 실행 배열 — holder 가 세션에 붙이는 자식(`term mail bridge`)이 PATH 의 다른 판이 아니라 이 holder 와 같은 번들로 돈다.
+ * 번들 밖 실행(시험·개발)은 지금 진입 파일.
+ */
+export function runningCommand(): string[] {
+  const here = fileURLToPath(import.meta.url);
+  return [process.execPath, ...process.execArgv, CLI_BUNDLED ? here : process.argv[1] ?? here];
+}
+
+/**
  * `file` 이 `<images>/<지문>/` 바로 안에 있으면 그 지문 — 아니면 undefined. ★실경로로 견준다 — 실행 파일 경로는 실경로인데 `images` 는
  * HOME 기준이라, HOME 경로에 링크가 끼면(macOS /var → /private/var 등) 글자로는 달라 holder 가 자기 사본을 지우고 새 PTY 를 못 띄웠다.
  */

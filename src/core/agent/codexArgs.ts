@@ -45,7 +45,7 @@ export function codexAppServerArgs(bridge: AinectoBridge, writeTools: Iterable<s
 }
 
 /** TOML 기본 문자열 — JSON 문자열 표기는 TOML 기본 문자열로도 읽힌다(\" \\ \uXXXX). */
-function tomlString(value: string): string {
+export function tomlString(value: string): string {
   return JSON.stringify(value);
 }
 

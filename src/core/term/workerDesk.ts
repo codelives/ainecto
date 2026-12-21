@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { mainCaller, workerCaller, type LineageEntry, type RoleFacts } from "./caller";
 import { inputCancelled, inputExpired, TermError } from "./errors";
-import { parseResultBody, type MailType, type Notice, type ResultSource } from "./mailbox";
-import type { OwnerProof, TermWorkerRequestBody, WorkerQuery } from "./protocol";
+import { parseResultBody, type MailType, type Outcome, type Notice, type ResultSource } from "./mailbox";
+import { withMailTool, type MailLaunchFacts, type MailSetup, type MailSkip } from "./mailLaunch";
+import { sameOwner, type MailFlowAction, type OwnerProof, type TermWorkerRequestBody, type WorkerQuery } from "./protocol";
 import type { InputOrigin, TermSession } from "./session";
 import { assertSessionName } from "./sessionName";
 import { buildWorkerInput, checkWorkerBrief, planWorkerLaunch, type TermAgentTool, type TermRulesInfo } from "./termRules";
@@ -30,8 +31,12 @@ export interface DeskHost {
   claimName(name: string): void;
   releaseName(name: string): void;
   /** 확보한 이름으로 작업자를 띄워 표에 등록한다(매니페스트에는 넣지 않는다). beforeSpawn 은 PTY 모듈을 불러온 뒤 띄우기 직전. */
-  spawnWorker(main: TermSession, spec: { name: string; cwd: string; tool: TermAgentTool; launch: string[]; rules: TermRulesInfo; project?: string;
+  spawnWorker(main: TermSession, spec: { name: string; cwd: string; tool: TermAgentTool; launch: string[]; rules: TermRulesInfo; mail: MailSetup; project?: string;
     cols?: number; rows?: number }, beforeSpawn: () => void): Promise<TermSession>;
+  /** 이 도구에 우편 도구를 붙일 재료(서버 이름·이 holder 의 실행 배열 · Codex 는 도움말 확인) — 남은 기한 안에서. */
+  mailFacts(tool: TermAgentTool, at: { cwd: string; env: Record<string, string> }, context: Pick<DeskContext, "deadline" | "signal">): Promise<MailLaunchFacts>;
+  /** 묶인 세션이면 지금 등록된 PC 연결이 같은 소유자의 것인가(묶이지 않은 세션은 늘 참) — 자동 수신과 도구 수령 전에 본다. */
+  linked(session: TermSession): boolean;
   /** 만들었으나 배정하지 못한 작업자를 끝낸다(holder 의 kill 과 같은 길 — 끝 기록·표·매니페스트). */
   discard(worker: TermSession): void;
   /** 사람 전용 op 의 소유자 확인(설계 «5.1» 4) — 아니면 TERM_OWNER_REQUIRED 로 던진다. */
@@ -80,6 +85,8 @@ export class WorkerDesk {
   private readonly attempts = new Map<string, Attempt>();
   /** 띄운 작업자 — 실제 끝 콜백까지(kill 을 받아 표에서 빠져도 stopping 으로 남는다). */
   private readonly workers = new Map<string, TermSession>();
+  /** 세션 인스턴스 → 등록된 우편 도구 자식(pid·생성 시각). 도구 호출은 이 자식에서만 받는다. */
+  private readonly tools = new Map<string, Set<string>>();
 
   constructor(private readonly host: DeskHost) {}
 
@@ -100,6 +107,9 @@ export class WorkerDesk {
     checkWorkerBrief(request.brief);
     const main = await this.host.caller(context.caller);
     this.assertMain(main, request.parentInstance);
+    const cwd = request.cwd ?? main.spec.cwd;
+    const mail = await this.host.mailFacts(request.tool, { cwd, env: main.spec.env }, context);
+    this.assertMain(main, request.parentInstance);
     this.assertCurrent(context);
     const attemptId = randomUUID();
     // 첫 입력 한 줄의 크기·모양은 프로세스를 만들기 «전에» 확정한다(UUID 길이는 고정이라 지금 값으로 잰다).
@@ -112,10 +122,10 @@ export class WorkerDesk {
     { nameTaken: this.host.nameTaken(request.name), ...(previous ? { previous, previousExited: !this.workers.has(previous.workerInstance), openDecisions } : {}) }));
     this.tasks.set(request.taskId, reserved);
     this.host.claimName(request.name);
-    const plan = planWorkerLaunch(request.tool);
+    const plan = withMailTool(planWorkerLaunch(request.tool), request.tool, mail);
     let worker: TermSession;
     try {
-      worker = await this.host.spawnWorker(main, { name: request.name, cwd: request.cwd ?? main.spec.cwd, tool: request.tool, launch: plan.argv, rules: plan.rules,
+      worker = await this.host.spawnWorker(main, { name: request.name, cwd, tool: request.tool, launch: plan.argv, rules: plan.rules, mail: plan.mail,
         ...(request.project !== undefined ? { project: request.project } : {}), ...(request.cols !== undefined ? { cols: request.cols } : {}),
         ...(request.rows !== undefined ? { rows: request.rows } : {}) }, () => {
         // ★띄우기 직전 — 예약·총괄 생존·임대·기한을 다시 본다.
@@ -189,9 +199,14 @@ export class WorkerDesk {
       if (query.kind === "attempt") return this.attemptView(this.ownAttempt(query.attemptId, main.instance));
       return { address: main.instance, name: main.name, role: "main", ...this.counts(main) };
     }
-    const session = await this.host.caller(context.caller);
+    return this.statusOf(await this.host.caller(context.caller), query);
+  }
+
+  /** 그 세션의 자기 조회 — CLI 와 우편 도구가 같은 답을 받는다. */
+  private statusOf(session: TermSession, query: WorkerQuery): unknown {
     const notices = session.mailbox.noticeViews();
-    const base = { ...session.mailbox.status(), ...(notices.length > 0 ? { notices } : {}), name: session.name, role: session.role, ...(session.spec.rules ? { rules: session.spec.rules } : {}) };
+    const base = { ...session.mailbox.status(), ...(notices.length > 0 ? { notices } : {}), name: session.name, role: session.role,
+      mailTool: this.mailTool(session), ...(session.spec.rules ? { rules: session.spec.rules } : {}) };
     if (session.role === "main") {
       if (query.kind === "decisions") return { decisions: session.mailbox.decisions() };
       if (query.kind === "attempt") return this.attemptView(this.ownAttempt(query.attemptId, session.instance));
@@ -211,7 +226,10 @@ export class WorkerDesk {
 
   /** 시도 지정 일반 글(총괄 자동 수신 설계 «2» 3) — 상대는 관계에서 찾아 --to 와 대조하고, 현재 시도인지 저장 직전에 확인한다. */
   async exchange(mail: AttemptMail, context: DeskContext): Promise<unknown> {
-    const sender = await this.host.caller(context.caller);
+    return this.sendLetter(await this.host.caller(context.caller), mail);
+  }
+
+  private sendLetter(sender: TermSession, mail: AttemptMail): unknown {
     const { attemptId, ...letter } = mail;
     const attempt = this.attempts.get(attemptId);
     return sender.mailbox.send(this.host.live(mail.to)?.mailbox, { ...letter, attempt: { taskId: attempt?.taskId ?? "", attemptId } },
@@ -220,7 +238,10 @@ export class WorkerDesk {
 
   /** 작업자의 사람 결정 질문(--needs-user) — 현재 총괄에게, 현재 시도로. 송신 번호는 04 와 한 순서. */
   async question(request: Extract<TermWorkerRequestBody, { op: "worker-question" }>, context: DeskContext): Promise<unknown> {
-    const sender = await this.host.caller(context.caller);
+    return this.sendDecision(await this.host.caller(context.caller), request);
+  }
+
+  private sendDecision(sender: TermSession, request: Omit<AttemptMail, "type" | "replyTo">): unknown {
     const attempt = this.attempts.get(request.attemptId);
     const recipient = this.host.live(request.to);
     return sender.mailbox.send(recipient?.mailbox, { to: request.to, seq: request.seq, type: "question", needsUser: true, taskId: attempt?.taskId ?? "",
@@ -229,7 +250,10 @@ export class WorkerDesk {
 
   /** 작업자 결과(done) — 시도 확정(running → settled)과 결과 참조 배정을 같은 동기 구간에서(설계 «8.1» 4). */
   async done(request: Extract<TermWorkerRequestBody, { op: "worker-done" }>, context: DeskContext): Promise<unknown> {
-    const sender = await this.host.caller(context.caller);
+    return this.sendResult(await this.host.caller(context.caller), request);
+  }
+
+  private sendResult(sender: TermSession, request: Omit<AttemptMail, "type" | "replyTo"> & { outcome: Outcome }): unknown {
     const attempt = this.attempts.get(request.attemptId);
     const recipient = this.host.live(request.to);
     return sender.mailbox.send(recipient?.mailbox, { to: request.to, seq: request.seq, type: "done", taskId: attempt?.taskId ?? "",
@@ -239,6 +263,61 @@ export class WorkerDesk {
       const finding = { kind: "done" as const, outcome: request.outcome, data: parseResultBody(request.body) };
       this.attempts.set(current.attemptId, take(reduceAttempt(current, { kind: "result", finding, notice })));
     });
+  }
+
+  /**
+   * 시도 관계의 우편(mail-flow · 총괄 자동 수신 설계 «3») — CLI 의 시도 지정 글(letter), 또는 세션 전용 도구의 동작. 도구 동작은 매번 OS 계보로 찾은 세션과
+   * 그 세션에 등록된 자식(호출 프로세스)을 함께 본다. 도구가 상대 주소를 주장하지 않는다 — 시도에서 찾는다.
+   */
+  async flow(action: MailFlowAction, context: DeskContext): Promise<unknown> {
+    if (action.kind === "letter") {
+      const { kind: _kind, ...mail } = action;
+      return this.exchange(mail, context);
+    }
+    const session = await this.host.caller(context.caller);
+    const child = context.caller?.[0];
+    const key = child ? `${child.pid} ${child.started}` : "";
+    const { mail } = session.spec;
+    if (action.kind === "register") {
+      if (!mail || !("server" in mail) || mail.server !== action.server || child?.pid === session.info().pid) {
+        throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "This mail tool was not prepared for the session it runs in; it was not registered.");
+      }
+      this.tools.set(session.instance, (this.tools.get(session.instance) ?? new Set()).add(key));
+      this.host.changed();
+      return { registered: true, address: session.instance };
+    }
+    if (!this.tools.get(session.instance)?.has(key)) {
+      throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "This mail tool is not registered for the session it runs in; use ainecto term mail instead.");
+    }
+    if (!this.host.linked(session)) {
+      throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "This PC is not connected as the owner of this session now; nothing was read or changed.");
+    }
+    switch (action.kind) {
+      case "status":
+        return this.statusOf(session, action.attemptId !== undefined ? { kind: "attempt", attemptId: action.attemptId }
+          : { kind: action.decisions ? "decisions" : "summary" });
+      case "take":
+        return session.mailbox.take(action.noticeId, action.after);
+      case "ack":
+        return session.mailbox.ack(action.receipt);
+      case "send": {
+        const attempt = this.attempts.get(action.attemptId);
+        const to = attempt && (attempt.parentInstance === session.instance ? attempt.workerInstance
+          : attempt.workerInstance === session.instance ? attempt.parentInstance : undefined);
+        if (to === undefined) throw new TermError("TERM_ATTEMPT_STALE", "That is not an attempt of this session; check status.");
+        if (action.type === "done") return this.sendResult(session, { ...action, to });
+        if (action.type === "question" && action.needsUser) return this.sendDecision(session, { ...action, to });
+        const { seq, type, attemptId, body } = action;
+        return this.sendLetter(session, { to, seq, type, attemptId, body, ...("replyTo" in action && action.replyTo !== undefined ? { replyTo: action.replyTo } : {}) });
+      }
+    }
+  }
+
+  /** 우편 도구의 준비 — ready(등록됨) · starting(붙였지만 아직 등록 전) · manual(사유와 함께 CLI 로 확인). */
+  mailTool(session: TermSession): { state: "ready" | "starting" } | { state: "manual"; reason: MailSkip } {
+    const { mail } = session.spec;
+    if (!mail || "skip" in mail) return { state: "manual", reason: mail?.skip ?? "plain" };
+    return { state: this.tools.has(session.instance) ? "ready" : "starting" };
   }
 
   /** 사람의 결정(설계 «8.2») — 답(작업자 수신함에 저장)과 질문 닫기를 함께, 또는 답 없이 닫기. 시도가 끝났거나 작업자가 없으면 닫기만. */
@@ -277,6 +356,7 @@ export class WorkerDesk {
   ended(session: TermSession): void {
     const instance = session.instance;
     this.workers.delete(instance);
+    this.tools.delete(instance);
     for (const attempt of [...this.attempts.values()]) {
       if (attempt.workerInstance !== instance || attempt.stage !== "running") continue;
       const main = this.host.live(attempt.parentInstance);
@@ -326,7 +406,7 @@ export class WorkerDesk {
   private dispatched(attempt: Attempt, worker: TermSession): Record<string, unknown> {
     return { name: worker.name, instance: worker.instance, parentInstance: attempt.parentInstance, taskId: attempt.taskId, attemptId: attempt.attemptId,
       tool: attempt.tool, stage: attempt.stage, version: attempt.version, dispatch: this.dispatchView(attempt),
-      rules: planWorkerLaunch(attempt.tool).rules };
+      rules: planWorkerLaunch(attempt.tool).rules, mailTool: this.mailTool(worker) };
   }
 
   private dispatchView(attempt: Attempt): Record<string, unknown> {
@@ -352,8 +432,9 @@ export class WorkerDesk {
       if (slot.kind === "starting") return slot.parentInstance === main.instance ? [{ taskId, stage: "starting" }] : [];
       const attempt = slot.kind === "assigned" ? this.attempts.get(slot.attemptId) : undefined;
       if (!attempt || attempt.parentInstance !== main.instance) return [];
+      const worker = this.host.live(attempt.workerInstance);
       return [{ taskId, attemptId: attempt.attemptId, workerInstance: attempt.workerInstance, tool: attempt.tool, stage: attempt.stage, version: attempt.version,
-        workerState: this.workerState(attempt.workerInstance), dispatch: this.dispatchView(attempt) }];
+        workerState: this.workerState(attempt.workerInstance), dispatch: this.dispatchView(attempt), ...(worker ? { mailTool: this.mailTool(worker) } : {}) }];
     });
     return { decisionCount: main.mailbox.decisions().length, deferredCount: deferred.length, tasks, deferredAttemptIds: deferred };
   }
@@ -407,6 +488,11 @@ export class WorkerDesk {
     if (role) throw role;
     if (mail.to !== (fromMain ? attempt.workerInstance : attempt.parentInstance)) {
       throw new TermError("TERM_MAIL_NO_RECIPIENT", "Mail for an attempt goes only between its coordinator and its worker; nothing was stored.");
+    }
+    // 작업자는 총괄의 소유자를 물려받는다 — 다르면(있을 수 없는 조합) 받을 상대가 없는 것과 같다.
+    const peer = this.host.live(mail.to);
+    if (peer && (sender.owner === undefined || peer.owner === undefined ? sender.owner !== peer.owner : !sameOwner(sender.owner, peer.owner))) {
+      throw new TermError("TERM_MAIL_NO_RECIPIENT", "The other session of this attempt has a different owner; nothing was stored.");
     }
     if (fromMain && mail.type !== "report") throw new TermError("TERM_BAD_REQUEST", "A coordinator sends answers and instructions as --type report; nothing was stored.");
     const refusal = canExchange(attempt);

@@ -34,10 +34,11 @@ import {
 import { assertSessionName } from "./sessionName";
 import { mailReasonOf, type MailResult, type MailView } from "./mailView";
 import { ComputeSlot } from "./computeSlot";
-import { runningImage, sweepHolderImages } from "./holderImage";
+import { runningCommand, runningImage, sweepHolderImages } from "./holderImage";
 import { TermSession, type InputOrigin, type SessionCompute, type SessionSink, type SessionSpec } from "./session";
+import { newMailServer, withMailTool, type MailLaunchFacts } from "./mailLaunch";
 import { mainCommand, planMainLaunch, type MainFacts, type MainStart, type TermAgentTool } from "./termRules";
-import { probeSnapshotOff } from "./snapshotProbe";
+import { probeCodexNoDaemon, probeSnapshotOff } from "./snapshotProbe";
 import { isWebMainTool, webCommand } from "./webLaunch";
 import { WorkerDesk, type DeskContext } from "./workerDesk";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
@@ -237,7 +238,9 @@ class Holder {
     releaseName: (name) => this.starting.delete(name),
     spawnWorker: (main, spec, beforeSpawn) => this.spawnSession({ name: spec.name, cwd: spec.cwd, command: [spec.tool], createdAt: new Date().toISOString(),
       kind: "user", ...(spec.project !== undefined ? { project: spec.project } : {}) }, main.spec.env, spec.cols, spec.rows, main.owner,
-    { launch: spec.launch, role: "sub", rules: spec.rules, beforeSpawn }),
+    { launch: spec.launch, role: "sub", rules: spec.rules, mail: spec.mail, beforeSpawn }),
+    mailFacts: (tool, at, context) => this.mailFacts(tool, at, context),
+    linked: (session) => session.owner === undefined || (this.remoteLink !== undefined && this.remoteLink.bridge.alive && sameOwner(this.remoteLink.owner, session.owner)),
     discard: (worker) => this.killSession(worker),
     owner: (proof, caller) => this.ownerCheck(proof, caller),
     changed: () => this.notifySessions(),
@@ -733,6 +736,9 @@ class Holder {
       case "worker-done":
         this.assertHolder(request.holder);
         return { data: await this.desk.done(request, this.deskContext(connection, request)) };
+      case "mail-flow":
+        this.assertHolder(request.holder);
+        return { data: await this.desk.flow(request.action, this.deskContext(connection, request)) };
       case "worker-decide":
         this.assertHolder(request.holder);
         return { data: await this.desk.decide(request, this.deskContext(connection, request)) };
@@ -794,7 +800,10 @@ class Holder {
       agy = undefined;
     }
     if (agy) facts.agy = agy;
-    const plan = planMainLaunch(start, facts);
+    const planned = planMainLaunch(start, facts);
+    const plan = planned.rules.role === "main"
+      ? withMailTool(planned, request.tool, await this.mailFacts(request.tool, request, { deadline, signal: connection.gone.signal }))
+      : { ...planned, mail: { skip: "plain" as const } };
     const entry: ManifestEntry = { name: request.name, cwd: request.cwd, command: mainCommand(start), createdAt: new Date().toISOString(),
       ...(request.project !== undefined ? { project: request.project } : {}), kind: "user" };
     const viewer = this.viewer(connection);
@@ -811,7 +820,7 @@ class Holder {
     let session: TermSession;
     try {
       session = await this.startSession(entry, request.env, request.cols, request.rows, owner,
-        { launch: plan.argv, role: plan.rules.role === "main" ? "main" : "plain", rules: plan.rules, ...(beforeSpawn ? { beforeSpawn } : {}) });
+        { launch: plan.argv, role: plan.rules.role === "main" ? "main" : "plain", rules: plan.rules, mail: plan.mail, ...(beforeSpawn ? { beforeSpawn } : {}) });
     } catch (error) {
       if (agy) await disposeAgyRules(agy);
       throw error;
@@ -822,7 +831,13 @@ class Holder {
     this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), { ...entry, instance: session.instance }]);
     this.log.write({ event: "rules_new", name: request.name, tool: request.tool, ...(intent ? { intent: intent.kind } : {}), role: plan.rules.role,
       ...(plan.rules.role === "plain" ? { reason: plan.rules.reason } : {}) });
-    return { ...session.info(), rules: plan.rules };
+    return { ...session.info(), rules: plan.rules, mailTool: this.desk.mailTool(session) };
+  }
+
+  /** 우편 도구를 붙일 재료 — 이 실행만의 서버 이름과 이 holder 가 도는 번들. Codex 만 도움말을 확인한다. */
+  private async mailFacts(tool: TermAgentTool, at: { cwd: string; env: Record<string, string> }, context: { deadline: number; signal: AbortSignal }): Promise<MailLaunchFacts> {
+    const codex = tool === "codex" ? await probeCodexNoDaemon({ cwd: at.cwd, env: at.env, remainingMs: context.deadline - Date.now(), signal: context.signal }) : undefined;
+    return { server: newMailServer(), command: runningCommand(), ...(codex ? { codex } : {}) };
   }
 
   /**
@@ -1285,7 +1300,7 @@ function webRefusal(why: string): TermError {
   return new TermError("TERM_BAD_REQUEST", `A coordinator can be started from the web only through this PC's own connection (${why}); no session was started.`);
 }
 
-type SessionRoleLaunch = Pick<SessionSpec, "launch" | "role" | "rules"> & { beforeSpawn?: () => void };
+type SessionRoleLaunch = Pick<SessionSpec, "launch" | "role" | "rules" | "mail"> & { beforeSpawn?: () => void };
 
 /** 우편 표 열쇠 — (세션 인스턴스, 웹 채널). */
 function mailTicketKey(instance: string, channel: string): string {
@@ -1293,7 +1308,7 @@ function mailTicketKey(instance: string, channel: string): string {
 }
 
 /** 로그에 실을 요청 메타 — ★글·키 내용·환경변수는 싣지 않는다(키 이름은 싣는다). 바깥 로그도 이것을 쓴다. */
-export function requestMeta(request: TermRequest): { name?: string; textLength?: number; key?: string; parts?: number } {
+export function requestMeta(request: TermRequest): { name?: string; textLength?: number; key?: string; parts?: number; action?: string } {
   switch (request.op) {
     case "send":
       return { name: request.name, textLength: request.text.length };
@@ -1312,6 +1327,8 @@ export function requestMeta(request: TermRequest): { name?: string; textLength?:
       return { name: request.name };
     case "label":
       return { name: request.name, textLength: request.label.length };
+    case "mail-flow":
+      return { action: request.action.kind, ...("body" in request.action ? { textLength: request.action.body.length } : {}) };
     case "mail-send":
     case "worker-question":
     case "worker-done":

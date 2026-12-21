@@ -30,6 +30,7 @@ const SAMPLE_BY_OP: Record<string, Record<string, unknown>> = {
   "worker-dispatch": { version: 3 },
   "worker-status": { owner: OWNER_PROOF },
   "worker-decide": { owner: OWNER_PROOF, action: { kind: "dismiss" } },
+  "mail-flow": { action: { kind: "status" } },
 };
 
 describe("holder 말 — 기준 파일보다 줄지 않는다", () => {
@@ -73,7 +74,7 @@ describe("07 작업자 기능 판정 — 바깥 표지와 실제 holder 말이 �
     expect(supportsWorkerV2({ ...full, workerV2: undefined })).toBe(false);
     expect(supportsWorkerV2({ ...full, outerTalk: undefined })).toBe(false);
     for (const [op, field] of [["worker-start", undefined], ["worker-done", "outcome"], ["submit", "check"], ["unlock", "check"], ["send", "check"],
-      ["mail-send", "caller"], ["worker-decide", "owner"], ["rules-new", "tool"]] as const) {
+      ["mail-send", "caller"], ["worker-decide", "owner"], ["rules-new", "tool"], ["mail-flow", undefined]] as const) {
       expect({ op, field, ok: supportsWorkerV2({ ...full, talk: without(op, field) }) }).toEqual({ op, field, ok: false });
     }
   });

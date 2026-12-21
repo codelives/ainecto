@@ -61,6 +61,8 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "worker-question": ["holder", "to", "seq", "attemptId", "body", "caller", "deadline"],
   "worker-done": ["holder", "to", "seq", "attemptId", "outcome", "body", "caller", "deadline"],
   "worker-decide": ["holder", "parentInstance", "mailId", "action", "caller", "owner", "deadline"],
+  /** 시도 관계의 우편(총괄 자동 수신) — 세션 전용 도구의 등록·조회·수령·송신·확인과 CLI 의 시도 지정 글. */
+  "mail-flow": ["holder", "action", "caller", "deadline"],
   /** attach 흐름 줄(id 없음). */
   in: ["d"],
   resize: ["cols", "rows"],
@@ -141,7 +143,7 @@ export interface OuterCaps {
 
 /** 07 작업자 경로가 기대는 op — 03 제출·잠금 해제·확인 번호, 04 우편, 07 전용 op 전부(설계 07 «4.1» 2). 칸은 이 CLI 의 {@link HOLDER_TALK} 그대로. */
 const WORKER_REQUIRED = ["submit", "unlock", "send", "key", "mail-status", "mail-send", "mail-check", "mail-ack", "rules-new", "worker-start",
-  "worker-continue", "worker-dispatch", "worker-status", "worker-question", "worker-done", "worker-decide"] as const;
+  "worker-continue", "worker-dispatch", "worker-status", "worker-question", "worker-done", "worker-decide", "mail-flow"] as const;
 
 /** 이 조합에서 07 작업자 경로를 쓸 수 있나 — 바깥 표지 + holder·바깥 말 모두에 필수 op·칸이 다 있다. 하나라도 빠지면 전용 요청을 보내지 않는다. 순수 함수. */
 export function supportsWorkerV2(caps: OuterCaps): boolean {

@@ -215,11 +215,27 @@ export type TermWorkerRequestBody =
   | { op: "worker-question"; holder: string; to: string; seq: number; attemptId: string; body: string; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-done"; holder: string; to: string; seq: number; attemptId: string; outcome: Outcome; body: string; caller?: LineageEntry[];
       deadline?: number }
+  /** 시도 관계의 우편(총괄 자동 수신 설계 «3») — 세션 전용 도구의 동작, 또는 CLI 의 시도 지정 일반 글(letter). */
+  | { op: "mail-flow"; holder: string; action: MailFlowAction; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-decide"; holder: string; parentInstance: string; mailId: string; action: DecideAction; caller?: LineageEntry[]; owner?: OwnerProof;
       deadline?: number };
 
+/**
+ * mail-flow 의 동작 — register·status·take·send·ack 는 holder 가 그 세션에 준비한 도구 자식에서만 받는다. 받는 상대는 시도에서 holder 가 찾는다.
+ * letter 는 세션 안 CLI 의 `mail send --attempt` — 도구 등록이나 take 를 열지 않으며 --to 를 관계와 대조한다.
+ */
+export type MailFlowAction =
+  | { kind: "register"; server: string }
+  | { kind: "status"; attemptId?: string; decisions?: true }
+  | { kind: "take"; noticeId: string; after?: string }
+  | { kind: "send"; seq: number; type: "report"; attemptId: string; body: string; replyTo?: string }
+  | { kind: "send"; seq: number; type: "question"; attemptId: string; body: string; needsUser?: boolean }
+  | { kind: "send"; seq: number; type: "done"; attemptId: string; outcome: Outcome; body: string }
+  | { kind: "ack"; receipt: string }
+  | { kind: "letter"; to: string; seq: number; type: MailType; attemptId: string; body: string; replyTo?: string };
+
 const WORKER_OPS: ReadonlySet<string> = new Set(["rules-new", "worker-start", "worker-continue", "worker-dispatch", "worker-status", "worker-question",
-  "worker-done", "worker-decide"]);
+  "worker-done", "worker-decide", "mail-flow"]);
 
 /** 07 전용 요청인가 — 바깥이 호출자를 덮어쓰고 기한을 싣는 op(03 입력 라우팅 {@link isInputRequest} 와 따로). */
 export function isWorkerRequest(request: TermRequestBody): request is TermWorkerRequestBody {
@@ -807,17 +823,68 @@ function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWo
       return { op, ...common, query: queryField(record.query), ...ownerProofField(record) };
     case "worker-question":
       return { op, ...common, to: uuidField(record, "to"), seq: sizeField(record, "seq"), attemptId: uuidField(record, "attemptId"), body: stringField(record, "body") };
-    case "worker-done": {
-      const outcome = record.outcome;
-      if (outcome !== "succeeded" && outcome !== "failed") throw new TermProtocolError(`"outcome" must be "succeeded" or "failed".`);
-      return { op, ...common, to: uuidField(record, "to"), seq: sizeField(record, "seq"), attemptId: uuidField(record, "attemptId"), outcome,
-        body: stringField(record, "body") };
-    }
+    case "worker-done":
+      return { op, ...common, to: uuidField(record, "to"), seq: sizeField(record, "seq"), attemptId: uuidField(record, "attemptId"),
+        outcome: outcomeField(record), body: stringField(record, "body") };
+    case "mail-flow":
+      return { op, ...common, action: parseMailFlowAction(record.action) };
     case "worker-decide":
       return { op, ...common, parentInstance: uuidField(record, "parentInstance"), mailId: uuidField(record, "mailId"), action: actionField(record.action),
         ...ownerProofField(record) };
     default:
       throw new TermProtocolError(`Unknown op "${op}".`);
+  }
+}
+
+function outcomeField(record: Record<string, unknown>): Outcome {
+  const { outcome } = record;
+  if (outcome !== "succeeded" && outcome !== "failed") throw new TermProtocolError(`"outcome" must be "succeeded" or "failed".`);
+  return outcome;
+}
+
+/** mail-flow 동작 — 동작마다 정의한 칸만. 도구(mailBridge)와 holder 가 같은 파서를 쓴다. */
+export function parseMailFlowAction(value: unknown): MailFlowAction {
+  const record = asRecord(value);
+  const only = (...keys: string[]): void => exactKeys(record, ["kind", ...keys], `"${String(record.kind)}"`);
+  const optionalUuid = (key: string): Record<string, string> => (record[key] === undefined ? {} : { [key]: uuidField(record, key) });
+  const flag = (key: string): boolean => {
+    if (record[key] !== undefined && typeof record[key] !== "boolean") throw new TermProtocolError(`"${key}" must be true or false.`);
+    return record[key] === true;
+  };
+  const letter = () => ({ seq: sizeField(record, "seq"), attemptId: uuidField(record, "attemptId"), body: stringField(record, "body") });
+  switch (record.kind) {
+    case "register":
+      only("server");
+      return { kind: "register", server: nonEmptyField(record, "server") };
+    case "status": {
+      only("attemptId", "decisions");
+      const decisions = flag("decisions");
+      if (decisions && record.attemptId !== undefined) throw new TermProtocolError(`"status" takes "attemptId" or "decisions", not both.`);
+      return { kind: "status", ...optionalUuid("attemptId"), ...(decisions ? { decisions } : {}) };
+    }
+    case "take":
+      only("noticeId", "after");
+      return { kind: "take", noticeId: uuidField(record, "noticeId"), ...optionalUuid("after") };
+    case "ack":
+      only("receipt");
+      return { kind: "ack", receipt: nonEmptyField(record, "receipt") };
+    case "send":
+      if (record.type === "done") {
+        only("seq", "type", "attemptId", "outcome", "body");
+        return { kind: "send", type: "done", ...letter(), outcome: outcomeField(record) };
+      }
+      if (record.type === "question") {
+        only("seq", "type", "attemptId", "body", "needsUser");
+        return { kind: "send", type: "question", ...letter(), ...(flag("needsUser") ? { needsUser: true } : {}) };
+      }
+      if (record.type !== "report") throw new TermProtocolError(`"type" must be "report", "question" or "done".`);
+      only("seq", "type", "attemptId", "body", "replyTo");
+      return { kind: "send", type: "report", ...letter(), ...optionalUuid("replyTo") };
+    case "letter":
+      only("to", "seq", "type", "attemptId", "body", "replyTo");
+      return { kind: "letter", to: uuidField(record, "to"), type: mailTypeField(record, "type"), ...letter(), ...optionalUuid("replyTo") };
+    default:
+      throw new TermProtocolError(`Unknown "mail-flow" action ${JSON.stringify(record.kind)}.`);
   }
 }
 

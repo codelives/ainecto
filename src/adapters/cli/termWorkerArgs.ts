@@ -94,7 +94,7 @@ export function newCommandKind(args: ParsedTermArgs): NewCommand {
 }
 
 const MAIL_USAGE = "term mail status [--attempt <attemptUUID> | --decisions] [--owner <coordinatorUUID>] | check | ack <receipt>"
-  + " | send --to <uuid> --seq N --type report|question [--reply-to <mailId>] --stdin"
+  + " | send --to <uuid> --seq N --type report|question [--attempt <attemptUUID>] [--reply-to <mailId>] --stdin"
   + " | send --to <coordinatorUUID> --seq N --type question --needs-user --attempt <attemptUUID> --stdin"
   + " | send --to <coordinatorUUID> --seq N --type done --attempt <attemptUUID> --outcome succeeded|failed --stdin"
   + " | decide --to <coordinatorUUID> <questionUUID> --stdin|--dismiss"
@@ -106,6 +106,7 @@ export type MailCommand =
   | { op: "mail-check" }
   | { op: "mail-ack"; receipt: string }
   | { op: "mail-send"; to: string; seq: number; type: "report" | "question"; replyTo?: string }
+  | { op: "mail-flow"; to: string; seq: number; type: "report" | "question"; attemptId: string; replyTo?: string }
   | { op: "worker-status"; query: WorkerQuery }
   | { op: "worker-question"; to: string; seq: number; attemptId: string }
   | { op: "worker-done"; to: string; seq: number; attemptId: string; outcome: "succeeded" | "failed" }
@@ -153,14 +154,14 @@ export function parseMailCommand(args: ParsedTermArgs): MailCommand {
         if (replyTo !== undefined || flags["needs-user"] === true || (flags.outcome !== "succeeded" && flags.outcome !== "failed")) throw usage(MAIL_USAGE);
         return { op: "worker-done", to, seq: number, attemptId: uuidFlag("--attempt", flags.attempt), outcome: flags.outcome };
       }
-      if (flags.type === "question" && (flags["needs-user"] === true || flags.attempt !== undefined)) {
-        if (flags["needs-user"] !== true || flags.attempt === undefined || replyTo !== undefined || flags.outcome !== undefined) throw usage(MAIL_USAGE);
+      if (flags.type === "question" && flags["needs-user"] === true) {
+        if (replyTo !== undefined || flags.outcome !== undefined) throw usage(MAIL_USAGE);
         return { op: "worker-question", to, seq: number, attemptId: uuidFlag("--attempt", flags.attempt) };
       }
-      if ((flags.type !== "report" && flags.type !== "question") || flags["needs-user"] === true || flags.attempt !== undefined || flags.outcome !== undefined) {
-        throw usage(MAIL_USAGE);
-      }
-      return { op: "mail-send", to, seq: number, type: flags.type, ...(replyTo !== undefined ? { replyTo: uuidFlag("--reply-to", replyTo) } : {}) };
+      if ((flags.type !== "report" && flags.type !== "question") || flags["needs-user"] === true || flags.outcome !== undefined) throw usage(MAIL_USAGE);
+      const type: "report" | "question" = flags.type;
+      const letter = { to, seq: number, type, ...(replyTo !== undefined ? { replyTo: uuidFlag("--reply-to", replyTo) } : {}) };
+      return flags.attempt === undefined ? { op: "mail-send", ...letter } : { op: "mail-flow", ...letter, attemptId: uuidFlag("--attempt", flags.attempt) };
     }
     case "decide":
       only(["to", "stdin", "dismiss"], 1);

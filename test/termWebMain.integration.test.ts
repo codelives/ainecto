@@ -58,6 +58,10 @@ async function local(body: object, scope: { kind: "local" } | { kind: "remote"; 
   }
 }
 
+/** 우편 도구 인자(총괄 자동 수신 «3») — 서버 이름은 실행마다 다르다. */
+const MAIL_TOOL_ARGS = ["--mcp-config", expect.stringMatching(/^{"mcpServers":{"ainecto_mail_[0-9a-f]{8}":/), "--allowedTools",
+  expect.stringMatching(/^mcp__ainecto_mail_[0-9a-f]{8}__mail_exchange$/)];
+
 const names = async (): Promise<string[]> => (await sessions()).map((row) => row.name).filter((name) => name !== "keep").sort();
 
 describe.runIf(VERIFIED)("term 총괄 — 웹 표준 실행(총괄 웹·resume «3.2»)", () => {
@@ -72,10 +76,10 @@ describe.runIf(VERIFIED)("term 총괄 — 웹 표준 실행(총괄 웹·resume �
       command: ["claude", "--permission-mode", "manual", "--model", "claude-opus-5-5", "--effort", "high"],
       rules: { role: "main", channel: "system", version: 1, applied: true } } });
     await until(() => existsSync(join(rig.home, "agent-lead.args")), "lead started");
-    expect(agentArgs("lead")).toEqual(["--permission-mode", "manual", "--model", "claude-opus-5-5", "--effort", "high", "--append-system-prompt", MAIN]);
+    expect(agentArgs("lead")).toEqual(["--permission-mode", "manual", "--model", "claude-opus-5-5", "--effort", "high", "--append-system-prompt", MAIN, ...MAIL_TOOL_ARGS]);
     expect(run.results[1]).toMatchObject({ ok: true, data: { role: "main", command: ["claude"] } });
     await until(() => existsSync(join(rig.home, "agent-lead2.args")), "lead2 started");
-    expect(agentArgs("lead2")).toEqual(["--append-system-prompt", MAIN]);
+    expect(agentArgs("lead2")).toEqual(["--append-system-prompt", MAIN, ...MAIL_TOOL_ARGS]);
     expect(run.results[2]).toMatchObject({ ok: true, data: { name: "agent", role: "main", owner: A, command: ["agy", "--mode", "accept-edits"] } });
     await until(() => existsSync(join(rig.home, "agent-agent.args")), "agy started");
     const agy = agentArgs("agent") as string[];

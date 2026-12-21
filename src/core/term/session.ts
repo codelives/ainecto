@@ -14,6 +14,7 @@ import { InputQueue, type UserInput } from "./inputQueue";
 import { pasteBytes } from "./keys";
 import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_REFLECT_WAIT_MS } from "./limits";
 import { Mailbox, type InsertResult } from "./mailbox";
+import type { MailSetup } from "./mailLaunch";
 import { mailView, type MailView } from "./mailView";
 import { ProgramStatus, type AgentState } from "./programStatus";
 import { isAskSight, type AskSight } from "./promptBox";
@@ -55,6 +56,8 @@ export interface SessionSpec {
   role?: SessionRole;
   /** 붙인 시작문(07 «6.1» rules 칸) — 역할이 있는 생성에만. */
   rules?: TermRulesInfo;
+  /** 우편 도구 준비(총괄 자동 수신) — 역할이 있는 생성에만. */
+  mail?: MailSetup;
 }
 
 /** 세션이 계산 모듈을 얻는 곳 — holder 가 자기 자리(computeSlot)를 넘긴다. */

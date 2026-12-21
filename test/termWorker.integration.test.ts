@@ -23,6 +23,10 @@ const quote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
 const VERIFIED = process.platform === "darwin" || process.platform === "linux";
 type Reply = { ok: true; data: Record<string, any> } | { ok: false; code: string; message: string };
 
+/** 우편 도구 인자(총괄 자동 수신 «3») — 서버 이름은 실행마다 다르다. */
+const MAIL_TOOL_ARGS = ["--mcp-config", expect.stringMatching(/^{"mcpServers":{"ainecto_mail_[0-9a-f]{8}":/), "--allowedTools",
+  expect.stringMatching(/^mcp__ainecto_mail_[0-9a-f]{8}__mail_exchange$/)];
+
 let counter = 0;
 beforeEach(() => {
   counter = 0;
@@ -57,6 +61,19 @@ async function call(session: string, body: object): Promise<Reply> {
   await ok("term", "key", session, "Enter");
   await until(() => existsSync(out), `${JSON.stringify(body).slice(0, 60)} in ${session}`);
   return JSON.parse(readFileSync(out, "utf8")) as Reply;
+}
+
+/** 그 세션의 도구가 자기 우편 도구(실행 인자의 MCP 자식)를 한 번 부른다 — 결과 JSON 또는 오류 글. */
+async function tool(session: string, args: object): Promise<any> {
+  counter += 1;
+  const out = join(rig.home, `tool-${counter}.json`);
+  writeFileSync(`${out}.args`, JSON.stringify(args));
+  await until(() => existsSync(agentFile(session, "tools")), `${session} mail tool listed`);
+  await ok("term", "send", session, "--", `@mcp ${out} ${out}.args`);
+  await ok("term", "key", session, "Enter");
+  await until(() => existsSync(out), `${JSON.stringify(args).slice(0, 60)} tool in ${session}`);
+  const { isError, content } = JSON.parse(readFileSync(out, "utf8")) as { isError?: boolean; content: [{ text: string }] };
+  return isError ? content[0].text : JSON.parse(content[0].text);
 }
 
 /** 관리 PTY 밖(이 시험 프로세스)에서 한 번 — 사용자가 연 표준 새 실행 자리. */
@@ -119,7 +136,7 @@ async function coordinator(tool = "claude"): Promise<string> {
 describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재개(07c)", () => {
   it("총괄이 작업자를 만들면 규칙+과제 한 줄이 붙여넣기 1회·Enter 1회로 들어가고, done 이 바로 종결 → 같은 작업자 재개", async () => {
     const lead = await coordinator();
-    expect(firstArgs("lead")).toEqual(["--append-system-prompt", renderTermRules("main")]);
+    expect(firstArgs("lead")).toEqual(["--append-system-prompt", renderTermRules("main"), ...MAIL_TOOL_ARGS]);
     const task = randomUUID();
     const brief = "빈 경로 오류를 재현하라 \"인용\"\n둘째 줄\x1b[31m";
     const started = await call("lead", { op: "worker-start", parentInstance: lead, taskId: task, name: "audit", tool: "codex", brief });
@@ -130,7 +147,8 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
     const first = `\x1b[200~${buildWorkerInput({ parentInstance: lead, taskId: task, attemptId }, brief)}\x1b[201~\r`;
     await until(() => typed("audit") === first, "first input typed once");
     expect(pastes("audit")).toEqual([first]);
-    expect(firstArgs("audit")).toEqual([]);
+    expect((firstArgs("audit") as string[]).filter((arg) => arg !== "-c").map((arg) => arg.split("=")[0]!.replace(/_[0-9a-f]{8}/, ""))).toEqual(["--no-daemon", ...["command", "args",
+      "enabled_tools", "tools.mail_exchange.approval_mode"].map((key) => `mcp_servers.ainecto_mail.${key}`)]);
     const rows = await sessions() as { name: string; role?: string; parentInstance?: string; command: string[] | null }[];
     expect(rows.find((row) => row.name === "audit")).toMatchObject({ role: "sub", parentInstance: lead, command: ["codex"] });
     expect(rows.find((row) => row.name === "lead")).toMatchObject({ role: "main", command: ["claude"] });
@@ -232,7 +250,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
     const lead = JSON.parse(await ok("--json", "term", "new", "lead", "--", "claude")) as { data: { instance: string; role: string; rules: unknown } };
     expect(lead.data).toMatchObject({ role: "main", rules: { role: "main", channel: "system", version: 1, applied: true } });
     await until(() => existsSync(agentFile("lead", "args")), "lead started");
-    expect(firstArgs("lead")).toEqual(["--append-system-prompt", renderTermRules("main")]);
+    expect(firstArgs("lead")).toEqual(["--append-system-prompt", renderTermRules("main"), ...MAIL_TOOL_ARGS]);
     const L = lead.data.instance;
     const task = randomUUID();
     const started = await inside("lead", ["term", "new", "w1", "--parent", L.toUpperCase(), "--task", task, "--", "codex"], "첫 과제");
@@ -261,6 +279,43 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
     await ok("term", "new", "plain-claude", "--no-rules", "--", "claude");
     await until(() => existsSync(agentFile("plain-claude", "args")), "plain claude started");
     expect(firstArgs("plain-claude")).toEqual([]);
+  }, LONG);
+});
+
+describe.runIf(VERIFIED)("세션 전용 우편 도구 — 등록·계보(총괄 자동 수신 «3»)", () => {
+  it("각 세션의 도구 자식만 등록되고, 질문 → 답 → 결과가 도구로 오간다 · 다른 자식·다른 세션의 도구 이름은 거절", async () => {
+    const lead = await coordinator();
+    const started = await call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name: "w1", tool: "codex", brief: "일" });
+    if (!started.ok) throw new Error(started.message);
+    const { attemptId, instance: w1 } = started.data as { attemptId: string; instance: string };
+    expect(await tool("w1", { action: "status" })).toMatchObject({ address: w1, role: "sub", attemptId, nextSeq: 1, mailTool: { state: "ready" } });
+    expect(await tool("lead", { action: "status" })).toMatchObject({ address: lead, role: "main", mailTool: { state: "ready" },
+      tasks: [{ attemptId, mailTool: { state: "ready" } }] });
+
+    const asked = await tool("w1", { action: "send", seq: 1, type: "question", attemptId, body: "어느 폴더?" });
+    expect(asked).toMatchObject({ status: "stored", to: lead, attemptId });
+    const question = await call("lead", { op: "mail-check" });
+    expect(question).toMatchObject({ ok: true, data: { mailId: asked.mailId, data: { body: "어느 폴더?" }, attemptId } });
+    expect(await tool("lead", { action: "send", seq: 1, type: "report", attemptId, body: "docs", replyTo: asked.mailId })).toMatchObject({ status: "stored", to: w1 });
+    expect(await tool("lead", { action: "ack", receipt: question.ok ? question.data.receipt : "" })).toMatchObject({ status: "acked" });
+    expect(await call("w1", { op: "mail-check" })).toMatchObject({ ok: true, data: { data: { body: "docs" }, replyTo: asked.mailId } });
+    // CLI 의 시도 지정 글은 같은 관계로 — 다른 주소는 거절한다.
+    const keep = (await sessions() as unknown as { name: string; instance: string }[]).find((row) => row.name === "keep")!.instance;
+    expect(await inside("w1", ["term", "mail", "send", "--to", lead, "--seq", "2", "--type", "report", "--attempt", attemptId, "--stdin"], "진행 중"))
+      .toMatchObject({ code: 0, out: { data: { status: "stored", to: lead, attemptId } } });
+    expect(await inside("w1", ["term", "mail", "send", "--to", keep, "--seq", "3", "--type", "report", "--attempt", attemptId, "--stdin"], "엉뚱한 곳"))
+      .toMatchObject({ code: 1, err: { error: { code: "TERM_MAIL_NO_RECIPIENT" } } });
+    expect(await tool("w1", { action: "send", seq: 3, type: "done", attemptId, outcome: "succeeded", result: "끝", evidence: "근거" })).toMatchObject({ status: "stored" });
+    expect(await tool("lead", { action: "status", attemptId })).toMatchObject({ stage: "settled", outcome: "succeeded", data: { result: "끝" } });
+    expect(await tool("w1", { action: "send", seq: 4, type: "report", attemptId, body: "늦은 글" })).toContain("TERM_ATTEMPT_STALE");
+
+    // 도구 자식이 아닌 프로세스는 동작도 남의 서버 이름으로 등록도 할 수 없다.
+    const server = /"(ainecto_mail_[0-9a-f]{8})"/.exec((firstArgs("lead") as string[]).join(" "))![1];
+    expect(await call("lead", { op: "mail-flow", action: { kind: "status" } })).toMatchObject({ ok: false, code: "TERM_MAIL_CALLER_UNVERIFIED" });
+    expect(await call("w1", { op: "mail-flow", action: { kind: "register", server } })).toMatchObject({ ok: false, code: "TERM_MAIL_CALLER_UNVERIFIED" });
+    expect(await outside({ op: "mail-flow", action: { kind: "register", server } })).toMatchObject({ ok: false, code: "TERM_MAIL_NOT_IN_SESSION" });
+    // 원래 명령·목록에는 서버 이름이 남지 않는다.
+    expect(JSON.stringify(await sessions())).not.toContain("ainecto_mail_");
   }, LONG);
 });
 
@@ -348,7 +403,7 @@ describe.runIf(VERIFIED)("term 총괄 — 지정 Claude 재개(총괄 웹·resum
     expect(lead).toMatchObject({ ok: true, data: { name: "lead", role: "main", command: ["claude", "--resume", ID],
       rules: { role: "main", channel: "system", version: 1, applied: true } } });
     await until(() => existsSync(agentFile("lead", "args")), "lead started");
-    expect(firstArgs("lead")).toEqual(["--resume", ID, "--system-prompt-snapshot", "off", "--append-system-prompt", renderTermRules("main")]);
+    expect(firstArgs("lead")).toEqual(["--resume", ID, "--system-prompt-snapshot", "off", "--append-system-prompt", renderTermRules("main"), ...MAIL_TOOL_ARGS]);
     expect(helpCount()).toBe(1);
     const rows = await sessions() as unknown as { name: string; role?: string; command: string[] }[];
     expect(rows.find((row) => row.name === "lead")).toMatchObject({ role: "main", command: ["claude", "--resume", ID] });

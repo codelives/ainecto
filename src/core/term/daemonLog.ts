@@ -39,7 +39,7 @@ export type DaemonLogRecord =
   | { event: "ready_unread"; pid: number; status: string; message: string }
   | { event: "daemon_stop"; pid: number; reason: string }
   | { event: "daemon_crash"; pid: number; error: string }
-  | { event: "request"; id: string; conn: number; op: string; name?: string; textLength?: number; key?: string }
+  | { event: "request"; id: string; conn: number; op: string; name?: string; textLength?: number; key?: string; action?: string }
   | { event: "response"; id: string; conn: number; op: string; ok: boolean; code?: string; message?: string; ms: number }
   | { event: "bad_message"; conn: number; code: string; message: string }
   | { event: "session_start"; name: string; pid: number; cwd: string; shell: boolean; role?: "main" | "sub" | "plain" }
