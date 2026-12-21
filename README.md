@@ -238,6 +238,14 @@ ainecto term restore                              # after a reboot: start again 
   its system prompt on every request, so text only an earlier run added may not stay. `--no-rules`, any other
   arguments, or starting it inside a term session keep the tool as it is. On the web, a new Claude Code or
   Antigravity session starts as a coordinator when this PC supports it and the coordinator rules option stays on.
+- Mail between a coordinator and its workers (`ainecto term mail`): a worker's question, result or exit wakes the
+  coordinator, and the coordinator's answer or next instruction wakes the worker. When the input box is empty and
+  nothing blocks it, one line saying how many messages wait is typed and submitted; progress alone wakes nobody. What
+  you are typing is never replaced. A result closes that task without a review step (`mail review` is gone), and
+  only a question marked `--needs-user` waits for you — answer it with `ainecto term mail decide` in your own terminal.
+  Sign-in, trust and permission prompts are left to you. Works with Claude Code and with Codex versions that have
+  `--no-daemon`; Antigravity is not woken automatically yet. Sessions started before this version keep running, but
+  new workers cannot be started until you close all terminal sessions and run `ainecto` again.
 - `restore` starts again each session that was running (name, folder, command) with the environment of the
   shell you run it from. It does not bring back what the programs had in memory, and nothing restarts on its
   own after a reboot. A session that exits by itself is forgotten; `kill` and `kill-server` forget theirs.
@@ -283,7 +291,7 @@ This is the entry `setup --local` and `init --mcp --local` write — you normall
   "mcpServers": {
     "ainecto": {
       "command": "npx",
-      "args": ["-y", "@ainecto/mcp@0.22.0"]
+      "args": ["-y", "@ainecto/mcp@0.23.0"]
     }
   }
 }
