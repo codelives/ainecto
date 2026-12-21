@@ -1,10 +1,11 @@
 import type { Terminal } from "@xterm/headless";
 import { CLI_VERSION_LABEL } from "../version";
 import { keyBytes, pasteBytes } from "./keys";
-import { fullScreenPromptState, type AskSight } from "./promptBox";
+import { agyInput } from "./agyPrompt";
+import { fullScreenBox, fullScreenPromptState, type AskSight } from "./promptBox";
 import {
-  clickCell, lineHash, mouseEncoding, promptState, screenLines, screenView, styledScreen, terminalResetSequence,
-  type PromptState, type ReadRange, type ScreenFlags, type StyledScreen,
+  clickCell, inputText, lineHash, mouseEncoding, promptBox, promptState, screenLines, screenView, styledScreen, terminalResetSequence,
+  type InputSight, type PromptState, type ReadRange, type ScreenFlags, type StyledScreen,
 } from "./screen";
 import { XTERM_VERSION } from "./xtermVersion";
 
@@ -56,15 +57,18 @@ export interface ComputeCheck {
   inspect?: PromptState;
   /** 상세 조회(`inspectPrompt(view, "ask")`)의 기댓값 — 질문 창이면 관찰의 초점·직접 입력 번호·초안(지문은 보지 않는다), 아니면 일반 판정. */
   ask?: PromptState | Omit<AskSight, "form">;
+  /** 입력칸 관찰(`inspectPrompt(view, "input")`)의 기댓값 — 알아보지 못하면 "unknown". */
+  input?: InputSight | "unknown";
 }
 
 /**
  * 입력칸 판정 — 상세 조회 "ask" 를 주면 단일 질문 창의 관찰({@link AskSight})까지(0.21.3 · 웹 답). ★옛 모듈은 인자를 모르고 문자열만 돌려준다 —
- * 부르는 쪽은 결과 타입으로 가른다(함수가 있다는 것만으로 질문 답을 열지 않는다).
+ * 부르는 쪽은 결과 타입으로 가른다(함수가 있다는 것만으로 질문 답을 열지 않는다). "input" 은 칸의 도구·글·커서까지({@link InputSight} · 자동 안내).
  */
 export interface InspectPrompt {
   (view: ComputeView): PromptState;
   (view: ComputeView, detail: "ask"): PromptState | AskSight;
+  (view: ComputeView, detail: "input"): PromptState | InputSight;
 }
 
 export interface ComputeModule {
@@ -100,8 +104,14 @@ const X10_WHEEL_UP_80x24 = `\x1b[M${String.fromCharCode(96, 72, 44)}`;
 
 function inspectPrompt(view: ComputeView): PromptState;
 function inspectPrompt(view: ComputeView, detail: "ask"): PromptState | AskSight;
-function inspectPrompt(view: ComputeView, detail?: "ask"): PromptState | AskSight {
+function inspectPrompt(view: ComputeView, detail: "input"): PromptState | InputSight;
+function inspectPrompt(view: ComputeView, detail?: "ask" | "input"): PromptState | AskSight | InputSight {
   const screen = styledScreen(view.terminal.buffer.active, view.terminal.rows, { scrollback: false }, view.flags.cursorVisible);
+  if (detail === "input") {
+    const box = alternate(view) ? fullScreenBox(screen, view.terminal.cols, view.terminal.rows) : promptBox(screen);
+    if (!box) return agyInput(screen) ?? "unknown";
+    return { kind: "input", tool: box.tool, state: box.state, ...(box.state === "blank" ? { text: "", end: true } : inputText(screen, box)) };
+  }
   if (!alternate(view)) return promptState(screen, false);
   return detail === "ask"
     ? fullScreenPromptState(screen, view.terminal.cols, view.terminal.rows, detail)
@@ -178,6 +188,15 @@ export const compute: ComputeModule = {
       rows: 6,
       output: `${"─".repeat(30)}\r\n❯ \x1b[38;5;240mTry "fix"\x1b[0m\r\n${"─".repeat(30)}\x1b[2;8H`,
       prompt: "draft",
+      input: { kind: "input", tool: "claude", state: "draft", text: 'Try "fix"', end: false },
+    },
+    {
+      // 자동 안내가 줄바꿈돼 들어간 칸 — 이어진 줄의 들여쓰기를 떼고, 커서가 글 끝이다.
+      name: "prompt box (wrapped text, cursor at the end)",
+      cols: 30,
+      rows: 6,
+      output: `${"─".repeat(30)}\r\n› [Mail] 2 messages. Run\r\n  take one\r\n${"─".repeat(30)}\x1b[3;11H`,
+      input: { kind: "input", tool: "codex", state: "draft", text: "[Mail] 2 messages. Run\ntake one", end: true },
     },
     {
       // 0.21.1 — 대체 화면의 Claude 빈 입력란(화살표+NBSP · 상태 줄 · 모드 줄)은 새 판독만 빈칸, 옛 판독은 그대로 판정 불가.
@@ -187,6 +206,7 @@ export const compute: ComputeModule = {
       output: `\x1b[?1049h\x1b[2;1H${"─".repeat(40)}\r\n❯\u00a0\r\n${"─".repeat(40)}\r\nstatus\r\n⏵⏵ auto mode on (shift+tab to cycle)\x1b[3;3H`,
       prompt: "unknown",
       inspect: "blank",
+      input: { kind: "input", tool: "claude", state: "blank", text: "", end: true },
     },
     {
       // 승인 선택지가 위에 겹치면 뒤에 정상 입력란이 남아 있어도 판정 불가(P0).
@@ -196,6 +216,7 @@ export const compute: ComputeModule = {
       output: `\x1b[?1049h\x1b[1;1H❯ 1. Yes\r\n${"─".repeat(40)}\r\n❯\u00a0\r\n${"─".repeat(40)}\r\nstatus\r\n⏵⏵ auto mode on (shift+tab to cycle)\x1b[3;3H`,
       prompt: "unknown",
       inspect: "unknown",
+      input: "unknown",
     },
     {
       // 0.21.3 — 단일 질문 창은 일반 판정에서 계속 판정 불가, 상세 조회에서만 관찰(첫 보기 선택 · 커서 숨김).

@@ -116,6 +116,42 @@ export function styledScreen(buffer: IBuffer, rows: number, range: ReadRange, cu
 export type PromptState = "blank" | "draft" | "unknown";
 
 /**
+ * 입력칸 관찰(총괄 자동 수신 «2») — 어느 도구의 칸인지 · 빈칸/초안 · 칸의 글(줄바꿈으로 이은 것 · 빈칸이면 "") · 커서가 그 글의 끝인가.
+ * 자동 안내를 넣기 전(빈칸)과 Enter 전후(안내만 온전히 있는가)에 쓴다. ★글은 메모리에서만 견준다(로그·응답에 싣지 않는다).
+ */
+export interface InputSight {
+  kind: "input";
+  tool: "claude" | "codex" | "agy";
+  state: "blank" | "draft";
+  text: string;
+  end: boolean;
+}
+
+/** 계산 모듈이 돌려준 값이 입력칸 관찰인가 — 옛 모듈은 문자열만 돌려준다. */
+export function isInputSight(value: unknown): value is InputSight {
+  if (!value || typeof value !== "object") return false;
+  const sight = value as Record<string, unknown>;
+  return sight.kind === "input" && (sight.tool === "claude" || sight.tool === "codex" || sight.tool === "agy")
+    && (sight.state === "blank" || sight.state === "draft") && typeof sight.text === "string" && typeof sight.end === "boolean";
+}
+
+/** 입력칸의 자리 — 위·아래 경계선의 행과 첫 줄에서 글이 시작하는 칸. */
+export interface InputBox {
+  top: number;
+  bottom: number;
+  start: number;
+}
+
+/** 칸의 글과 커서가 그 끝인지 — 이어진 줄의 들여쓰기는 뗀다. 글 아래에 빈 줄이 있거나 글 뒤에 공백을 쳤으면 끝이 아니다. */
+export function inputText(screen: StyledScreen, box: InputBox): { text: string; end: boolean } {
+  const { lines, cursor } = screen;
+  const rows = lines.slice(box.top + 1, box.bottom);
+  const last = rows.length - 1;
+  const text = rows.map((row, index) => (index === 0 ? row.slice(box.start) : row.trimStart())).join("\n");
+  return { text, end: cursor?.row === box.top + 1 + last && rows[last] !== "" && cursor.col === rows[last]!.length };
+}
+
+/**
  * 지원하는 앱의 프롬프트 글자 → 그 앱이 빈 입력칸에 그리는 자리 안내의 속성(실측: _workspace/design/ainecto-term-realtime-notify-20261217.md 실측 10).
  * Claude Code = 256색 240 · Codex = 흐림(SGR 2). 다른 글자·속성은 지원하지 않는다(판정 불가 또는 초안).
  */
@@ -129,29 +165,37 @@ const RULE_LINE = /^─+$/;
  * 숨은 커서·대체 화면·가로줄을 못 찾음은 판정 불가.
  */
 export function promptState(screen: StyledScreen, alternate: boolean): PromptState {
+  return alternate ? "unknown" : (promptBox(screen)?.state ?? "unknown");
+}
+
+/** 일반 화면의 입력칸 — {@link promptState} 의 판정과 그 칸의 자리·도구. 판정 불가면 undefined. */
+export function promptBox(screen: StyledScreen): (InputBox & { state: "blank" | "draft"; tool: "claude" | "codex" }) | undefined {
   const { lines, cursor } = screen;
-  if (alternate || cursor === undefined) return "unknown";
+  if (cursor === undefined) return undefined;
   const isRule = (row: number): boolean => RULE_LINE.test((lines[row] ?? "").trim());
   let top = cursor.row - 1;
   while (top >= 0 && !isRule(top)) top -= 1;
   let bottom = cursor.row + 1;
   while (bottom < lines.length && !isRule(bottom)) bottom += 1;
-  if (top < 0 || bottom >= lines.length) return "unknown";
+  if (top < 0 || bottom >= lines.length) return undefined;
   const first = lines[top + 1] ?? "";
   const at = first.search(/\S/);
   const hint = at >= 0 ? PROMPT_HINTS.get(first.charAt(at)) : undefined;
-  if (hint === undefined) return "unknown";
+  if (hint === undefined) return undefined;
   const start = at + 2;
-  if (cursor.row !== top + 1 || cursor.col !== start || first.slice(at + 1, start).trim() !== "") return "draft";
+  const box = { top, bottom, start, tool: first.charAt(at) === "❯" ? "claude" as const : "codex" as const };
+  if (cursor.row !== top + 1 || cursor.col !== start || first.slice(at + 1, start).trim() !== "") return { ...box, state: "draft" };
   for (let row = top + 2; row < bottom; row += 1) {
-    if (lines[row] !== "") return "draft";
+    if (lines[row] !== "") return { ...box, state: "draft" };
   }
-  if (first.length <= start) return "blank";
+  if (first.length <= start) return { ...box, state: "blank" };
   const runs = screen.runs[top + 1] ?? [];
   for (let index = 0; index + 2 < runs.length; index += 3) {
-    if (runs[index] === start && runs[index + 1] === first.length && isDeepStrictEqual(screen.styles[runs[index + 2] ?? -1], hint)) return "blank";
+    if (runs[index] === start && runs[index + 1] === first.length && isDeepStrictEqual(screen.styles[runs[index + 2] ?? -1], hint)) {
+      return { ...box, state: "blank" };
+    }
   }
-  return "draft";
+  return { ...box, state: "draft" };
 }
 
 /** 줄 글의 지문 — 원격 웹의 클릭 이름이 «본 줄»을 이것으로 싣는다(SHA-256 hex, 글은 UTF-8). */

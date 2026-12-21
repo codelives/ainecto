@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { CellStyle, PromptState, StyledScreen } from "./screen";
+import type { CellStyle, InputBox, PromptState, StyledScreen } from "./screen";
 
 /**
  * 대체 화면(전체 화면) 입력란 판독(0.21.1 · 설계 _workspace/astra-fullscreen-reader-design.md «4»·«6» 1) — Claude·Codex 가 대체 화면에 그린
@@ -103,40 +103,45 @@ export function fullScreenPromptState(screen: StyledScreen, cols: number, rows: 
 /** detail "ask" — 단일 질문 창이면 그 관찰({@link AskSight}), 아니면 일반 판정. 일반 호출에서 질문 창은 지금처럼 판정 불가다. */
 export function fullScreenPromptState(screen: StyledScreen, cols: number, rows: number, detail: "ask"): PromptState | AskSight;
 export function fullScreenPromptState(screen: StyledScreen, cols: number, rows: number, detail?: "ask"): PromptState | AskSight {
-  const { lines, cursor } = screen;
-  const line = (row: number): string => lines[row] ?? "";
   if (detail === "ask") {
     const sight = askOne(screen, cols, rows);
     if (sight !== undefined) return sight;
   }
-  if (cursor === undefined || cursor.row < 0 || cursor.row >= rows) return "unknown";
-  if (lines.some(isMenu) || lines.some((text) => FORMS.claude.selection.test(text))) return "unknown";
+  return fullScreenBox(screen, cols, rows)?.state ?? "unknown";
+}
+
+/** 대체 화면의 입력란 — {@link fullScreenPromptState} 의 판정과 그 칸의 자리·도구. 판정 불가면 undefined. */
+export function fullScreenBox(screen: StyledScreen, cols: number, rows: number): (InputBox & { state: "blank" | "draft"; tool: Tool }) | undefined {
+  const { lines, cursor } = screen;
+  const line = (row: number): string => lines[row] ?? "";
+  if (cursor === undefined || cursor.row < 0 || cursor.row >= rows) return undefined;
+  if (lines.some(isMenu) || lines.some((text) => FORMS.claude.selection.test(text))) return undefined;
   const borderish = (row: number): boolean => line(row).startsWith("─");
   const fullRule = (row: number): boolean => line(row).length === cols && /^─+$/.test(line(row));
-  if (borderish(cursor.row)) return "unknown";
+  if (borderish(cursor.row)) return undefined;
   let top = cursor.row - 1;
   while (top >= 0 && !borderish(top)) top -= 1;
   let bottom = cursor.row + 1;
   while (bottom < rows && !borderish(bottom)) bottom += 1;
-  if (top < 0 || bottom >= rows || !fullRule(bottom)) return "unknown";
+  if (top < 0 || bottom >= rows || !fullRule(bottom)) return undefined;
   const first = line(top + 1);
   const tool: Tool | undefined = first.startsWith(FORMS.claude.prompt) ? "claude" : first.startsWith(FORMS.codex.prompt) ? "codex" : undefined;
-  if (tool === undefined) return "unknown";
+  if (tool === undefined) return undefined;
   const rule = uniformStyle(screen, bottom, 0, cols);
-  if (rule === MIXED) return "unknown";
+  if (rule === MIXED) return undefined;
   if (!(fullRule(top) ? isDeepStrictEqual(uniformStyle(screen, top, 0, cols), rule) : tool === "claude" && teammatesRule(screen, top, cols, rule))) {
-    return "unknown";
+    return undefined;
   }
   for (let row = top + 1; row < bottom; row += 1) {
-    if (hidden(screen, row)) return "unknown";
+    if (hidden(screen, row)) return undefined;
   }
-  if (tool === "claude" && mentionList(screen, top)) return "unknown";
+  if (tool === "claude" && mentionList(screen, top)) return undefined;
   const footer = tool === "claude" ? (claudeFooter(screen, bottom + 1, rows) ? "idle" : undefined) : codexFooter(screen, bottom + 1, rows);
-  if (footer === undefined) return "unknown";
+  if (footer === undefined) return undefined;
   const blank = bottom === top + 2 && cursor.row === top + 1 && cursor.col === 2 && blankShape(screen, top + 1, tool);
   // 글이 든 뒤의 하단(Codex 단축키 안내가 사라짐)인데 입력란이 비어 보이면 서로 어긋난다.
-  if (footer === "typed") return blank ? "unknown" : "draft";
-  return blank ? "blank" : "draft";
+  if (footer === "typed" && blank) return undefined;
+  return { top, bottom, start: 2, tool, state: blank ? "blank" : "draft" };
 }
 
 /**

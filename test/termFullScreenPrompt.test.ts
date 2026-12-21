@@ -214,3 +214,36 @@ describe("단일 질문 창 판독(0.21.3 · FORMS.claude.askOne · 12-19 실측
     expect(await seen(base.output.replace("3. Type something else\x1b[0m", "3.\x1b[0m Type something else"))).toMatchObject({ kind: "ask", draft: true });
   });
 });
+
+describe("입력칸 관찰(총괄 자동 수신 «2») — 도구·빈칸·칸의 글·커서", () => {
+  const POINTER = "[Mail] 3 messages. Run mail_exchange take 0f088a0f-44e8-4ded-9287-39c063c919be";
+  const sight = async (cols: number, rows: number, output: string): Promise<unknown> => {
+    const terminal = new headless.Terminal({ cols, rows, allowProposedApi: true });
+    const flags = trackScreenFlags(terminal);
+    await new Promise<void>((resolve) => terminal.write(output, resolve));
+    const seen = compute.inspectPrompt!({ terminal, flags }, "input");
+    terminal.dispose();
+    return seen;
+  };
+  /** 일반 화면의 칸 — 커서는 body 의 [줄, 칸]. */
+  const plain = (body: string[], cursor: [number, number]): string =>
+    `${"─".repeat(60)}\r\n${body.join("\r\n")}\r\n${"─".repeat(60)}\r\n  status\x1b[${cursor[0] + 2};${cursor[1] + 1}H`;
+
+  it("전체 화면 — 대기·작업 중의 빈칸은 도구까지, 초안은 글까지 · 판정 불가는 그대로", async () => {
+    expect(await sight(80, 24, claudeIdle(AUTO_MODE))).toEqual({ kind: "input", tool: "claude", state: "blank", text: "", end: true });
+    expect(await sight(105, 90, claudeWorking())).toMatchObject({ tool: "claude", state: "blank" });
+    expect(await sight(80, 24, codexIdle(80, 24, 19, ["  model-y high · /work"], 2))).toMatchObject({ tool: "codex", state: "blank" });
+    expect(await sight(80, 24, claudeIdle(AUTO_MODE, {}, `${CLAUDE_PROMPT}한글 초안`, 11))).toMatchObject({ state: "draft", text: "한글 초안", end: true });
+    expect(await sight(80, 24, claudeIdle(AUTO_MODE, { 5: "❯ 1. Yes" }))).toBe("unknown");
+  });
+
+  it("일반 화면 — 줄바꿈된 안내의 글과 끝 커서 · 뒤에 공백·빈 줄을 더하거나 커서를 옮기면 끝이 아니다", async () => {
+    const [first, uuid] = [POINTER.slice(0, 41), POINTER.slice(42)];
+    const wrapped = [`❯ ${first}`, `  ${uuid}`];
+    expect(await sight(60, 12, plain(wrapped, [1, 38]))).toEqual({ kind: "input", tool: "claude", state: "draft", text: `${first}\n${uuid}`, end: true });
+    expect(await sight(60, 12, plain(wrapped, [1, 39]))).toMatchObject({ end: false });
+    expect(await sight(60, 12, plain(wrapped, [0, 5]))).toMatchObject({ end: false });
+    expect(await sight(60, 12, plain([...wrapped, ""], [2, 2]))).toMatchObject({ end: false });
+    expect(await sight(60, 12, plain([`› ${first}`, `  ${uuid} 덧붙임`], [1, 45]))).toMatchObject({ tool: "codex", text: `${first}\n${uuid} 덧붙임` });
+  });
+});

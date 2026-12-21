@@ -108,6 +108,10 @@ export async function runCheck(module: ComputeModule, check: ComputeCheck): Prom
         ? (typeof module.inspectPrompt === "function" ? differs("inspectPrompt(ask)", withoutForm(module.inspectPrompt(view, "ask")), check.ask)
           : "the module has no inspectPrompt()")
         : undefined,
+      check.input !== undefined
+        ? (typeof module.inspectPrompt === "function" ? differs("inspectPrompt(input)", module.inspectPrompt(view, "input"), check.input)
+          : "the module has no inspectPrompt()")
+        : undefined,
     ];
     return problems.find((problem): problem is string => typeof problem === "string");
   } catch (error) {
