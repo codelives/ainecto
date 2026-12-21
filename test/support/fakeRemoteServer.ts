@@ -57,6 +57,10 @@ export class FakeRemoteServer {
   holderOutdated: unknown;
   /** 참이면 mailV1 을 실은 sessions 를 400 INVALID 로 거절한다(옛 모양만 받는 서버 · 설계 «7.1 5»). */
   refuseMail = false;
+  /** PC 가 마지막으로 올린 sessions 본문의 termRulesV1 칸(웹 총괄 생성 사용 의사 · 총괄 웹·resume «5.2»). */
+  termRulesV1: unknown;
+  /** 참이면 termRulesV1 을 실은 sessions 를 400 INVALID 로 거절한다(«5.2» 5). */
+  refuseRules = false;
   /** npm 꼬리표(계약 1절) — 있으면 OPEN poll 응답에 cli 칸으로. */
   cli: Record<string, string> | undefined;
   hangPolls = 0;
@@ -162,6 +166,7 @@ export class FakeRemoteServer {
         this.submitV1 = undefined;
         this.mailV1 = undefined;
         this.holderOutdated = undefined;
+        this.termRulesV1 = undefined;
         reply(201, { linkId: this.linkId, linkToken: this.linkToken,
           limits: { pollHoldSeconds: 1, frameMaxBytes: 1024 * 1024, bodyMaxBytes: this.bodyMaxBytes },
           ...(this.features ? { features: this.features } : {}), ...(this.principal ? { principal: this.principal } : {}) });
@@ -176,7 +181,7 @@ export class FakeRemoteServer {
           reply(this.sessionsError.status, { code: this.sessionsError.code, message: "unavailable" });
           return;
         }
-        if (this.refuseMail && body.mailV1 !== undefined) {
+        if ((this.refuseMail && body.mailV1 !== undefined) || (this.refuseRules && body.termRulesV1 !== undefined)) {
           reply(400, { code: "INVALID", message: "Invalid request body." });
           return;
         }
@@ -184,6 +189,7 @@ export class FakeRemoteServer {
         this.submitV1 = body.submitV1;
         this.mailV1 = body.mailV1;
         this.holderOutdated = body.holderOutdated;
+        this.termRulesV1 = body.termRulesV1;
         reply(200, {});
         return;
       case "poll": {

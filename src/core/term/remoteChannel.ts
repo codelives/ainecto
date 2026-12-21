@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PairedBrowser } from "../pc/pcKeys";
+import { isUuid } from "./paths";
+import { isWebMainTool, WEB_EFFORTS, webOptionsProblem, type WebEffort, type WebMainTool, type WebOptions } from "./webLaunch";
 import {
   channelTranscript,
   deriveChannelSecrets,
@@ -67,7 +69,7 @@ export function answerCodeOf(code: string): AnswerCode {
   return (ANSWER_CODES as readonly string[]).includes(code) ? code as AnswerCode : "TERM_FAILED";
 }
 
-export const COMMAND_KINDS = ["confirm", "input", "key", "resize", "create", "kill", "label", "device", "image", "submit", "mail"] as const;
+export const COMMAND_KINDS = ["confirm", "input", "key", "resize", "create", "create-main", "kill", "label", "device", "image", "submit", "mail"] as const;
 export type CommandKind = (typeof COMMAND_KINDS)[number];
 
 /** poll 의 cmd 항목(A3) — 봉인 밖 평문 칸. kind·session·opId·projectUuid 는 AAD 칸이고, requestId 는 서버 상관 id(봉인 밖). */
@@ -94,6 +96,11 @@ export type ChannelCommand =
   | { kind: "key"; session: string; instance: string; key: string }
   | { kind: "resize"; session: string; instance: string; cols: number; rows: number }
   | { kind: "create"; opId: string; name: string; projectUuid?: string; cwd?: string; command?: string }
+  /**
+   * 웹 표준 선택을 총괄로(총괄 웹·resume «3.1») — 체크한 선택에만. 봉인 본문은 정확히 {@link CREATE_MAIN_KEYS} 안의 칸 · 도구·옵션은 webLaunch 가 검증한다.
+   * 명령·argv·폴더·환경·소유자·재개·첫 입력은 받지 않는다(칸이 있으면 명령이 아니다).
+   */
+  | { kind: "create-main"; opId: string; name: string; projectUuid?: string; tool: WebMainTool; options: WebOptions }
   | { kind: "kill"; opId: string; session: string; instance: string }
   | { kind: "label"; opId: string; session: string; instance: string; label: string }
   /** 기기 관리(approve-new-device §3-4) — 세션 없음 · 답 있음. 무엇을 하는지는 봉인 안에만(서버는 kind 만 본다). */
@@ -468,6 +475,8 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
       return { kind: "create", opId, name, ...(projectUuid ? { projectUuid } : {}), ...(cwd ? { cwd } : {}),
         ...(typeof command === "string" ? { command } : {}) };
     }
+    case "create-main":
+      return createMain(wire, body);
     case "kill":
       return targets(true) ? { kind: "kill", opId: opId!, session: session!, instance: instance! } : undefined;
     case "label": {
@@ -492,6 +501,26 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
       return targets(true) ? { kind: "image", opId: opId!, session: session!, instance: instance!, mime: text(body.mime) ?? "",
         bytes: base64Bytes(body.d) ?? Buffer.alloc(0) } : undefined;
   }
+}
+
+/** 봉인 총괄 생성 본문의 칸 — 필수 opId·name·tool·mode, 선택 projectUuid·model·effort. */
+const CREATE_MAIN_KEYS = ["opId", "name", "tool", "mode", "projectUuid", "model", "effort"];
+
+/**
+ * 봉인 총괄 생성 본문(순수 — 총괄 웹·resume «3.1» 표) — 정의한 칸만 · 이름·opId·프로젝트의 안팎 일치 · opId·프로젝트는 소문자 UUID ·
+ * 도구는 claude·agy · 옵션은 webLaunch 검증. 하나라도 틀리면 명령이 아니다(undefined).
+ */
+function createMain(wire: WireCommand, body: Record<string, unknown>): Extract<ChannelCommand, { kind: "create-main" }> | undefined {
+  if (!Object.keys(body).every((key) => CREATE_MAIN_KEYS.includes(key))) return undefined;
+  const { opId, name, tool, mode, projectUuid, model, effort } = body;
+  if (typeof opId !== "string" || !isUuid(opId) || typeof name !== "string" || name === "" || !isWebMainTool(tool) || typeof mode !== "string") return undefined;
+  if (projectUuid !== undefined && (typeof projectUuid !== "string" || !isUuid(projectUuid))) return undefined;
+  if (wire.session !== name || wire.opId !== opId || wire.projectUuid !== projectUuid) return undefined;
+  if (model !== undefined && typeof model !== "string") return undefined;
+  if (effort !== undefined && !WEB_EFFORTS.some((item) => item === effort)) return undefined;
+  const options: WebOptions = { mode, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort: effort as WebEffort } : {}) };
+  if (webOptionsProblem(tool, options) !== undefined) return undefined;
+  return { kind: "create-main", opId, name, ...(projectUuid !== undefined ? { projectUuid } : {}), tool, options };
 }
 
 /** 봉인 우편 조작 본문(순수 — 계약 D) — 정의한 칸만, 수는 0 이상 정수, 버리기 건수는 1 이상. 선 위 칸 대조는 부르는 쪽(targets)이 이미 했다. */

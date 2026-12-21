@@ -3,13 +3,15 @@ import type { TokenProvider } from "../auth/oauth";
 import { sleep } from "../async/sleep";
 import { createPcHttp, PcCallError, type PcHttp } from "../http/pcHttp";
 import { loadPcKeys } from "../pc/pcKeys";
-import { daemonCaps, openTermClient, resultUnknown, TermAccess, termRequest, type TermClient, type TermScope } from "./client";
+import { daemonCaps, openTermClient, resultUnknown, TermAccess, termRequest, termRequestAfterCaps, type TermClient, type TermScope } from "./client";
 import { DaemonLog } from "./daemonLog";
 import { transcriptUserId } from "./e2e";
 import { TermError } from "./errors";
 import { isUuid, webSessionFolder, type TermPaths } from "./paths";
 import { appliedSize, listedEnded, listedSessions, RETRY_CODE, sessionInstance, type SessionOwner, type TermRequestBody } from "./protocol";
-import { HOLDER_TALK, outdatedHolder, relays, type OutdatedHolder } from "./holderTalk";
+import { agyMainReady, HOLDER_TALK, outdatedHolder, relays, supportsRulesIntent, type OuterCaps, type OutdatedHolder } from "./holderTalk";
+import { RULES_SKIPS, type RulesSkip, type TermRulesInfo } from "./termRules";
+import type { WebMainTool } from "./webLaunch";
 import {
   answerCodeOf,
   ChannelBook,
@@ -27,7 +29,7 @@ import { CALL_TIMEOUT_MS, retryWait } from "./remoteLimits";
 import { endedThatFit, listing, sessionsKey, uploadSessions, type Listing, type WireEnded } from "./remoteSessions";
 import { mailAnswer, mailFailure, readMailResult, type MailResult } from "./mailView";
 import { PC_SESSION_NAME } from "./protocol";
-import { DAEMON_START_ATTEMPTS } from "./limits";
+import { DAEMON_RESPONSE_TIMEOUT_MS, DAEMON_START_ATTEMPTS } from "./limits";
 import { RemoteViewer, type ViewerLink } from "./remoteViewer";
 import { shellLineCommand } from "../os/launch";
 import { ensurePrivateDir } from "../fs/privateFiles";
@@ -95,6 +97,8 @@ export type RemoteLogRecord =
       state?: string; reason?: string; remote?: string; commands?: number; version?: number }
   /** 서버가 우편 칸(mailV1 · mailPending)을 실은 목록을 400 으로 거절했다(05c) — 이 링크 동안 우편 조작을 끄고 옛 모양으로 올린다. */
   | { event: "remote_mail_refused"; linkId: string }
+  /** 서버가 총괄 칸(termRulesV1)을 실은 목록을 거절했다(400 · 목록만으로 413) — 이 링크 동안 웹 총괄 생성을 알리지 않는다(총괄 웹·resume «5.2» 5). */
+  | { event: "remote_rules_refused"; linkId: string; status?: number }
   /** 연결 주체(term 우편함 05a) — 이 링크로 holder 에 소유자를 등록했나 · 못 했으면 이유(종전대로 일반 세션만). 사용자 id 는 남기지 않는다. */
   | { event: "remote_owner"; linkId: string; linked: boolean; subject?: "person" | "agent"; reason?: string; code?: string }
   /** 서버가 링크를 잊어(api 재시작) 같은 PC 로 다시 열었다. */
@@ -250,6 +254,8 @@ interface Link extends ViewerLink {
   holderOutdatedV1: boolean;
   /** 서버가 open 답 features 로 세션 줄 확장(sessionRowV1 — 지금은 줄의 tool 칸)을 안다고 알렸나. 옛 서버면 false. */
   sessionRowV1: boolean;
+  /** 서버가 open 답 features 로 웹 총괄 생성(termRulesV1 — 목록의 termRulesV1 칸·create-main)을 안다고 알렸나. 옛 서버면 false. */
+  termRulesV1: boolean;
   /** open 답의 principal(05a — 이 링크의 인증 주체) 원문. 옛 서버면 undefined. */
   principal: unknown;
 }
@@ -296,9 +302,12 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     if (current) bridges = current.bridges;
     return current;
   };
+  /** 등록한 주체가 사람인가(PC 의 사람 링크 — 웹 총괄은 이때만 · 총괄 웹·resume «3.2» 2). bindOwner 가 정한다. */
+  let person = false;
   /** 이 링크의 주체로 holder 에 등록한다 — 등록되면 다음 목록부터 그 주체의 세션이 bound 로 올라간다(05a). */
   const bindOwner = async (opened: Link): Promise<void> => {
     access.scope = await linkScope(deps, opened);
+    person = access.scope !== undefined && linkOwner(deps.owner, opened.principal, deps.pcId)?.subject === "person";
   };
   try {
     await pruneAtStart(deps);
@@ -330,6 +339,16 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     let holderGen: OutdatedHolder | null | undefined;
     /** 이 링크가 mailV1 을 실은 목록을 400 으로 거절했다 — 이 링크 동안 끈다(같은 실패를 매 poll 되풀이하지 않는다 · 설계 «7.1 5»). */
     let mailRefused = false;
+    /** 지금 바깥·holder 가 웹 총괄 생성을 아는 도구 — null = 모른다 · undefined = 아직 모름(holderMail 과 같은 수명). */
+    let holderRules: WebMainTool[] | null | undefined;
+    /** 이 링크가 termRulesV1 을 실은 목록을 거절했다(400 · 목록만으로 413) — 이 링크 동안 끈다(총괄 웹·resume «5.2» 5). */
+    let rulesRefused = false;
+    /**
+     * 이 링크에 웹 총괄 생성을 쓴다고 알리는 도구(사용 의사 · «5.2» 2) — 서버가 알렸고 · 사람 주체로 등록됐고 · 지금 바깥·holder 가 intent 와
+     * 주체 등록을 다 알고 · 서버가 거절하지 않았을 때만. 설치·로그인 성공까지 뜻하지 않는다 — 만들 때마다 다시 본다.
+     */
+    const rulesOn = (): WebMainTool[] | undefined =>
+      link.termRulesV1 && person && access.scope !== undefined && !rulesRefused && holderRules ? holderRules : undefined;
     /**
      * 이 링크에 웹 우편 조작을 쓴다고 알리나(사용 의사 · 설계 «7.1 1·3») — 서버가 알렸고 · 실제 holder·바깥이 그 op 를 다 알고 · 이 링크의 주체가 holder 에
      * 등록됐고(묶인 세션을 본다) · 서버가 거절하지 않았을 때만. 화면의 우편 칸·우편 명령도 이것이 참일 때만.
@@ -362,11 +381,13 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
           holderSubmit = undefined;
           holderMail = undefined;
           holderGen = undefined;
+          holderRules = undefined;
           return;   // 답한 데몬 없음 — 직전에 올린 목록 그대로(다음 poll·알림 때 다시 본다)
         }
         if (link.submitV1 && holderSubmit === undefined) holderSubmit = await holderSubmits(deps);
         if (link.mailV1 && access.scope !== undefined && holderMail === undefined) holderMail = await holderMails(deps);
         if (link.holderOutdatedV1 && holderGen === undefined) holderGen = await holderGeneration(deps);
+        if (link.termRulesV1 && person && access.scope !== undefined && holderRules === undefined) holderRules = await holderRulesTools(deps);
         // ★서버가 알렸고 지금 holder 도 아는 기능만 이 링크에 쓴다고 알린다(사용 의사) — 첫 open 은 늘 옛 모양이다.
         const submit = link.submitV1 && holderSubmit === true;
         const mail = mailOn();
@@ -375,9 +396,11 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         const sessions = uploadSessions(current.sessions, mail, rows);
         // 옛 holder 세대 안내 — 서버가 알렸을 때만 싣는다(구 서버가 모르는 칸으로 거절하지 않게).
         const outdated = link.holderOutdatedV1 && holderGen ? holderGen : undefined;
-        const key = uploadKey(sessions, submit, mail, outdated, rows);
+        // 웹 총괄 생성 — 세션이 0개여도 싣는다(우편·제출·줄 확장과 독립).
+        const rules = rulesOn();
+        const key = uploadKey(sessions, submit, mail, outdated, rows, rules);
         const base = { linkId: link.linkId, sessions, ...(submit ? { submitV1: true } : {}), ...(mail ? { mailV1: true } : {}),
-          ...(outdated ? { holderOutdated: outdated } : {}), ...(rows ? { sessionRowV1: true } : {}) };
+          ...(outdated ? { holderOutdated: outdated } : {}), ...(rows ? { sessionRowV1: true } : {}), ...(rules ? { termRulesV1: rules } : {}) };
         // 상한 안에 들어가는 앞쪽 끝 기록만 — 나머지는 책에 남아 다음 poll 에 이어서(리뷰 0.16.6 P1-1).
         const ended = current.ended.slice(0, endedThatFit(base, current.ended, bodyMax));
         if (key === uploaded && ended.length === 0) {
@@ -393,8 +416,18 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             bodyMax = error.maxBytes;
             deps.log.write({ event: "remote_body_limit", op: "sessions", maxBytes: error.maxBytes, ended: 0, held: current.ended.length });
           }
+          // 총괄 칸을 실은 목록을 서버가 거절(400 INVALID · 끝 기록 없이 목록만으로 413) — 이 링크의 총괄 칸부터 빼고 한 번 다시 올린다(«5.2» 5).
+          //   우편도 실렸으면 총괄 칸부터 뗀다 — 같은 오류가 남으면 다음 올리기에서 우편 복구가 이어진다.
+          const status = error instanceof PcCallError ? error.status : undefined;
+          const invalid = status === 400 && (error as PcCallError).code === "INVALID";
+          if (rules && (invalid || (status === 413 && ended.length === 0))) {
+            rulesRefused = true;
+            deps.log.write({ event: "remote_rules_refused", linkId: link.linkId, ...(status !== undefined ? { status } : {}) });
+            void syncList();
+            return;
+          }
           // 우편 칸을 실은 목록을 서버가 모양 틀림으로 거절 — 이 링크의 우편 조작을 끄고 옛 모양으로 한 번 다시 올린다(설계 «7.1 5»).
-          if (mail && error instanceof PcCallError && error.status === 400 && error.code === "INVALID") {
+          if (mail && invalid) {
             mailRefused = true;
             deps.log.write({ event: "remote_mail_refused", linkId: link.linkId });
             for (const { viewer } of viewers.values()) viewer.refresh();
@@ -438,6 +471,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         holderSubmit = undefined;   // 바깥이 갈렸다 — holder 말을 다시 묻는다
         holderMail = undefined;
         holderGen = undefined;
+        holderRules = undefined;
         deps.log.write({ event: "remote_list_watch_reconnect" });
         void watchSessions().then(() => syncList());
       });
@@ -649,6 +683,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
       },
       applyWatching,
       mailOn,
+      rulesOn,
     });
     let reopens = 0;
     let attempt = 0;
@@ -683,7 +718,9 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             holderSubmit = undefined;
             holderMail = undefined;
             holderGen = undefined;
+            holderRules = undefined;
             mailRefused = false;
+            rulesRefused = false;
           } catch (reopenError) {
             if (ending) break;
             if (reopenError instanceof PcCallError && reopenError.retryable) continue;
@@ -841,7 +878,8 @@ async function openLink(deps: BridgeDeps, access: TermAccess, generation: number
   await settle(deps, access, current, sent);
   const known = serverFeatures(opened.features);
   return { linkId: opened.linkId, generation, ...limits, submitV1: known.includes("submitV1"), mailV1: known.includes("mailV1"),
-    holderOutdatedV1: known.includes("holderOutdatedV1"), sessionRowV1: known.includes("sessionRowV1"), principal: opened.principal };
+    holderOutdatedV1: known.includes("holderOutdatedV1"), sessionRowV1: known.includes("sessionRowV1"), termRulesV1: known.includes("termRulesV1"),
+    principal: opened.principal };
 }
 
 /** 답한 데몬이 없을 때 여는 목록 — 세션도 끝 기록도 모른다(known: false — 끝 기록은 다루지 않는다). */
@@ -1011,11 +1049,14 @@ interface RunnerHooks {
   applyWatching(): Promise<void>;
   /** 이 링크가 웹 우편 조작을 쓰나(05c — 서버·holder·주체·거절 여부를 모두 본 값). 아니면 우편 명령은 데몬에 넘기지 않는다. */
   mailOn(): boolean;
+  /** 이 링크가 지금 웹 총괄 생성을 알리는 도구(총괄 웹·resume «5.2») — 아니면 create-main 은 데몬에 넘기지 않는다. */
+  rulesOn(): readonly WebMainTool[] | undefined;
 }
 
-/** 명령 하나의 데몬 결과 — 답에 실을 인스턴스(만들기는 새 세션의 것). */
+/** 명령 하나의 데몬 결과 — 답에 실을 인스턴스(만들기는 새 세션의 것) · 총괄 생성이면 holder 가 돌려준 시작문 결과. */
 interface Applied {
   instance?: string;
+  rules?: TermRulesInfo;
 }
 
 /**
@@ -1074,7 +1115,7 @@ class CommandRunner {
         else if (outcome.command.kind === "image") await this.image(wire, outcome.command);
         else if (outcome.command.kind === "submit") await this.submit(wire, outcome.command, polledAt);
         else if (outcome.command.kind === "mail") await this.mail(wire, outcome.command, polledAt);
-        else await this.execute(wire, outcome.command, outcome.browser);
+        else await this.execute(wire, outcome.command, outcome.browser, polledAt);
         return;
     }
   }
@@ -1244,9 +1285,10 @@ class CommandRunner {
     if (raised) this.hooks.refreshChannel(wire.channelId);
   }
 
-  private async execute(wire: WireCommand, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" | "submit" | "mail" }>, browser: ChannelBrowser)
-    : Promise<void> {
-    const session = command.kind === "create" ? command.name : command.session;
+  private async execute(wire: WireCommand, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" | "submit" | "mail" }>, browser: ChannelBrowser,
+    polledAt: number): Promise<void> {
+    const creating = command.kind === "create" || command.kind === "create-main";
+    const session = creating ? command.name : command.session;
     const opId = "opId" in command ? command.opId : undefined;
     this.deps.log.write({ event: "remote_command", type: command.kind, channelId: wire.channelId, n: wire.n, session,
       ...(opId ? { opId } : {}), ...(wire.requestId ? { requestId: wire.requestId } : {}),
@@ -1256,18 +1298,18 @@ class CommandRunner {
     if (this.remote() !== "on") {
       // ★이중 거절 — 서버가 먼저 막지만 PC 도 원격이 꺼졌으면 하지 않는다.
       failure = { code: "REMOTE_OFF", message: "Terminals from the web are turned off on this PC." };
-    } else if (this.hooks.refuses(session, command.kind === "create")) {
+    } else if (this.hooks.refuses(session, creating)) {
       failure = { code: "TERM_NO_SESSION", message: `No session named "${session}".` };
     } else {
       try {
-        applied = await this.apply(wire.channelId, command);
+        applied = await this.apply(wire, command, polledAt);
       } catch (error) {
         failure = { code: errorCode(error), message: error instanceof Error ? error.message : String(error) };
         // ★코드만 — 원문(경로 등)은 봉인 답의 detail 에만(§11-5). 원인은 데몬 로그의 응답 줄에 있다.
         this.deps.log.write({ event: "remote_daemon_error", op: command.kind, session, code: failure.code });
       }
     }
-    const crud = command.kind === "create" || command.kind === "kill" || command.kind === "label";
+    const crud = creating || command.kind === "kill" || command.kind === "label";
     // ★명령 한 건의 실패는 그 명령의 결과일 뿐 — 채널을 닫지 않는다(0.21.6 · Ryan 12-20: 휠 한 번의 거절로 채널이 닫혀 «실행됐는지 모르는 입력
     //   7건»이 떴다). 닫는 것은 채널로 더 할 일이 없을 때뿐 — 원격이 꺼졌거나(REMOTE_OFF) 웹이 겨눈 세션이 바뀌었다(SESSION_REPLACED · 웹이 다시 연다).
     const code = crud ? undefined : failure?.code;
@@ -1276,10 +1318,10 @@ class CommandRunner {
       await this.hooks.closeChannel(wire.channelId, code, browser);
       return;
     }
-    if (command.kind === "create" && !failure) {
-      // 데몬이 실제로 만든 뒤에만(§11-7) — 첫 명령이 있으면 «명령 시작», 없으면 «새 셸». 명령 원문·폴더는 싣지 않는다.
-      void this.deps.notifier.notify({ kind: command.command !== undefined && command.command.trim() !== "" ? "command" : "shell",
-        keyId: browser.keyId, browserName: browser.name });
+    if (creating && !failure) {
+      // 데몬이 실제로 만든 뒤에만(§11-7) — 첫 명령이 있으면(총괄 생성은 늘 도구) «명령 시작», 없으면 «새 셸». 명령 원문·폴더는 싣지 않는다.
+      const started = command.kind === "create-main" || (command.command !== undefined && command.command.trim() !== "");
+      void this.deps.notifier.notify({ kind: started ? "command" : "shell", keyId: browser.keyId, browserName: browser.name });
     }
     // 만들기·끄기·label 의 결과를 모르면(데몬이 답 전에 끊김·시간 초과) 거절로 답하지 않는다 — 웹이 다시 보내 두 번 실행되지 않게
     // (설계 4절 규칙 3 · 실제 거절 답만 확정 거절). 웹은 답 기한으로 «결과 미확정»을 본다.
@@ -1292,11 +1334,15 @@ class CommandRunner {
     if (raised) this.hooks.refreshChannel(wire.channelId);
   }
 
-  /** CRUD 답 — 봉인 본문 {opId, kind, session?, instance?, ok, detail?} · 바깥 code 는 허용 목록만(A7). 봉인을 못 하면 채널을 닫고 false. */
-  private async answer(wire: WireCommand, command: Extract<ChannelCommand, { kind: "create" | "kill" | "label" }>, applied: Applied,
+  /**
+   * CRUD 답 — 봉인 본문 {opId, kind, session?, instance?, ok, detail?} · 총괄 생성 성공이면 result {rules}(holder 의 시작문 결과 — 명령·환경·원문 없음).
+   * 바깥 code 는 허용 목록만(A7). 봉인을 못 하면 채널을 닫고 false.
+   */
+  private async answer(wire: WireCommand, command: Extract<ChannelCommand, { kind: "create" | "create-main" | "kill" | "label" }>, applied: Applied,
     failure: { code: string; message: string } | undefined): Promise<boolean> {
-    const session = command.kind === "create" ? command.name : command.session;
-    const projectUuid = command.kind === "create" ? command.projectUuid : undefined;
+    const creating = command.kind === "create" || command.kind === "create-main";
+    const session = creating ? command.name : command.session;
+    const projectUuid = creating ? command.projectUuid : undefined;
     let box: { n: number; c: string };
     try {
       box = await this.book.seal(wire.channelId, { kind: "answer", session, opId: command.opId, ...(projectUuid ? { projectUuid } : {}) }, {
@@ -1306,6 +1352,7 @@ class CommandRunner {
         ...(applied.instance ? { instance: applied.instance } : {}),
         ok: failure === undefined,
         ...(failure ? { detail: `${failure.code}: ${failure.message}` } : {}),
+        ...(command.kind === "create-main" && !failure && applied.rules ? { result: { rules: applied.rules } } : {}),
       });
     } catch (error) {
       const reason = error instanceof ChannelSealError && error.reason !== "CHANNEL_GONE" ? error.reason : "COMMAND_FAILED";
@@ -1335,7 +1382,9 @@ class CommandRunner {
    * 명령 하나를 데몬에 — ★세션을 겨누는 명령은 인스턴스를 싣는다. 비교는 데몬이 적용하는 자리에서(§14-6 4 — 여기서 미리 보지 않는다).
    * 데몬 응답에 인스턴스가 없으면 옛 데몬이다(검사를 하지 않았다) — 실패로 친다.
    */
-  private async apply(channelId: string, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" | "submit" | "mail" }>): Promise<Applied> {
+  private async apply(wire: WireCommand, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" | "submit" | "mail" }>,
+    polledAt: number): Promise<Applied> {
+    const channelId = wire.channelId;
     switch (command.kind) {
       case "input": {
         const key = `${channelId}\u0000${command.session}`;
@@ -1361,41 +1410,40 @@ class CommandRunner {
         this.hooks.resized(command.session, applied);
         return instance;
       }
-      case "create": {
-        // 폴더를 주면 그대로(절대 만들거나 지우지 않는다) · 비면 세션 폴더를 만들고, 거절되면 방금 만든 것만 지운다.
-        // 프로젝트 꼬리표는 폴더를 주든 말든 같은 검사(isUuid)를 지나야 데몬에 간다.
-        const project = command.projectUuid;
-        if (project !== undefined && !isUuid(project)) {
-          throw new TermError("TERM_BAD_REQUEST", `The project "${project}" is not a UUID, so the session was not made.`);
+      case "create":
+        return await this.created(command, command.cwd, (cwd, project) => this.control.request({
+          op: "new",
+          name: command.name,
+          cwd,
+          command: command.command === undefined ? null : shellLineCommand(command.command, this.deps.sessionEnv),
+          env: this.deps.sessionEnv,
+          ...(project !== undefined ? { project } : {}),
+          kind: "user",   // 웹이 만드는 세션도 사람의 세션(리뷰 0.16.6 P1-4)
+        }));
+      case "create-main": {
+        // ★만들 때마다 다시 본다(«5.2» 4) — 이 링크가 지금 그 도구를 알리고, 기한·요청 id 가 있고 아직 안 지났을 때만. 기한은 웹이 기다리는 끝과
+        //   데몬 응답 기한 중 빠른 쪽(holder 도 이 기한으로 시작 직전을 본다).
+        if (!this.hooks.rulesOn()?.includes(command.tool)) {
+          throw new TermError("TERM_BAD_REQUEST", `This PC does not offer coordinator rules for ${command.tool} right now; no session was started.`);
         }
-        let cwd = command.cwd;
-        let made: string | undefined;
-        if (cwd === undefined) {
-          const fresh = await this.sessionFolder(project, command.opId);
-          cwd = fresh.folder;
-          if (fresh.made) made = fresh.folder;
+        const deadline = wire.answerMs === undefined ? undefined : Math.min(polledAt + wire.answerMs, Date.now() + DAEMON_RESPONSE_TIMEOUT_MS);
+        if (!wire.requestId || deadline === undefined || Date.now() >= deadline) {
+          throw new TermError("TERM_BAD_REQUEST", "The web already stopped waiting for this request (or sent no deadline); no session was started.");
         }
-        let created: unknown;
-        try {
-          created = await this.control.request({
-            op: "new",
-            name: command.name,
-            cwd,
-            command: command.command === undefined ? null : shellLineCommand(command.command, this.deps.sessionEnv),
-            env: this.deps.sessionEnv,
-            ...(project !== undefined ? { project } : {}),
-            kind: "user",   // 웹이 만드는 세션도 사람의 세션(리뷰 0.16.6 P1-4)
+        const applied = await this.created(command, undefined, async (cwd, project) => {
+          // ★같은 연결에서 caps 를 읽고 그 holder 에 고정한다 · 자동 재전송 없음(연결이 바뀌면 결과 미확정 — 다시 보내지 않는다).
+          const result = await termRequestAfterCaps(this.deps.paths, this.control.connect(), (caps) => {
+            if (!caps || !webMainReady(caps) || (command.tool === "agy" && !agyMainReady(caps))) {
+              throw new TermError("TERM_BAD_REQUEST", "This PC's term service changed and no longer offers coordinator rules; no session was started.");
+            }
+            return { op: "rules-new", holder: caps.holder, name: command.name, cwd, tool: command.tool, env: this.deps.sessionEnv,
+              ...(project !== undefined ? { project } : {}), deadline, intent: { kind: "web", ...command.options } };
           });
-        } catch (error) {
-          // 결과를 모르면 지우지 않는다 — 그 폴더에서 세션이 이미 돌고 있을 수 있다(설계 4절 규칙 3).
-          if (made && !(error instanceof TermError && resultUnknown(error.code))) await this.dropSessionFolder(command.opId, made);
-          throw error;
-        }
-        if (project !== undefined && createdProject(created) !== project) {
-          this.deps.log.write({ event: "remote_create_project_dropped", opId: command.opId, session: command.name });
-        }
-        const instance = sessionInstance(created);
-        return instance ? { instance } : {};
+          if (!result.daemon) throw new TermError("TERM_DAEMON_GONE", "No term daemon is running.");
+          return result.data;
+        });
+        if (!applied.rules) throw new TermError("TERM_DAEMON_NO_RESPONSE", "The term holder did not say whether the coordinator rules were added.");
+        return applied;
       }
       case "kill": {
         const instance = checked(await this.control.request({ op: "kill", name: command.session, instance: command.instance }));
@@ -1409,6 +1457,39 @@ class CommandRunner {
         return checked(result.data);
       }
     }
+  }
+
+  /**
+   * 만들기 한 벌(create·create-main) — 폴더를 주면 그대로(절대 만들거나 지우지 않는다) · 비면 세션 폴더를 만들고, 거절되면 방금 만든 것만 지운다.
+   * 프로젝트 꼬리표는 폴더를 주든 말든 같은 검사(isUuid)를 지나야 데몬에 간다. 결과를 모르면 폴더를 남긴다(설계 4절 규칙 3).
+   */
+  private async created(command: { opId: string; name: string; projectUuid?: string }, given: string | undefined,
+    send: (cwd: string, project: string | undefined) => Promise<unknown>): Promise<Applied> {
+    const project = command.projectUuid;
+    if (project !== undefined && !isUuid(project)) {
+      throw new TermError("TERM_BAD_REQUEST", `The project "${project}" is not a UUID, so the session was not made.`);
+    }
+    let cwd = given;
+    let made: string | undefined;
+    if (cwd === undefined) {
+      const fresh = await this.sessionFolder(project, command.opId);
+      cwd = fresh.folder;
+      if (fresh.made) made = fresh.folder;
+    }
+    let created: unknown;
+    try {
+      created = await send(cwd, project);
+    } catch (error) {
+      // 결과를 모르면 지우지 않는다 — 그 폴더에서 세션이 이미 돌고 있을 수 있다(설계 4절 규칙 3).
+      if (made && !(error instanceof TermError && resultUnknown(error.code))) await this.dropSessionFolder(command.opId, made);
+      throw error;
+    }
+    if (project !== undefined && createdProject(created) !== project) {
+      this.deps.log.write({ event: "remote_create_project_dropped", opId: command.opId, session: command.name });
+    }
+    const instance = sessionInstance(created);
+    const rules = createdRules(created);
+    return { ...(instance ? { instance } : {}), ...(rules ? { rules } : {}) };
   }
 
   private forgetSession(session: string): void {
@@ -1436,6 +1517,20 @@ class CommandRunner {
       this.deps.log.write({ event: "remote_session_folder_kept", opId, code: errorCode(error) });
     }
   }
+}
+
+/** 총괄 생성 응답의 시작문 결과 — 웹이 받는 두 모양(main·system·applied / plain·applied false·사유)일 때만. 아니면 undefined. 순수 함수. */
+function createdRules(data: unknown): TermRulesInfo | undefined {
+  const rules = data && typeof data === "object" ? (data as { rules?: unknown }).rules : undefined;
+  if (!rules || typeof rules !== "object") return undefined;
+  const value = rules as Record<string, unknown>;
+  if (value.role === "main" && value.channel === "system" && value.applied === true && typeof value.version === "number") {
+    return { role: "main", channel: "system", version: value.version, applied: true };
+  }
+  if (value.role === "plain" && value.applied === false && typeof value.reason === "string" && (RULES_SKIPS as readonly string[]).includes(value.reason)) {
+    return { role: "plain", applied: false, reason: value.reason as RulesSkip };
+  }
+  return undefined;
 }
 
 /** 세션을 겨눈 데몬 응답의 인스턴스 — 없으면 옛 데몬(인스턴스 검사를 하지 않았다)이라 실패. */
@@ -1521,9 +1616,9 @@ function serverFeatures(value: unknown): string[] {
 }
 
 /** 올린 목록의 열쇠 — ★실제 보낸 모양(세션 + 사용 의사 칸)으로 견준다(설계 «7 연동 순서» 3). 순수 함수. */
-function uploadKey(sessions: Listing["sessions"], submit: boolean, mail: boolean, outdated?: OutdatedHolder, rows = false): string {
+function uploadKey(sessions: Listing["sessions"], submit: boolean, mail: boolean, outdated?: OutdatedHolder, rows = false, rules?: readonly string[]): string {
   return `${sessionsKey(sessions)}${submit ? "\u0000submitV1" : ""}${mail ? "\u0000mailV1" : ""}${outdated ? `\u0000holderOutdated:${outdated.holderVersion}` : ""}`
-    + (rows ? "\u0000sessionRowV1" : "");
+    + (rows ? "\u0000sessionRowV1" : "") + (rules ? `\u0000termRulesV1:${rules.join(",")}` : "");
 }
 
 /** 지금 holder 가 웹 사용자 제출(op submit)을 아나 — 바깥의 caps.talk(holder 말). 데몬이 없거나 옛 구조·못 물으면 false(남기고). */
@@ -1564,6 +1659,27 @@ async function holderMails(deps: BridgeDeps): Promise<boolean> {
     daemonFailed(deps, "caps", undefined, error);
     return false;
   }
+}
+
+/**
+ * 지금 바깥·holder 가 웹 총괄 생성을 아는 도구(총괄 웹·resume «5.1» 표) — 양쪽 말의 rules-new.intent(07 포함) + 양쪽 remote-link·remote-join 의
+ * 모든 칸. agy 는 agyMainReady 까지. 하나라도 없으면 null. 판 번호로 짐작하지 않는다.
+ */
+async function holderRulesTools(deps: BridgeDeps): Promise<WebMainTool[] | null> {
+  try {
+    const answer = await daemonCaps(deps.paths);
+    const caps = answer.daemon ? answer.caps : undefined;
+    return caps !== undefined && webMainReady(caps) ? ["claude", ...(agyMainReady(caps) ? ["agy" as const] : [])] : null;
+  } catch (error) {
+    daemonFailed(deps, "caps", undefined, error);
+    return null;
+  }
+}
+
+/** 이 조합이 웹 총괄 생성을 받나 — 목록 광고와 만들 때의 재확인이 같은 판정을 쓴다. 순수 함수. */
+function webMainReady(caps: OuterCaps): boolean {
+  const knows = (talk: Record<string, string[]> | undefined, op: string): boolean => HOLDER_TALK[op]!.every((field) => talk?.[op]?.includes(field) === true);
+  return supportsRulesIntent(caps) && ["remote-link", "remote-join"].every((op) => knows(caps.talk, op) && knows(caps.outerTalk, op));
 }
 
 /** 웹 사용자 제출의 결과(term 우편함 03) — written · not-sent(쓰기 전 거절 확정) · partial(본문만) · unknown(썼는지 모름). */

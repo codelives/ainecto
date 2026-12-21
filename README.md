@@ -232,6 +232,12 @@ ainecto term restore                              # after a reboot: start again 
   for the life of the session.
 - Inside a session, `AINECTO_TERM_SESSION` holds its name. A name does not change; renaming on the web
   changes only the name you see (`term ls` shows it as the label).
+- Coordinator: `-- claude` or `-- agy` alone, typed in your own terminal, starts a coordinator that can start
+  worker sessions (see `ainecto term rules show --role main`). `-- claude --resume <conversation-uuid>` (the full
+  lowercase UUID of a Claude conversation you already closed) reopens it as a coordinator; Claude then rebuilds
+  its system prompt on every request, so text only an earlier run added may not stay. `--no-rules`, any other
+  arguments, or starting it inside a term session keep the tool as it is. On the web, a new Claude Code or
+  Antigravity session starts as a coordinator when this PC supports it and the coordinator rules option stays on.
 - `restore` starts again each session that was running (name, folder, command) with the environment of the
   shell you run it from. It does not bring back what the programs had in memory, and nothing restarts on its
   own after a reboot. A session that exits by itself is forgotten; `kill` and `kill-server` forget theirs.

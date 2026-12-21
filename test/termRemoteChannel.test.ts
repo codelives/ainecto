@@ -175,6 +175,39 @@ describe("E2E 채널 장부 — hello·confirm·순서·봉인", () => {
     expect(sealedCommand({ channelId: "c", n: 0, c: "x", kind: "confirm" }, new Uint8Array([0xff]))).toBeUndefined();
   });
 
+  it("총괄 생성(총괄 웹·resume «3.1») — 정의한 칸만 · 이름·opId·프로젝트 안팎 일치 · UUID · 도구·옵션 검증 · 하나라도 틀리면 명령이 아니다", () => {
+    const plain = (value: unknown): Uint8Array => new TextEncoder().encode(JSON.stringify(value));
+    const P = "0f088a0f-44e8-4ded-9287-39c063c919be";
+    const wire = (meta: Partial<WireCommand> = {}) => ({ channelId: "c", n: 1, c: "x", kind: "create-main" as const, session: "lead", opId: OP, ...meta });
+    const body = { opId: OP, name: "lead", tool: "claude", mode: "manual", effort: "high" };
+    expect(sealedCommand(wire(), plain(body))).toEqual({ kind: "create-main", opId: OP, name: "lead", tool: "claude", options: { mode: "manual", effort: "high" } });
+    expect(sealedCommand(wire({ projectUuid: P }), plain({ ...body, projectUuid: P, tool: "agy", mode: "acceptEdits", model: "gemini-3.1-pro" })))
+      .toEqual({ kind: "create-main", opId: OP, name: "lead", projectUuid: P, tool: "agy", options: { mode: "acceptEdits", model: "gemini-3.1-pro", effort: "high" } });
+    for (const [meta, value] of [
+      [{}, { ...body, command: "claude" }],
+      [{}, { ...body, argv: ["claude"] }],
+      [{}, { ...body, cwd: "/" }],
+      [{}, { ...body, env: {} }],
+      [{}, { ...body, owner: {} }],
+      [{}, { ...body, resume: P }],
+      [{}, { ...body, prompt: "hi" }],
+      [{}, { ...body, name: "other" }],
+      [{ opId: P }, body],
+      [{}, { ...body, projectUuid: P }],
+      [{ projectUuid: P }, body],
+      [{ session: "lead", opId: "not-a-uuid" }, { ...body, opId: "not-a-uuid" }],
+      [{ projectUuid: "P" }, { ...body, projectUuid: "P" }],
+      [{}, { ...body, tool: "codex" }],
+      [{}, { ...body, tool: "agy", mode: "manual" }],
+      [{}, { ...body, mode: undefined }],
+      [{}, { ...body, model: "-rf" }],
+      [{}, { ...body, model: 7 }],
+      [{}, { ...body, effort: "huge" }],
+    ] as const) {
+      expect({ meta, value, command: sealedCommand(wire(meta as Partial<WireCommand>), plain(value)) }).toEqual({ meta, value, command: undefined });
+    }
+  });
+
   it("사용자 제출(term 우편함 03) — 선 위 session·opId 가 본문과 같아야(kill 규칙) · 조각은 빈 글 없는 글 배열(빈 배열 = Enter 한 번) · 모양이 틀리면 거절", () => {
     const plain = (value: unknown): Uint8Array => new TextEncoder().encode(JSON.stringify(value));
     const wire = { channelId: "c", n: 1, c: "x", kind: "submit" as const, session: "w", opId: OP };

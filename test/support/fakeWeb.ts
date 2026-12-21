@@ -132,6 +132,17 @@ export class WebChannel {
     return { opId, requestId, meta };
   }
 
+  /** 웹 표준 선택을 총괄로(총괄 웹·resume «3.1») — 선 위는 create 와 같고 봉인 본문은 {opId,name,tool,mode,model?,effort?,projectUuid?}. */
+  async createMain(body: { name: string; tool: string; mode: string; model?: string; effort?: string; projectUuid?: string } & Record<string, unknown>,
+    options: { answerMs?: number } = { answerMs: 30_000 }): Promise<Crud> {
+    const opId = randomUUID();
+    const requestId = randomUUID();
+    const meta = { session: body.name, opId, ...(body.projectUuid ? { projectUuid: body.projectUuid } : {}) };
+    const sealed = await this.channel.seal("create-main", { opId, ...body }, meta);
+    this.fake.push({ type: "cmd", channelId: this.id, ...sealed, requestId, ...(options.answerMs !== undefined ? { answerMs: options.answerMs } : {}) });
+    return { opId, requestId, meta };
+  }
+
   async kill(session: string, instance: string): Promise<Crud> {
     const opId = randomUUID();
     const requestId = randomUUID();
