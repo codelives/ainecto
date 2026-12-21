@@ -294,6 +294,21 @@ describe("term input queue — 사용자 제출 한 건(우편함 03)", () => {
     await done;
   });
 
+  it("보류한 안내의 Enter(reflect) — 본문이 없어도 직전 사용자 쓰기의 반영 대기가 끝난 뒤에 검사하고 쓴다", async () => {
+    const r = rig();
+    void r.user("k", false);
+    let checked = 0;
+    const done = r.queue.submit({ bytes: 1, settle: true, submit: true, reflect: true, source: {}, valid: () => true, check: () => void (checked += 1),
+      write: () => r.writes.push("\r") });
+    await r.settle();
+    expect(checked).toBe(0);
+    await vi.advanceTimersByTimeAsync(INPUT_REFLECT_WAIT_MS);
+    await r.settle();
+    await done;
+    expect(checked).toBe(1);
+    expect(r.writes).toEqual(["k", "\r"]);
+  });
+
   it("미확정 — 본문 쓰기가 던지면 TERM_SUBMIT_UNKNOWN(이미 들어갔을 수 있다 · Enter 0 · 다시 쓰지 않음)", async () => {
     const r = rig();
     const done = r.queue.submit({

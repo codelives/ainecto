@@ -1,6 +1,6 @@
 // 시험용 «도구»(term 우편함 07c) — claude·codex·agy 자리에 놓는 node 전경 프로그램(셸이 아니다). OSC 7501 로 idle 을 알린다.
 // 실행 인자는 $HOME/agent-<세션>.args 에 JSON 한 줄, 받은 바이트는 $HOME/agent-<세션>.in 에 그대로 덧붙인다(세션 이름 = AINECTO_TERM_SESSION).
-// 붙여넣기(ESC[200~ … ESC[201~) 뒤 Enter 면 working → idle 을 알린다. 붙여넣기 밖에서 친 한 줄(끝 CR)은 /bin/sh -c 로 자식에서 실행한다 —
+// 입력칸 하나를 그린다(아래). 붙여넣기(ESC[200~ … ESC[201~) 뒤 Enter 면 working → idle 을 알린다. 붙여넣기 밖에서 친 한 줄(끝 CR)은 /bin/sh -c 로 자식에서 실행한다 —
 // 세션 안 계보에서 07 요청을 보내는 자리(총괄·작업자의 명령). 승인창·모델은 없다.
 // 우편 도구(총괄 자동 수신) — 실행 인자의 MCP 서버(Claude --mcp-config · Codex -c mcp_servers.*)를 도구처럼 자식으로 띄워 두고,
 // 친 줄이 `@mcp <결과 파일> <인자 파일>` 이면 그 서버의 mail_exchange 를 한 번 불러 결과를 파일에 쓴다. `--help` 에는 --no-daemon 을 선언한다.
@@ -49,21 +49,61 @@ if (server) {
     .then((message) => writeFileSync(file("tools"), JSON.stringify(message.result.tools.map((tool) => tool.name))));
 }
 
+/**
+ * 입력칸 — 두 가로줄 사이 `❯ `(Codex 는 `› `)와 친 글, 커서는 글 끝. 화면 폭에서 접고 이어진 줄은 두 칸 들인다. Ctrl-U 는 칸을 비우고 백스페이스는 한 글자 지운다.
+ * 변형은 $HOME/agent-<세션>.mode 한 단어(그때그때 읽는다) — stuck: 붙인 줄의 Enter 를 무시 · ask: 붙이면 0.9초 동안 blocked · working: 제출 뒤 working 에 머묾.
+ */
+const mark = args.some((arg) => arg.startsWith("mcp_servers.")) ? "›" : "❯";
+let typed = "";
+let pasted = false;
+const mode = () => {
+  try {
+    return readFileSync(file("mode"), "utf8").trim();
+  } catch {
+    return "";
+  }
+};
+function draw() {
+  const cols = process.stdout.columns ?? 80;
+  const width = cols - 3;
+  const rows = [];
+  const shown = [...typed];
+  do rows.push(shown.splice(0, width).join("")); while (shown.length > 0);
+  const rule = "─".repeat(cols);
+  const body = rows.map((row, index) => `${index === 0 ? `${mark} ` : "  "}${row}`);
+  process.stdout.write(`\x1b[H\x1b[2J${[rule, ...body, rule].join("\r\n")}\x1b[${rows.length + 1};${rows.at(-1).length + 3}H`);
+}
+
 process.stdin.setRawMode(true);
-let pending = "";
+process.stdout.write("\x1b[?2004h");
+process.stdout.on("resize", draw);
 process.stdin.on("data", (chunk) => {
   const text = chunk.toString("utf8");
   appendFileSync(file("in"), text);
-  pending += text;
-  if (!pending.endsWith("\r")) return;
-  const line = pending;
-  pending = "";
-  if (line.includes("\x1b[200~")) {
-    report("working");
-    report("idle");
+  const submit = text.endsWith("\r");
+  if (text.includes("\x1b[200~")) pasted = true;
+  for (const char of text.replace(/\x1b\[20[01]~/g, "").replace(/\r$/, "")) {
+    typed = char === "\x15" ? "" : char === "\x7f" ? typed.slice(0, -1) : typed + char;
+  }
+  if (typed === "" && !submit) pasted = false;
+  if (!submit || (pasted && mode() === "stuck")) {
+    draw();
+    if (pasted && !submit && mode() === "ask") {
+      report("blocked");
+      setTimeout(() => report("idle"), 900);
+    }
     return;
   }
-  const tool = /^@mcp (\S+) (\S+)\r$/.exec(line);
+  const [line, paste] = [typed, pasted];
+  typed = "";
+  pasted = false;
+  draw();
+  if (paste) {
+    report("working");
+    if (mode() !== "working") report("idle");
+    return;
+  }
+  const tool = /^@mcp (\S+) (\S+)$/.exec(line);
   if (tool) {
     void request("tools/call", { name: "mail_exchange", arguments: JSON.parse(readFileSync(tool[2], "utf8")) }).then((message) => {
       writeFileSync(`${tool[1]}.tmp`, JSON.stringify(message.result));
@@ -72,10 +112,11 @@ process.stdin.on("data", (chunk) => {
     return;
   }
   try {
-    execFileSync("/bin/sh", ["-c", line.slice(0, -1)], { stdio: "ignore" });
+    execFileSync("/bin/sh", ["-c", line], { stdio: "ignore" });
   } catch {
     // 명령의 실패는 그 명령의 결과 파일이 말한다.
   }
   report("idle");
 });
+draw();
 report("idle");

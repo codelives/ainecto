@@ -49,6 +49,8 @@ export interface UserInput {
    * 다 그린 뒤 inspect·check·move 를 다시 거친다. undefined 면 본문(write)으로 간다. 던지면 쓰지 않는다(이동을 쓴 뒤면 partial).
    */
   move?(): (() => void) | undefined;
+  /** 본문 없는 쓰기도 직전 사용자 쓰기의 반영 대기가 끝난 뒤에 본다(보류한 자동 안내의 Enter — 방금 친 키가 화면에 오기 전의 칸을 보지 않게). */
+  reflect?: true;
   /** 웹 사용자 제출(빈 제출 포함) — 쓰기가 던지면 unknown 으로 끝낸다(Enter 한 번도 이미 들어갔을 수 있다). */
   submit?: true;
   /** PTY 에 쓴다(동기). 던지면 그 건만 실패한다. */
@@ -176,7 +178,7 @@ export class InputQueue {
         // 기다리는 동안 취소됐다(세션 끝·입력원 끊김) — 이미 거절했고 다음 건이 돌고 있을 수 있다.
         if (this.running !== next) return;
         // 본문이 있는 제출 — 직전 사용자 쓰기가 아직 반영 대기 안이면 남은 만큼 기다렸다가 다시 다 그린 뒤 본다.
-        const left = next.input.enter ? this.lastWriteAt + INPUT_REFLECT_WAIT_MS - performance.now() : 0;
+        const left = next.input.enter || next.input.reflect ? this.lastWriteAt + INPUT_REFLECT_WAIT_MS - performance.now() : 0;
         if (left > 0) {
           await new Promise<void>((resolve) => setTimeout(resolve, left));
           if (this.running !== next) return;

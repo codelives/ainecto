@@ -15,6 +15,7 @@ import { pasteBytes } from "./keys";
 import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_REFLECT_WAIT_MS } from "./limits";
 import { Mailbox, type InsertResult } from "./mailbox";
 import type { MailSetup } from "./mailLaunch";
+import { pointerSight, type NoticeHold, type NoticeOutcome, type Pointer, type PointerSight } from "./mailPointer";
 import { mailView, type MailView } from "./mailView";
 import { ProgramStatus, type AgentState } from "./programStatus";
 import { isAskSight, type AskSight } from "./promptBox";
@@ -22,7 +23,7 @@ import type { SessionRole } from "./caller";
 import type { SessionKind, SessionOwner, TermEvent } from "./protocol";
 import { toolInFront, toolOfExe, type TermAgentTool, type TermRulesInfo } from "./termRules";
 import { QueryFilter, type BoundaryEvent } from "./queryFilter";
-import { FULL_TERMINAL_RESET, trackScreenFlags, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
+import { FULL_TERMINAL_RESET, isInputSight, trackScreenFlags, type InputSight, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
 
 /**
  * 세션 안 환경변수 — 에이전트가 «내가 누구인가»를 안다(설계 1-1 `identify` 행). 이름은 세션 수명 동안 바뀌지 않으므로
@@ -177,6 +178,8 @@ export class TermSession {
   private identity: Promise<ReporterIdentity> | undefined;
   /** 차단·상태 상실을 본 횟수 — 넣기가 확인을 시작한 때·본문을 쓴 때의 값과 다르면 그 사이 한 번이라도 봤다(지금 풀렸어도 거절). */
   private trouble = 0;
+  /** Enter·줄바꿈이 든 쓰기의 누계({@link enterCount}). */
+  private enters = 0;
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
   private readonly headlessAnswers: boolean[] = [];
   private exited = false;
@@ -475,48 +478,180 @@ export class TermSession {
    */
   submitAgentInput(line: string, origin: InputOrigin, hold?: AgentInputHold): Promise<void> {
     const body = pasteBytes(line, true);
-    /** 본문 직전에 읽은 보고 세대의 신원 — Enter 직전에도 이것과 비교한다(그 사이 다른 프로그램이 보고해도 바꾸지 않는다). */
+    const front = this.agentFront();
+    return this.queue.submit({
+      ...origin,
+      bytes: Buffer.byteLength(body, "utf8"),
+      settle: true,
+      submit: true,
+      inspect: front.pin,
+      check: () => {
+        hold?.check();
+        front.verify();
+      },
+      write: () => {
+        hold?.written();
+        front.mark();
+        this.writePty(body);
+      },
+      enter: {
+        inspect: front.look,
+        check: () => {
+          hold?.enter?.();
+          front.verify();
+        },
+        write: () => this.writeEnter(),
+      },
+    });
+  }
+
+  /**
+   * 넣기 한 건의 두 확인(05 «5.2» — 전경의 그 에이전트 · 차단 없음). pin = 보고 세대의 신원과 전경을 읽는다(본문 직전), look = 전경만 다시 읽는다 — 그 사이
+   * 다른 프로그램이 보고해도 신원은 바꾸지 않는다. mark = 지금부터의 차단·상실을 센다. verify = 최신 상태로 동기 판정(아니면 던진다).
+   */
+  private agentFront(): { pin(): Promise<void>; look(): Promise<void>; mark(): void; verify(): void } {
     let identity: ReporterIdentity | undefined;
     let now: Sight | undefined;
     let since = this.trouble;
     const look = async (): Promise<void> => {
       now = foregroundOf(await this.foreground(this.pty.pid), this.pty.pid);
     };
-    const verify = (): void => {
-      if (!now) throw new TermError("TERM_AGENT_NOT_FRONT", "the program in front was not checked; nothing more was typed.");
-      const verdict = evaluateAgentInput({ identity, now, ...(this.spec.command === null ? { shellRoot: this.pty.pid } : {}),
-        ...(this.spec.launch !== undefined ? { launchRoot: this.pty.pid } : {}),
-        state: this.status.agentState(), lost: this.status.lost(), troubled: this.trouble !== since, ended: this.exited });
-      if (!verdict.ok) throw new TermError(verdict.code, `${verdict.why}; nothing more was typed.`);
-    };
-    return this.queue.submit({
-      ...origin,
-      bytes: Buffer.byteLength(body, "utf8"),
-      settle: true,
-      submit: true,
-      inspect: async () => {
+    return {
+      look,
+      pin: async () => {
         since = this.trouble;
         identity = await this.identity;
         await look();
       },
+      mark: () => {
+        since = this.trouble;
+      },
+      verify: () => {
+        if (!now) throw new TermError("TERM_AGENT_NOT_FRONT", "the program in front was not checked; nothing more was typed.");
+        const verdict = evaluateAgentInput({ identity, now, ...(this.spec.command === null ? { shellRoot: this.pty.pid } : {}),
+          ...(this.spec.launch !== undefined ? { launchRoot: this.pty.pid } : {}),
+          state: this.status.agentState(), lost: this.status.lost(), troubled: this.trouble !== since, ended: this.exited });
+        if (!verdict.ok) throw new TermError(verdict.code, `${verdict.why}; nothing more was typed.`);
+      },
+    };
+  }
+
+  /**
+   * 자동 안내 한 줄(총괄 자동 수신 설계 «2») — 빈 입력칸에만 bracketed paste 로 한 번 붙이고, 반영 대기 뒤 그 줄만 온전히 있으면 Enter 한 번.
+   * 그 사이 다른 입력·붙은 터미널·차단·판독 불가면 Enter 를 미루고(held) 큐를 놓는다 — 이어 누르는 것은 {@link pressNotice}. 지우거나 다시 붙이지 않는다.
+   */
+  async typeNotice(pointer: Pointer, origin: InputOrigin, hold: NoticeHold): Promise<NoticeOutcome> {
+    const body = pasteBytes(pointer.line, true);
+    const front = this.agentFront();
+    const written = this.queue.submit({
+      ...origin,
+      bytes: Buffer.byteLength(body, "utf8"),
+      settle: true,
+      submit: true,
+      inspect: front.pin,
       check: () => {
-        hold?.check();
+        hold.check();
+        const refused = this.noticeRefusal(mark);
+        if (refused) throw refused;
+        if (this.inputSight()?.state !== "blank") throw new TermError("TERM_SUBMIT_CHANGED", "the input box is not empty or could not be read; nothing was typed.");
+        front.verify();
+      },
+      write: () => {
+        hold.typed();
+        front.mark();
+        pointer.enters = this.enters;
+        this.writePty(body);
+      },
+      enter: { inspect: front.look, ...this.noticeEnter(pointer, front.verify, hold, () => mark) },
+    });
+    // 이 한 건이 줄에 선 뒤의 누계 — 검사 때 이보다 크면 뒤에 사람 입력이 기다린다(양보한다).
+    const mark = this.queue.accepted();
+    return await this.noticeOutcome(written, pointer, "not-sent");
+  }
+
+  /** 보류한 안내의 Enter 한 번 — 같은 검사(다른 입력 없음·붙은 터미널 없음·전경·차단·안내만 온전히)를 다시 거친다. 못 누르면 계속 held. */
+  async pressNotice(pointer: Pointer, origin: InputOrigin, hold: NoticeHold): Promise<NoticeOutcome> {
+    const front = this.agentFront();
+    const written = this.queue.submit({ ...origin, bytes: 1, settle: true, submit: true, reflect: true, inspect: front.pin,
+      ...this.noticeEnter(pointer, front.verify, hold, () => mark) });
+    const mark = this.queue.accepted();
+    return await this.noticeOutcome(written, pointer, "held");
+  }
+
+  /** 안내의 Enter — 두 길(바로 · 보류 뒤)이 같은 검사와 쓰기를 쓴다. */
+  private noticeEnter(pointer: Pointer, verify: () => void, hold: NoticeHold, mark: () => number): { check(): void; write(): void } {
+    return {
+      check: () => {
+        const refused = this.noticeRefusal(mark());
+        if (refused) throw refused;
+        hold.check();
+        if (this.pointerSight(pointer) !== "alone") throw new TermError("TERM_SUBMIT_CHANGED", "the notice is not alone in the input box");
         verify();
       },
       write: () => {
-        hold?.written();
-        since = this.trouble;
-        this.writePty(body);
+        hold.pressing();
+        this.writeEnter();
       },
-      enter: {
-        inspect: look,
-        check: () => {
-          hold?.enter?.();
-          verify();
-        },
-        write: () => this.writeEnter(),
-      },
-    });
+    };
+  }
+
+  /** 쓰기의 끝 → 안내의 상태. Enter 까지 썼으면 반영을 기다려 입력칸을 떠났는지 본다(한 번 더 기다린 뒤에도 남으면 제출 누락). */
+  private async noticeOutcome(written: Promise<void>, pointer: Pointer, unsent: "not-sent" | "held"): Promise<NoticeOutcome> {
+    const { result, code } = await written.then(() => agentInputResult(undefined), agentInputResult);
+    if (result !== "submitted") return { state: result === "partial" ? "held" : result === "not-sent" ? unsent : "unknown", ...(code !== undefined ? { code } : {}) };
+    let seen: PointerSight = "unreadable";
+    for (let look = 0; look < 2 && seen !== "absent" && !this.exited; look += 1) {
+      await new Promise<void>((resolve) => setTimeout(resolve, INPUT_REFLECT_WAIT_MS));
+      await this.settled();
+      seen = this.pointerSight(pointer);
+    }
+    return { state: seen === "absent" ? "submitted" : seen === "unreadable" ? "unknown" : "leftover" };
+  }
+
+  /** 지금 입력칸 속의 그 안내 — 온전히 보였으면 그 사실을 기억한다. */
+  pointerSight(pointer: Pointer): PointerSight {
+    const seen = pointerSight(this.inputSight(), pointer);
+    if (seen === "alone") pointer.shown = true;
+    return seen;
+  }
+
+  /** 이 세션에 쓴 Enter·줄바꿈의 누계 — 보류한 안내가 사라졌을 때 누가 제출했을 수 있는지 가른다. */
+  enterCount(): number {
+    return this.enters;
+  }
+
+  /**
+   * 자동 안내를 지금 붙여도 될 만한가(줄에 서기 전의 값싼 확인 — 전경은 쓰기 직전에 본다). 상태는 대기·작업 중 모두, done 은 빈 입력칸이 보일 때만(아래 빈칸 확인).
+   */
+  noticeReady(): boolean {
+    const state = this.status.agentState();
+    return this.noticeOpen() && (state === "idle" || state === "working" || state === "done") && !this.status.lost() && this.inputSight()?.state === "blank";
+  }
+
+  /** 끝나지 않았고 · 로컬 터미널이 붙어 있지 않고 · 기다리는 입력이 없다. */
+  noticeOpen(): boolean {
+    return !this.exited && this.attached.size === 0 && !this.queue.busy();
+  }
+
+  /** 화면 내용을 뺀 입력 조건의 판 — 쓰기 직전에 거절된 뒤 이 값이 그대로면 출력이 이어져도 다시 시도하지 않는다(전경 조회를 되풀이하지 않게). */
+  noticeMark(): string {
+    return [this.status.revision(), this.trouble, this.queue.accepted(), this.attached.size, this.pty.cols, this.pty.rows].join(":");
+  }
+
+  /** 자동 안내를 쓰면 안 되는 경합 — 끝·붙은 로컬 터미널·뒤에 온 다른 입력. */
+  private noticeRefusal(mark: number): TermError | undefined {
+    if (this.exited) return new TermError("TERM_SESSION_ENDED", "the session ended");
+    if (this.attached.size > 0) return new TermError("TERM_SUBMIT_ATTACHED", "this session is attached in a local terminal");
+    if (this.queue.accepted() !== mark) return inputCancelled("another input reached this session");
+    return undefined;
+  }
+
+  /** 이 세션이 띄운 도구의 입력칸(붙여넣기 모드일 때만) — 다른 도구의 칸·판정 불가·관찰을 모르는 옛 계산 모듈이면 undefined. */
+  private inputSight(): InputSight | undefined {
+    const module = this.compute();
+    if (typeof module.inspectPrompt !== "function" || !module.modes(this.view()).bracketedPaste) return undefined;
+    const seen: unknown = module.inspectPrompt(this.view(), "input");
+    return isInputSight(seen) && seen.tool === this.spec.command?.[0] ? seen : undefined;
   }
 
   /**
@@ -777,6 +912,7 @@ export class TermSession {
 
   /** PTY 에 쓰는 곳은 여기 하나 — 입력 실행자와 터미널 응답만 부른다. */
   private writePty(data: string | Buffer): void {
+    if (data.includes("\r") || data.includes("\n")) this.enters += 1;
     if (!this.exited) {
       this.pty.write(data);
     }

@@ -9,6 +9,7 @@ import { TermError } from "../src/core/term/errors";
 import { buildWorkerInput } from "../src/core/term/termRules";
 import { pasteBytes } from "../src/core/term/keys";
 import { Mailbox } from "../src/core/term/mailbox";
+import { heldStep, mailPointer, type NoticeHold } from "../src/core/term/mailPointer";
 import { foregroundProcesses, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
 import { TermSession, type AgentInputHold, type SessionSink } from "../src/core/term/session";
 import { AUTO_MODE, PROBED, claudeIdle, paint } from "./fixtures/fullScreenPrompts";
@@ -855,5 +856,104 @@ describe("TermSession — 질문 답(0.21.3 · 단일 질문 창의 직접 입�
       session.kill();
     }
     await rm(dir, { recursive: true, force: true });
+  }, 30_000);
+});
+
+describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
+  const AGENT = join(process.cwd(), "test", "fixtures", "fakeTermAgent.mjs");
+  const NOTICE = "0f088a0f-44e8-4ded-9287-39c063c919be";
+
+  /** 입력칸을 그리는 가짜 도구 하나. mode = 변형(fakeTermAgent 머리말), tool = 세션이 띄웠다고 적힌 도구. got = 받은 바이트. */
+  async function boxRig(name: string, mode = "", tool = "claude") {
+    const home = await mkdtemp(join(await realpath(tmpdir()), `term-notice-${name}-`));
+    const setMode = (value: string): Promise<void> => writeFile(join(home, `agent-${name}.mode`), value);
+    await setMode(mode);
+    const session = await TermSession.start({ name, cwd: home, command: [tool], launch: [process.execPath, AGENT], env: { ...ENV, HOME: home },
+      createdAt: new Date().toISOString(), cols: 60, rows: 20 }, () => undefined);
+    const calls: string[] = [];
+    const hold: NoticeHold = { check: () => undefined, typed: () => void calls.push("typed"), pressing: () => void calls.push("pressing") };
+    const pointer = mailPointer(2, NOTICE);
+    const screen = async (): Promise<string> => (await session.read({ scrollback: false })).join("\n");
+    await until(async () => session.info().agentState === "idle" && (await screen()).includes("❯"), "box");
+    return { session, screen, hold, calls, pointer, setMode, paste: pasteBytes(pointer.line, true),
+      got: async (): Promise<string> => await readFile(join(home, `agent-${name}.in`), "utf8").catch(() => ""),
+      type: () => session.typeNotice(pointer, ORIGIN, hold), press: () => session.pressNotice(pointer, ORIGIN, hold),
+      end: async () => {
+        session.kill();
+        await rm(home, { recursive: true, force: true });
+      } };
+  }
+
+  it("빈칸 — 안내 한 줄 붙여넣기 한 번 + Enter 한 번, 입력칸을 떠나면 submitted(접힌 줄도) · 앱이 작업 중이어도 칸이 비면 다음 안내", async () => {
+    const r = await boxRig("ok", "working");
+    expect(r.session.noticeReady()).toBe(true);
+    expect(await r.type()).toEqual({ state: "submitted" });
+    expect(await r.got()).toBe(`${r.paste}\r`);
+    expect(r.calls).toEqual(["typed", "pressing"]);
+    expect(r.session.info().agentState).toBe("working");
+    expect(r.session.noticeReady()).toBe(true);
+    expect(await r.type()).toEqual({ state: "submitted" });
+    expect(await r.got()).toBe(`${r.paste}\r${r.paste}\r`);
+    await r.end();
+  }, 30_000);
+
+  it("0바이트 — 쓰던 글(P0 내용 유실) · 붙은 터미널 · 다른 도구의 칸 · 실행권 상실", async () => {
+    const [draft, attached, other, gone] = await Promise.all([boxRig("draft"), boxRig("attached"), boxRig("other", "", "codex"), boxRig("gone")]);
+    await draft.session.send("DRAFT-표지", false, ORIGIN);
+    await until(async () => (await draft.screen()).includes("DRAFT-표지"), "draft");
+    attached.session.attach(new RecordingSink(), 60, 20);
+    for (const r of [draft, attached, other]) expect(r.session.noticeReady()).toBe(false);
+    const lost = gone.session.typeNotice(gone.pointer, ORIGIN, { ...gone.hold, check: () => {
+      throw new TermError("TERM_MAIN_REQUIRED", "the relation ended");
+    } });
+    expect(await Promise.all([draft.type(), attached.type(), other.type(), lost])).toEqual([
+      { state: "not-sent", code: "TERM_SUBMIT_CHANGED" }, { state: "not-sent", code: "TERM_SUBMIT_ATTACHED" },
+      { state: "not-sent", code: "TERM_SUBMIT_CHANGED" }, { state: "not-sent", code: "TERM_MAIN_REQUIRED" }]);
+    expect(await draft.got()).toBe("DRAFT-표지");
+    expect(await draft.screen()).toContain("DRAFT-표지");
+    for (const r of [attached, other, gone]) expect(await r.got()).toBe("");
+    for (const r of [draft, attached, other, gone]) {
+      expect(r.calls).toEqual([]);
+      await r.end();
+    }
+  }, 30_000);
+
+  it("Enter 보류 — 붙인 뒤 사람 입력·차단이면 held(Enter 0), 사람 글은 그대로 통과 · 안내만 다시 온전하면 Enter 만 한 번", async () => {
+    const [typed, ask] = await Promise.all([boxRig("typed"), boxRig("ask", "ask")]);
+    const first = typed.type();
+    await until(async () => (await typed.got()).includes(NOTICE), "pasted");
+    await typed.session.send("사람", false, ORIGIN);
+    expect(await first).toMatchObject({ state: "held" });
+    expect(await typed.got()).toBe(`${typed.paste}사람`);
+    expect(await typed.press(), "안내에 글이 섞였다").toMatchObject({ state: "held" });
+    expect(typed.calls).toEqual(["typed"]);
+    await typed.session.send("\x7f\x7f", false, ORIGIN);
+    expect(await typed.press()).toEqual({ state: "submitted" });
+    expect(await typed.got()).toBe(`${typed.paste}사람\x7f\x7f\r`);
+
+    expect(await ask.type()).toMatchObject({ state: "held" });
+    expect(await ask.press(), "차단 중").toMatchObject({ state: "held" });
+    await until(() => ask.session.info().agentState === "idle", "idle again");
+    expect(await ask.press()).toEqual({ state: "submitted" });
+    expect(await ask.got()).toBe(`${ask.paste}\r`);
+    expect(ask.calls).toEqual(["typed", "pressing"]);
+    for (const r of [typed, ask]) await r.end();
+  }, 30_000);
+
+  it("보류 중 사라짐 — 지웠으면 release(아무도 Enter 를 쓰지 않음), 사람이 Enter 로 보냈으면 unknown · Enter 뒤에도 남으면 leftover(다시 누르지 않음)", async () => {
+    const [erased, sent, stuck] = await Promise.all([boxRig("erased", "ask"), boxRig("sent", "ask"), boxRig("stuck", "stuck")]);
+    const step = async (r: typeof erased) => heldStep(r.session.pointerSight(r.pointer), r.pointer, r.session.enterCount());
+    for (const r of [erased, sent]) {
+      expect(await r.type()).toMatchObject({ state: "held" });
+      expect(await step(r)).toBe("press");
+    }
+    await erased.session.send("\x15", false, ORIGIN);
+    await sent.session.key("enter", ORIGIN);
+    for (const r of [erased, sent]) await until(async () => !(await r.screen()).includes("[Mail]"), "gone");
+    expect(await step(erased)).toBe("release");
+    expect(await step(sent)).toBe("unknown");
+    expect(await stuck.type()).toEqual({ state: "leftover" });
+    expect(await stuck.got()).toBe(`${stuck.paste}\r`);
+    for (const r of [erased, sent, stuck]) await r.end();
   }, 30_000);
 });
