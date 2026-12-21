@@ -38,6 +38,7 @@ import { runningImage, sweepHolderImages } from "./holderImage";
 import { TermSession, type InputOrigin, type SessionCompute, type SessionSink, type SessionSpec } from "./session";
 import { mainCommand, planMainLaunch, type MainFacts, type MainStart, type TermAgentTool } from "./termRules";
 import { probeSnapshotOff } from "./snapshotProbe";
+import { isWebMainTool, webCommand } from "./webLaunch";
 import { WorkerDesk, type DeskContext } from "./workerDesk";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 
@@ -209,7 +210,7 @@ class Holder {
    * 웹 다리의 연결 주체(term 우편함 05a) — PC 연결 세션 안에서 등록한 것 하나. 표(token)로 연 연결만 이 소유자의 세션을 본다.
    * 새 등록은 앞 표를 무효로 한다(계정·에이전트가 바뀌면 다리가 새 주체로 다시 등록한다). holder 메모리만이다.
    */
-  private remoteLink: { owner: SessionOwner; token: string } | undefined;
+  private remoteLink: RemoteLink | undefined;
   /**
    * 웹 우편 조작의 일회용 표(term 우편함 05c · 설계 «6.1») — (세션 인스턴스, 채널)마다 하나. 묶인 세션을 그 주체의 다리가 채널을 실어 읽을 때
    * 조작할 수 있으면 발급하고(같은 판이면 같은 표), mail-action 이 받는 순간 지운다(소비). 표를 받은 화면 연결이 끊기면 그 연결의 표도 지운다.
@@ -692,7 +693,8 @@ class Holder {
         }
         if (bridge.info().kind !== "pc-bridge") throw new TermError("TERM_BAD_REQUEST", "Only the PC connection session can link remote owners.");
         const token = randomUUID();
-        this.remoteLink = { owner: request.owner, token };
+        // 등록한 다리 세션(그 객체·인스턴스)도 함께 — 웹 총괄 요청은 지금도 이 다리가 낸 것일 때만 받는다(총괄 웹·resume «3.2» 3).
+        this.remoteLink = { owner: request.owner, token, bridge };
         connection.scope = { token };
         this.log.write({ event: "remote_link", conn: connection.id, linkId: request.linkId, subject: request.owner.subject === "person" ? "person" : "agent" });
         this.notifySessions();
@@ -754,14 +756,26 @@ class Holder {
   private async rulesNew(connection: HolderConnection, request: Extract<TermRequest, { op: "rules-new" }>): Promise<Record<string, unknown>> {
     assertSessionName(request.name);
     const intent = request.intent;
-    if (intent?.kind === "web") {
-      throw new TermError("TERM_BAD_REQUEST", "Starting a coordinator from the web is not available in this term holder yet; no session was started.");
-    }
-    const start: MainStart = intent?.kind === "resume" ? { kind: "resume", id: intent.id } : { kind: "standard", tool: request.tool };
     const deadline = request.deadline ?? Date.now() + DAEMON_RESPONSE_TIMEOUT_MS;
+    // ★첫 await 전에 출처(임대 세대)와 지금 등록된 다리를 잡는다 — 시작 직전에 같은 것인지 다시 본다(«3.2» 5).
     const origin = this.origin(connection, deadline);
-    const outside = request.caller !== undefined && await this.outsideSessions(request.caller);
-    const facts: MainFacts = { verified: outside ? "local" : "none" };
+    const link = this.remoteLink;
+    let start: MainStart;
+    let facts: MainFacts;
+    if (intent?.kind === "web") {
+      if (!isWebMainTool(request.tool)) throw new TermError("TERM_BAD_REQUEST", "Only claude or agy can start as a coordinator from the web.");
+      await this.assertWebCaller(connection, link, request.caller);
+      if (resolveCommand(request.tool, request.env) === undefined) {
+        throw new TermError("TERM_BAD_REQUEST", `${request.tool} was not found on the PATH of this PC's AiNecto connection; no session was started. `
+          + "If it only runs from your login shell, turn off the coordinator rules and start it again.");
+      }
+      start = { kind: "web", tool: request.tool, command: webCommand(request.tool, intent) };
+      facts = { verified: "bridge" };
+    } else {
+      start = intent?.kind === "resume" ? { kind: "resume", id: intent.id } : { kind: "standard", tool: request.tool };
+      facts = { verified: request.caller !== undefined && await this.outsideSessions(request.caller) ? "local" : "none" };
+    }
+    const outside = facts.verified !== "none";
     if (start.kind === "resume" && outside) {
       const snapshot = await probeSnapshotOff({ cwd: request.cwd, env: request.env, remainingMs: deadline - Date.now(), signal: connection.gone.signal });
       if (snapshot) facts.snapshot = snapshot;
@@ -786,15 +800,19 @@ class Holder {
     const entry: ManifestEntry = { name: request.name, cwd: request.cwd, command: mainCommand(start), createdAt: new Date().toISOString(),
       ...(request.project !== undefined ? { project: request.project } : {}), kind: "user" };
     const viewer = this.viewer(connection);
+    // 웹은 잡아 둔 등록의 사람 소유자로 묶는다(등록 «전에» — 이후 링크가 바뀌어도 다른 계정에 넘기지 않는다).
+    const owner = intent?.kind === "web" ? link!.owner : viewer === "all" ? undefined : viewer;
     // ★intent 요청은 띄우기 직전에 연결·기한·임대를 다시 본다(설계 «4.3» — 도움말 확인이 기한을 쓴 뒤라도 늦은 시작을 하지 않는다).
+    //   웹은 같은 등록 객체·표·사람 소유자·다리 생존까지(«3.2» 5). 실패하면 PTY 0개.
     const beforeSpawn = intent === undefined ? undefined : (): void => {
       if (connection.gone.signal.aborted) throw inputCancelled("the command that asked for it is gone");
       if (Date.now() >= deadline) throw inputExpired();
       if (!origin.valid()) throw inputCancelled("the term daemon that sent it was replaced");
+      if (intent.kind === "web") this.assertWebLink(connection, link);
     };
     let session: TermSession;
     try {
-      session = await this.startSession(entry, request.env, request.cols, request.rows, viewer === "all" ? undefined : viewer,
+      session = await this.startSession(entry, request.env, request.cols, request.rows, owner,
         { launch: plan.argv, role: plan.rules.role === "main" ? "main" : "plain", rules: plan.rules, ...(beforeSpawn ? { beforeSpawn } : {}) });
     } catch (error) {
       if (agy) await disposeAgyRules(agy);
@@ -807,6 +825,32 @@ class Holder {
     this.log.write({ event: "rules_new", name: request.name, tool: request.tool, ...(intent ? { intent: intent.kind } : {}), role: plan.rules.role,
       ...(plan.rules.role === "plain" ? { reason: plan.rules.reason } : {}) });
     return { ...session.info(), rules: plan.rules };
+  }
+
+  /**
+   * 웹 총괄 요청의 출처(총괄 웹·resume «3.2» 3·4) — 이 연결이 지금 등록된 «사람» 다리의 표로 열렸고, 바깥이 잰 호출자가 등록 때의 그 살아 있는
+   * pc-bridge 세션(같은 객체·인스턴스)이다. 로컬 범위("all")·범위 없음·다른 표·일반 PTY·끊긴 계보·PID 재사용·동명 다리 교체는 모두 거절한다.
+   * ★일반 실행으로 낮추지 않는다.
+   */
+  private async assertWebCaller(connection: HolderConnection, link: RemoteLink | undefined, caller: LineageEntry[] | undefined): Promise<void> {
+    this.assertWebLink(connection, link);
+    let session: TermSession;
+    try {
+      session = await this.mailCaller(caller);
+    } catch (error) {
+      throw webRefusal(`the caller is not this PC's connection (${errorMessage(error)})`);
+    }
+    if (session !== link!.bridge || session.instance !== link!.bridge.instance) throw webRefusal("the caller is not the registered PC connection");
+    this.assertWebLink(connection, link);
+  }
+
+  /** 잡아 둔 등록이 지금도 그대로인가 — 같은 등록 객체·이 연결의 표·사람 소유자·다리 세션이 살아 표에 있다. 동기(시작 직전 검사에서도 쓴다). */
+  private assertWebLink(connection: HolderConnection, link: RemoteLink | undefined): void {
+    if (!link || this.remoteLink !== link) throw webRefusal("this PC's connection is not registered or was replaced");
+    const scope = connection.scope;
+    if (scope === undefined || scope === "local" || scope.token !== link.token) throw webRefusal("the request did not come through the registered connection");
+    if (link.owner.subject !== "person") throw webRefusal("the connection belongs to an agent, not a person");
+    if (!link.bridge.alive || this.sessions.get(link.bridge.name) !== link.bridge) throw webRefusal("the PC connection session has ended");
   }
 
   /** 호출자 계보가 어느 관리 PTY(등록된 세션·만드는 중)와도 겹치지 않는가 — 겹치거나 판정이 애매하면 거짓(새 총괄 권한을 주지 않는다). */
@@ -1231,6 +1275,18 @@ async function assertDirectory(path: string): Promise<void> {
 }
 
 /** 07 실행 — 실행 배열·역할·시작문과 띄우기 직전 재확인. */
+/** 웹 다리의 연결 주체 등록 — 소유자·표·등록한 pc-bridge 세션(05a · 총괄 웹·resume «3.2» 3). holder 메모리만. */
+interface RemoteLink {
+  owner: SessionOwner;
+  token: string;
+  bridge: TermSession;
+}
+
+/** 웹 총괄 요청의 자격 거절 — 일반 실행으로 낮추지 않는다. */
+function webRefusal(why: string): TermError {
+  return new TermError("TERM_BAD_REQUEST", `A coordinator can be started from the web only through this PC's own connection (${why}); no session was started.`);
+}
+
 type SessionRoleLaunch = Pick<SessionSpec, "launch" | "role" | "rules"> & { beforeSpawn?: () => void };
 
 /** 우편 표 열쇠 — (세션 인스턴스, 웹 채널). */
