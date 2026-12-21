@@ -5,7 +5,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { cli, holderPids, LONG, ok, rig, ROOT, sessions, TSX, until, useTermRig } from "./termRig";
+import { cli, holderPids, LONG, ok, pcBridgeSession, rig, ROOT, sessions, sleep, TSX, until, useTermRig } from "./termRig";
+import { FakeRemoteServer } from "./support/fakeRemoteServer";
 import { daemonCaps, termRequestAfterCaps } from "../src/core/term/client";
 import { termPaths } from "../src/core/term/paths";
 import { buildWorkerInput, renderTermRules } from "../src/core/term/termRules";
@@ -518,5 +519,74 @@ describe.runIf(VERIFIED)("term 총괄 — 0.22.0 혼합 배포(총괄 자동 수
       expect({ args: args[0], stderr }).toEqual({ args: args[0], stderr: expect.stringContaining("TERM_MAIL_UNSUPPORTED") });
     }
     expect((await sessions()).map((row) => row.name).sort()).toEqual(["keep", "lead"]);
+  }, LONG);
+});
+
+describe.runIf(VERIFIED)("웹 목록의 총괄 표시 — 프로젝트 상속과 원격 다리(총괄 자동 수신 «5»)", () => {
+  const PC_ID = "6f2c1d3e-0000-4000-8000-000000000001";
+  let fake: FakeRemoteServer;
+  beforeEach(async () => {
+    fake = new FakeRemoteServer();
+    await fake.start();
+  });
+  afterEach(async () => {
+    await fake.stop();
+  });
+  const bridge = (): Promise<void> => pcBridgeSession([process.execPath, "--import", TSX, `--conditions=${rig.marker}`,
+    join(ROOT, "test/fixtures/bridgeAt.ts"), fake.endpoint, PC_ID, "u1", "null"]);
+  const listedRow = (name: string): Record<string, unknown> | undefined => fake.listed.find((row) => row.name === name);
+  const withParents = () => fake.calls.filter((entry) => entry.raw.includes("parentInstance"));
+
+  it("작업자는 총괄의 프로젝트를 잇는다(명시한 프로젝트는 그대로) · 서버가 알 때만 총괄을 올린다 · 거절되면 그 링크에서 그 칸만 빼고 한 번 다시 · 권한 오류는 다시 보내지 않는다", async () => {
+    const [project, other] = [randomUUID(), randomUUID()];
+    await ok("term", "new", "keep", "--", "cat");
+    const made = await outside({ op: "rules-new", name: "lead", cwd: rig.home, tool: "claude", env: env(), project });
+    expect(made).toMatchObject({ ok: true });
+    const lead = made.ok ? made.data.instance as string : "";
+    await until(() => existsSync(agentFile("lead", "args")), "lead started");
+    const start = (name: string, extra: object = {}) => call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name, tool: "agy", brief: "조사", ...extra });
+    expect(await start("w1")).toMatchObject({ ok: true });
+    expect(await start("w2", { project: other })).toMatchObject({ ok: true });
+    const rows = await sessions() as { name: string; project?: string; parentInstance?: string }[];
+    expect(rows.find((row) => row.name === "w1")).toMatchObject({ project, parentInstance: lead });
+    expect(rows.find((row) => row.name === "w2")).toMatchObject({ project: other, parentInstance: lead });
+
+    // 구 서버 — 어떤 본문에도 칸이 없다.
+    await bridge();
+    await until(() => listedRow("w1") !== undefined || fake.listedNames().includes("w1"), "listed on an old server");
+    await sleep(300);
+    expect(withParents()).toEqual([]);
+    await ok("term", "kill", "ainecto-pc");
+
+    // 아는 서버 — open 은 옛 모양, sessions 에만. 프로젝트가 다른 작업자는 독립 줄.
+    fake.features = ["sessionParentV1"];
+    fake.calls.length = 0;
+    await bridge();
+    await until(() => listedRow("w1")?.parentInstance === lead, "w1 listed under the coordinator");
+    expect(withParents().every((entry) => entry.op === "sessions")).toBe(true);
+    expect(listedRow("w2")).not.toHaveProperty("parentInstance");
+    await ok("term", "kill", "ainecto-pc");
+
+    // 거절(400 · 목록만으로 413) — 한 번만 실어 보고, 줄은 하나도 잃지 않는다.
+    for (const [index, refusal] of [{ status: 400, code: "INVALID" }, { status: 413, code: "BODY_TOO_LARGE" }].entries()) {
+      fake.refuseParents = refusal;
+      fake.calls.length = 0;
+      fake.listed = [];
+      await bridge();
+      await until(() => withParents().length > 0, `tried once (${refusal.status})`);
+      await ok("term", "new", `after${index}`, "--", "cat");
+      await until(() => listedRow(`after${index}`) !== undefined, `listed without parents (${refusal.status})`);
+      expect(withParents()).toHaveLength(1);
+      expect(fake.listed.map((row) => row.name)).toEqual(expect.arrayContaining(["keep", "lead", "w1", "w2"]));
+      await ok("term", "kill", "ainecto-pc");
+    }
+
+    // 권한 오류 — 칸을 빼고 다시 보내지 않는다.
+    fake.refuseParents = { status: 403, code: "FORBIDDEN" };
+    fake.calls.length = 0;
+    await bridge();
+    await until(() => withParents().length > 0, "tried (403)");
+    await sleep(500);
+    expect(fake.calls.filter((entry) => entry.op === "sessions").every((entry) => entry.raw.includes("parentInstance"))).toBe(true);
   }, LONG);
 });

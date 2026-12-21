@@ -99,6 +99,8 @@ export type RemoteLogRecord =
   | { event: "remote_mail_refused"; linkId: string }
   /** 서버가 총괄 칸(termRulesV1)을 실은 목록을 거절했다(400 · 목록만으로 413) — 이 링크 동안 웹 총괄 생성을 알리지 않는다(총괄 웹·resume «5.2» 5). */
   | { event: "remote_rules_refused"; linkId: string; status?: number }
+  /** 서버가 작업자의 총괄 표시(parentInstance)를 실은 목록을 거절했다(400 · 목록만으로 413) — 이 링크 동안 그 칸 없이 올린다(웹은 평면 목록). */
+  | { event: "remote_parents_refused"; linkId: string; status?: number }
   /** 연결 주체(term 우편함 05a) — 이 링크로 holder 에 소유자를 등록했나 · 못 했으면 이유(종전대로 일반 세션만). 사용자 id 는 남기지 않는다. */
   | { event: "remote_owner"; linkId: string; linked: boolean; subject?: "person" | "agent"; reason?: string; code?: string }
   /** 서버가 링크를 잊어(api 재시작) 같은 PC 로 다시 열었다. */
@@ -254,6 +256,8 @@ interface Link extends ViewerLink {
   holderOutdatedV1: boolean;
   /** 서버가 open 답 features 로 세션 줄 확장(sessionRowV1 — 지금은 줄의 tool 칸)을 안다고 알렸나. 옛 서버면 false. */
   sessionRowV1: boolean;
+  /** 서버가 open 답 features 로 작업자의 총괄(sessionParentV1 — 목록 줄의 parentInstance 칸)을 안다고 알렸나. 옛 서버면 false. */
+  sessionParentV1: boolean;
   /** 서버가 open 답 features 로 웹 총괄 생성(termRulesV1 — 목록의 termRulesV1 칸·create-main)을 안다고 알렸나. 옛 서버면 false. */
   termRulesV1: boolean;
   /** open 답의 principal(05a — 이 링크의 인증 주체) 원문. 옛 서버면 undefined. */
@@ -343,6 +347,8 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     let holderRules: WebMainTool[] | null | undefined;
     /** 이 링크가 termRulesV1 을 실은 목록을 거절했다(400 · 목록만으로 413) — 이 링크 동안 끈다(총괄 웹·resume «5.2» 5). */
     let rulesRefused = false;
+    /** 이 링크가 parentInstance 를 실은 목록을 거절했다(400 · 목록만으로 413) — 이 링크 동안 뺀다. */
+    let parentsRefused = false;
     /**
      * 이 링크에 웹 총괄 생성을 쓴다고 알리는 도구(사용 의사 · «5.2» 2) — 서버가 알렸고 · 사람 주체로 등록됐고 · 지금 바깥·holder 가 intent 와
      * 주체 등록을 다 알고 · 서버가 거절하지 않았을 때만. 설치·로그인 성공까지 뜻하지 않는다 — 만들 때마다 다시 본다.
@@ -393,7 +399,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         const mail = mailOn();
         // 세션 줄 확장 — 서버가 알렸고 지금 holder 가 줄마다 tool 칸을 줄 때만(옛 holder 면 칸도 사용 의사도 없다).
         const rows = link.sessionRowV1 && current.tools;
-        const sessions = uploadSessions(current.sessions, mail, rows);
+        const sessions = uploadSessions(current.sessions, mail, rows, link.sessionParentV1 && !parentsRefused);
         // 옛 holder 세대 안내 — 서버가 알렸을 때만 싣는다(구 서버가 모르는 칸으로 거절하지 않게).
         const outdated = link.holderOutdatedV1 && holderGen ? holderGen : undefined;
         // 웹 총괄 생성 — 세션이 0개여도 싣는다(우편·제출·줄 확장과 독립).
@@ -416,11 +422,18 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             bodyMax = error.maxBytes;
             deps.log.write({ event: "remote_body_limit", op: "sessions", maxBytes: error.maxBytes, ended: 0, held: current.ended.length });
           }
-          // 총괄 칸을 실은 목록을 서버가 거절(400 INVALID · 끝 기록 없이 목록만으로 413) — 이 링크의 총괄 칸부터 빼고 한 번 다시 올린다(«5.2» 5).
-          //   우편도 실렸으면 총괄 칸부터 뗀다 — 같은 오류가 남으면 다음 올리기에서 우편 복구가 이어진다.
+          // 서버가 목록을 거절(400 INVALID · 끝 기록 없이 목록만으로 413) — 이 링크에서 선택 칸을 하나 빼고 다시 올린다. 줄의 총괄 표시 →
+          //   웹 총괄 생성(«5.2» 5) → 우편 차례 — 같은 오류가 남으면 다음 올리기에서 다음 칸을 뗀다.
           const status = error instanceof PcCallError ? error.status : undefined;
           const invalid = status === 400 && (error as PcCallError).code === "INVALID";
-          if (rules && (invalid || (status === 413 && ended.length === 0))) {
+          const refusedList = invalid || (status === 413 && ended.length === 0);
+          if (refusedList && sessions.some((session) => session.parentInstance !== undefined)) {
+            parentsRefused = true;
+            deps.log.write({ event: "remote_parents_refused", linkId: link.linkId, ...(status !== undefined ? { status } : {}) });
+            void syncList();
+            return;
+          }
+          if (rules && refusedList) {
             rulesRefused = true;
             deps.log.write({ event: "remote_rules_refused", linkId: link.linkId, ...(status !== undefined ? { status } : {}) });
             void syncList();
@@ -484,7 +497,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     };
     await watchSessions();
     // 서버가 기능을 알렸으면 곧바로 한 번 견준다 — 사용 의사를 다음 poll 까지 미루지 않는다(설계 «7 연동 순서» 3).
-    if (link.submitV1 || link.mailV1 || link.sessionRowV1 || access.scope) void syncList();
+    if (link.submitV1 || link.mailV1 || link.sessionRowV1 || link.sessionParentV1 || access.scope) void syncList();
 
     /** 그 채널의 화면 루프를 모두 멈춘다. */
     const stopViewers = (channelId: string): void => {
@@ -721,6 +734,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             holderRules = undefined;
             mailRefused = false;
             rulesRefused = false;
+            parentsRefused = false;
           } catch (reopenError) {
             if (ending) break;
             if (reopenError instanceof PcCallError && reopenError.retryable) continue;
@@ -739,7 +753,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             channelsDropped: dropped.length });
           deps.print("AiNecto lost the remote terminal (it may have restarted); opened it again.");
           await bindOwner(link);
-          if (link.submitV1 || link.mailV1 || link.sessionRowV1 || access.scope) void syncList();
+          if (link.submitV1 || link.mailV1 || link.sessionRowV1 || link.sessionParentV1 || access.scope) void syncList();
           continue;
         }
         if (!(error instanceof PcCallError) || !error.retryable) {
@@ -878,7 +892,8 @@ async function openLink(deps: BridgeDeps, access: TermAccess, generation: number
   await settle(deps, access, current, sent);
   const known = serverFeatures(opened.features);
   return { linkId: opened.linkId, generation, ...limits, submitV1: known.includes("submitV1"), mailV1: known.includes("mailV1"),
-    holderOutdatedV1: known.includes("holderOutdatedV1"), sessionRowV1: known.includes("sessionRowV1"), termRulesV1: known.includes("termRulesV1"),
+    holderOutdatedV1: known.includes("holderOutdatedV1"), sessionRowV1: known.includes("sessionRowV1"),
+    sessionParentV1: known.includes("sessionParentV1"), termRulesV1: known.includes("termRulesV1"),
     principal: opened.principal };
 }
 

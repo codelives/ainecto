@@ -110,6 +110,8 @@ export class WorkerDesk {
     const main = await this.host.caller(context.caller);
     this.assertMain(main, request.parentInstance);
     const cwd = request.cwd ?? main.spec.cwd;
+    // 웹 목록은 프로젝트로 거른다 — 따로 정하지 않은 작업자는 총괄과 같은 프로젝트에 보인다.
+    const project = request.project ?? main.spec.project;
     const mail = await this.host.mailFacts(request.tool, { cwd, env: main.spec.env }, context);
     this.assertMain(main, request.parentInstance);
     this.assertCurrent(context);
@@ -128,7 +130,7 @@ export class WorkerDesk {
     let worker: TermSession;
     try {
       worker = await this.host.spawnWorker(main, { name: request.name, cwd, tool: request.tool, launch: plan.argv, rules: plan.rules, mail: plan.mail,
-        ...(request.project !== undefined ? { project: request.project } : {}), ...(request.cols !== undefined ? { cols: request.cols } : {}),
+        ...(project !== undefined ? { project } : {}), ...(request.cols !== undefined ? { cols: request.cols } : {}),
         ...(request.rows !== undefined ? { rows: request.rows } : {}) }, () => {
         // ★띄우기 직전 — 예약·총괄 생존·임대·기한을 다시 본다.
         if (this.tasks.get(request.taskId) !== reserved) throw new TermError("TERM_ATTEMPT_STALE", "The task reservation is gone; no worker was started.");

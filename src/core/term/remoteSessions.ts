@@ -36,6 +36,11 @@ export interface WireSession {
    * ★서버에 올릴 때는 {@link uploadSessions} 가 sessionRowV1 을 쓸 때만 남긴다.
    */
   tool?: TermAgentTool;
+  /**
+   * 이 작업자의 총괄 세션(웹 목록 들여쓰기 · api sessions[].parentInstance) — holder 가 살아 있는 총괄의 현재 작업자 줄에만 준다.
+   * ★서버에 올릴 때는 {@link uploadSessions} 가 sessionParentV1 을 쓸 때만, 총괄 줄도 같은 목록에 갈 때만 남긴다.
+   */
+  parentInstance?: string;
 }
 
 /** 서버 장부에 올리는 끝 기록(api ENDED_ITEM) — command 는 PC 안 판정용이라 싣지 않는다. */
@@ -130,6 +135,7 @@ function wireSessions(listed: readonly ListedSession[]): WireSession[] {
       ...(session.owner !== undefined ? { bound: true as const } : {}),
       ...(session.owner !== undefined && session.mailPending !== undefined ? { mailPending: session.mailPending } : {}),
       ...(session.tool ? { tool: session.tool } : {}),
+      ...(session.parentInstance !== undefined ? { parentInstance: session.parentInstance } : {}),
     }));
 }
 
@@ -137,11 +143,17 @@ function wireSessions(listed: readonly ListedSession[]): WireSession[] {
  * 서버에 실제로 보내는 줄(순수 — 설계 «6.1 sessions»·«7.1 2»). mail = 이 링크에 mailV1 을 쓴다고 알린다:
  * 그러면 묶인 줄마다 mailPending 을 싣고(값을 모르는 묶인 줄은 통째로 뺀다), 아니면 어느 줄에도 싣지 않는다(open·구 서버·opt-in 없는 갱신).
  * rows = 이 링크에 sessionRowV1 을 쓴다고 알린다 — 그때만 tool 을 남긴다(open·구 서버에는 없다).
+ * parents = 이 링크의 서버가 sessionParentV1 을 안다 — 그때만, 다른 거르기를 모두 지난 같은 소유 범위·프로젝트의 두 줄 사이에만 parentInstance 를 남긴다.
  */
-export function uploadSessions(sessions: readonly WireSession[], mail: boolean, rows = false): WireSession[] {
+export function uploadSessions(sessions: readonly WireSession[], mail: boolean, rows = false, parents = false): WireSession[] {
   const shaped = rows ? sessions : sessions.map(({ tool: _tool, ...session }) => session);
-  if (mail) return shaped.filter((session) => session.bound === undefined || session.mailPending !== undefined);
-  return shaped.map(({ mailPending: _mailPending, ...session }) => session);
+  const sent = mail ? shaped.filter((session) => session.bound === undefined || session.mailPending !== undefined)
+    : shaped.map(({ mailPending: _mailPending, ...session }) => session);
+  return sent.map(({ parentInstance, ...session }) => {
+    const shown = parents && parentInstance !== undefined && parentInstance !== session.instance
+      && sent.some((main) => main.instance === parentInstance && main.bound === session.bound && main.project === session.project);
+    return shown ? { ...session, parentInstance } : session;
+  });
 }
 
 /** 바뀜 판정 열쇠 — 같은 목록이면 같은 글(칸 순서까지 wireSessions 가 정한다). */

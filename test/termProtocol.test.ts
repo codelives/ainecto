@@ -69,6 +69,17 @@ describe("term line protocol", () => {
     expect(wire).toEqual([{ name: "s", cols: 80, rows: 24, instance: "i-1", kind: "user" }]);
   });
 
+  it("ls 의 parentInstance(웹 목록 들여쓰기) — UUID 만 그대로, 틀린 값은 그 칸만 빼고 줄은 남긴다", () => {
+    const main = "0b6f1d1e-2c3a-4f5b-8a90-0123456789ab";
+    const row = { name: "s", pid: 1, cwd: "/tmp", cols: 80, rows: 24, clients: 0, command: null, instance: "i-1", kind: "user" };
+    expect(listedSessions({ sessions: [{ ...row, parentInstance: main }] })[0]?.parentInstance).toBe(main);
+    for (const bad of [main.toUpperCase(), "i-1", "", 3, null, {}]) {
+      const [listed] = listedSessions({ sessions: [{ ...row, parentInstance: bad }] });
+      expect(listed, JSON.stringify(bad)).toMatchObject({ name: "s", instance: "i-1" });
+      expect(listed, JSON.stringify(bad)).not.toHaveProperty("parentInstance");
+    }
+  });
+
   it("ls 의 tool(웹 목록 아이콘) — 세 도구는 그대로 · null·모르는 값은 null(터미널) · 칸 없음(이 칸 전 holder)은 칸 없음 그대로", () => {
     const row = { name: "s", pid: 1, cwd: "/tmp", cols: 80, rows: 24, clients: 0, command: null, instance: "i-1", kind: "user" };
     for (const tool of ["claude", "codex", "agy"] as const) {

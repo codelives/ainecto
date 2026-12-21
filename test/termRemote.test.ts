@@ -133,6 +133,26 @@ describe("원격 다리 — 순수 함수", () => {
     expect(listing([], undefined, undefined).tools).toBe(true);
   });
 
+  it("작업자의 총괄(sessionParentV1) — 서버가 알 때만 · 함께 올라가는 같은 소유 범위·프로젝트의 두 줄 사이에만 · 없는 총괄·자기 자신·PC 연결·범위나 프로젝트가 다른 총괄·값을 몰라 빠진 총괄은 칸만 뺀다", () => {
+    const [main, sub] = [randomUUID(), randomUUID()];
+    const owner = { endpoint: "https://ainecto.test", userId: "u1", subject: "person", pcId: "p" };
+    const row = { pid: 1, clients: 0, cols: 80, rows: 24, cwd: "/", command: null, kind: "user" as const, agentState: "unknown" as const };
+    const lead = { ...row, name: "lead", instance: main };
+    const worker = { ...row, name: "worker", instance: sub, parentInstance: main };
+    const parentOf = (rows: Parameters<typeof listing>[0], mail = false): unknown =>
+      uploadSessions(listing(rows, undefined, undefined).sessions, mail, false, true).find((session) => session.name === "worker")?.parentInstance;
+    expect(parentOf([lead, worker])).toBe(main);
+    expect(uploadSessions(listing([lead, worker], undefined, undefined).sessions, false).some((session) => "parentInstance" in session), "구 서버").toBe(false);
+    expect(parentOf([{ ...lead, project: "p1" }, { ...worker, project: "p1" }])).toBe(main);
+    expect(parentOf([{ ...lead, owner, mailPending: 0 }, { ...worker, owner, mailPending: 0 }], true)).toBe(main);
+    expect(parentOf([worker]), "없는 총괄").toBeUndefined();
+    expect(parentOf([lead, { ...worker, parentInstance: sub }]), "자기 자신").toBeUndefined();
+    expect(parentOf([{ ...lead, kind: "pc-bridge" }, worker]), "PC 연결").toBeUndefined();
+    expect(parentOf([{ ...lead, project: "p1" }, worker]), "프로젝트 다름").toBeUndefined();
+    expect(parentOf([{ ...lead, owner, mailPending: 0 }, worker], true), "소유 범위 다름").toBeUndefined();
+    expect(parentOf([{ ...lead, owner }, { ...worker, owner, mailPending: 0 }], true), "우편 수를 몰라 빠진 총괄").toBeUndefined();
+  });
+
   it("올릴 끝 기록 — 이 수신처가 목록으로 받은 user 것만 서버 모양으로(command·to 는 싣지 않음) · 다른 수신처 것은 싣지도 지우지도 않음 · PC 연결 세션·아무도 못 본 세션의 끝은 올리지 않고 지운다 · 수신처를 모르면 아무것도 안 다룬다", () => {
     const pcRun = ["npx", "-y", "--package", "@ainecto/mcp@0.16.3", "ainecto", "pc", "run"];
     const [a, b, c, d, e, f] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];

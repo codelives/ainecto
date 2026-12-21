@@ -559,13 +559,15 @@ export function isEndedRecord(value: unknown): value is EndedRecord {
 export function listedSessions(data: unknown): ListedSession[] {
   if (data && typeof data === "object" && "sessions" in data && Array.isArray(data.sessions)) {
     return data.sessions.filter(isListedSession)
-      .map(({ tool, ...session }) => ({ ...session, agentState: isAgentState(session.agentState) ? session.agentState : "unknown",
-        ...(tool !== undefined ? { tool: TERM_AGENT_TOOLS.find((item) => item === tool) ?? null } : {}) }));
+      .map(({ tool, parentInstance, ...session }) => ({ ...session, agentState: isAgentState(session.agentState) ? session.agentState : "unknown",
+        ...(tool !== undefined ? { tool: TERM_AGENT_TOOLS.find((item) => item === tool) ?? null } : {}),
+        ...(typeof parentInstance === "string" && isUuid(parentInstance) ? { parentInstance } : {}) }));
   }
   return [];
 }
 
-function isListedSession(value: unknown): value is Omit<ListedSession, "agentState" | "tool"> & { agentState?: unknown; tool?: unknown } {
+function isListedSession(value: unknown): value is Omit<ListedSession, "agentState" | "tool" | "parentInstance">
+  & { agentState?: unknown; tool?: unknown; parentInstance?: unknown } {
   if (!value || typeof value !== "object") {
     return false;
   }

@@ -61,6 +61,8 @@ export class FakeRemoteServer {
   termRulesV1: unknown;
   /** 참이면 termRulesV1 을 실은 sessions 를 400 INVALID 로 거절한다(«5.2» 5). */
   refuseRules = false;
+  /** 있으면 parentInstance 를 실은 줄이 있는 sessions 를 이 오류로 거절한다(작업자의 총괄 표시). */
+  refuseParents: { status: number; code: string } | undefined;
   /** npm 꼬리표(계약 1절) — 있으면 OPEN poll 응답에 cli 칸으로. */
   cli: Record<string, string> | undefined;
   hangPolls = 0;
@@ -183,6 +185,10 @@ export class FakeRemoteServer {
         }
         if ((this.refuseMail && body.mailV1 !== undefined) || (this.refuseRules && body.termRulesV1 !== undefined)) {
           reply(400, { code: "INVALID", message: "Invalid request body." });
+          return;
+        }
+        if (this.refuseParents && (body.sessions as Array<Record<string, unknown>>).some((row) => row.parentInstance !== undefined)) {
+          reply(this.refuseParents.status, { code: this.refuseParents.code, message: "refused" });
           return;
         }
         this.listed = body.sessions as Array<Record<string, unknown>>;
