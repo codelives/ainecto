@@ -32,10 +32,10 @@ function submitted(): { slot: TaskSlot; attempt: Attempt } {
   return { slot: run.slot, attempt: ok(reduceAttempt(sending, { kind: "dispatched", result: "submitted" })) };
 }
 
-function reviewed(decision: "accept" | "rework" | "close", outcome: "succeeded" | "failed" = "succeeded"): { slot: TaskSlot; attempt: Attempt } {
+/** 결과까지 보낸 시도 — 사람 검토 없이 바로 종결. */
+function settled(outcome: "succeeded" | "failed" = "succeeded", ref = notice()): { slot: TaskSlot; attempt: Attempt } {
   const run = submitted();
-  const review = ok(reduceAttempt(run.attempt, { kind: "result", finding: { ...DONE, outcome }, notice: notice() }));
-  return { slot: run.slot, attempt: ok(reduceAttempt(review, { kind: "review", decision, openDecisions: 0 })) };
+  return { slot: run.slot, attempt: ok(reduceAttempt(run.attempt, { kind: "result", finding: { ...DONE, outcome }, notice: ref })) };
 }
 
 describe("작업 예약(07b)", () => {
@@ -62,26 +62,23 @@ describe("작업 예약(07b)", () => {
     expect(attempt).toEqual({ ...start, version: 1, stage: "running", dispatch: { state: "waiting", brief: "과제" } });
   });
 
-  it("대체(--after) — rework 검토와 실제 종료 뒤에만 · 살아 있으면 BUSY · accept/close 는 최종 · 다른 총괄은 MAIN_REQUIRED · 옛 시도는 STALE", () => {
-    const rework = reviewed("rework");
-    const after = { requestId: "r2", parentInstance: MAIN, after: rework.attempt.attemptId };
-    expect(reserveTask(rework.slot, after, { ...FREE, previous: rework.attempt, previousExited: false })).toMatchObject({ ok: false, code: "TERM_TASK_BUSY" });
-    expect(reserveTask(rework.slot, { ...after, parentInstance: OTHER_MAIN }, { ...FREE, previous: rework.attempt, previousExited: true }))
-      .toMatchObject({ ok: false, code: "TERM_MAIN_REQUIRED" });
-    expect(reserveTask(rework.slot, { ...after, after: randomUUID() }, { ...FREE, previous: rework.attempt, previousExited: true }))
-      .toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
-    const replacing = ok(reserveTask(rework.slot, after, { ...FREE, previous: rework.attempt, previousExited: true }));
-    expect(replacing).toEqual({ kind: "starting", requestId: "r2", parentInstance: MAIN, previous: rework.attempt.attemptId });
-    // 실패하면 직전 담당을 되돌린다.
-    expect(releaseTask(replacing, "r2")).toEqual(rework.slot);
-    for (const decision of ["accept", "close"] as const) {
-      const final = reviewed(decision);
-      expect(reserveTask(final.slot, { ...after, after: final.attempt.attemptId }, { ...FREE, previous: final.attempt, previousExited: true }))
-        .toMatchObject({ ok: false, code: "TERM_TASK_BUSY" });
+  it("대체(--after) — 종결과 실제 종료 뒤에만(성공·실패 모두) · 살아 있거나 실행 중이거나 열린 결정이 있으면 BUSY · 다른 총괄은 MAIN_REQUIRED · 옛 시도는 STALE", () => {
+    for (const outcome of ["succeeded", "failed"] as const) {
+      const end = settled(outcome);
+      const after = { requestId: "r2", parentInstance: MAIN, after: end.attempt.attemptId };
+      const exited = { ...FREE, previous: end.attempt, previousExited: true };
+      expect(reserveTask(end.slot, after, { ...exited, previousExited: false })).toMatchObject({ ok: false, code: "TERM_TASK_BUSY" });
+      expect(reserveTask(end.slot, after, { ...exited, openDecisions: 1 })).toMatchObject({ ok: false, code: "TERM_TASK_BUSY" });
+      expect(reserveTask(end.slot, { ...after, parentInstance: OTHER_MAIN }, exited)).toMatchObject({ ok: false, code: "TERM_MAIN_REQUIRED" });
+      expect(reserveTask(end.slot, { ...after, after: randomUUID() }, exited)).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
+      const replacing = ok(reserveTask(end.slot, after, exited));
+      expect(replacing).toEqual({ kind: "starting", requestId: "r2", parentInstance: MAIN, previous: end.attempt.attemptId });
+      // 실패하면 직전 담당을 되돌린다.
+      expect(releaseTask(replacing, "r2")).toEqual(end.slot);
     }
     const running = submitted();
-    expect(reserveTask(running.slot, { ...after, after: running.attempt.attemptId }, { ...FREE, previous: running.attempt, previousExited: true }))
-      .toMatchObject({ ok: false, code: "TERM_REVIEW_REQUIRED" });
+    expect(reserveTask(running.slot, { requestId: "r2", parentInstance: MAIN, after: running.attempt.attemptId },
+      { ...FREE, previous: running.attempt, previousExited: true })).toMatchObject({ ok: false, code: "TERM_TASK_BUSY" });
   });
 
   it("총괄 종료 — 예약은 지우고 살아 있는 작업자의 담당은 orphan · 끝난 작업자는 지운다", () => {
@@ -129,7 +126,7 @@ describe("첫 제출 전달 상태(07b)", () => {
     const sending = ok(reduceAttempt(started().attempt, { kind: "submit", version: 1 }));
     const ended = observeWorkerExit(sending, WORKER, notice());
     if (!ended) throw new Error("expected exit");
-    expect(ended).toMatchObject({ stage: "review", finding: { kind: "unconfirmed", reason: "missing-result" }, dispatch: { state: "submitting" } });
+    expect(ended).toMatchObject({ stage: "settled", finding: { kind: "unconfirmed", reason: "missing-result" }, dispatch: { state: "submitting" } });
     expect(JSON.stringify(ended)).not.toContain("과제");
     expect(reduceAttempt(ended, { kind: "dispatched", result: "submitted" })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
   });
@@ -149,11 +146,11 @@ describe("보고·결과·종료(07b)", () => {
     }
   });
 
-  it("첫 결과로 review · 근거·참조 보존 · 같은 결과의 새 번호는 STALE · 다른 결과는 RESULT_CONFLICT · 결과 뒤 종료는 바꾸지 않는다", () => {
+  it("첫 결과로 settled · 근거·참조 보존 · 같은 결과의 새 번호는 STALE · 다른 결과는 RESULT_CONFLICT · 결과 뒤 종료는 바꾸지 않는다", () => {
     const run = submitted().attempt;
     const ref = notice("deferred");
     const review = ok(reduceAttempt(run, { kind: "result", finding: DONE, notice: ref }));
-    expect(review).toMatchObject({ stage: "review", finding: DONE, notice: ref, dispatch: { state: "submitted" }, version: 4 });
+    expect(review).toMatchObject({ stage: "settled", finding: DONE, notice: ref, dispatch: { state: "submitted" }, version: 4 });
     expect(reduceAttempt(review, { kind: "result", finding: DONE, notice: notice() })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
     expect(reduceAttempt(review, { kind: "result", finding: { ...DONE, outcome: "failed" }, notice: notice() }))
       .toMatchObject({ ok: false, code: "TERM_RESULT_CONFLICT" });
@@ -162,49 +159,32 @@ describe("보고·결과·종료(07b)", () => {
   });
 });
 
-describe("검토·참조 정리·재개(07b)", () => {
-  it("열린 결정이 있으면 REVIEW_REQUIRED · accept 는 succeeded 결과만 · 먼저 확정한 검토 하나만 · deferred 참조는 검토가 cleared 로", () => {
-    const run = submitted().attempt;
-    const review = ok(reduceAttempt(run, { kind: "result", finding: DONE, notice: notice("deferred") }));
-    expect(reduceAttempt(review, { kind: "review", decision: "accept", openDecisions: 1 })).toMatchObject({ ok: false, code: "TERM_REVIEW_REQUIRED" });
-    expect(reduceAttempt(run, { kind: "review", decision: "close", openDecisions: 0 })).toMatchObject({ ok: false, code: "TERM_REVIEW_REQUIRED" });
-    const accepted = ok(reduceAttempt(review, { kind: "review", decision: "accept", openDecisions: 0 }));
-    // deferred 는 즉시 cleared → 검토·참조가 모두 끝나 요약으로 축약(근거·참조 제거).
-    expect(accepted).toEqual({ taskId: TASK, attemptId: run.attemptId, parentInstance: MAIN, workerInstance: WORKER, tool: "codex",
-      version: 5, stage: "reviewed", decision: "accept", summary: "succeeded", dispatch: { state: "submitted" } });
-    expect(reduceAttempt(accepted, { kind: "review", decision: "close", openDecisions: 0 })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
-
-    const failed = ok(reduceAttempt(submitted().attempt, { kind: "result", finding: { ...DONE, outcome: "failed" }, notice: notice() }));
-    expect(reduceAttempt(failed, { kind: "review", decision: "accept", openDecisions: 0 })).toMatchObject({ ok: false, code: "TERM_BAD_REQUEST" });
-    const unconfirmed = observeWorkerExit(submitted().attempt, WORKER, notice());
-    if (!unconfirmed) throw new Error("expected exit");
-    expect(reduceAttempt(unconfirmed, { kind: "review", decision: "accept", openDecisions: 0 })).toMatchObject({ ok: false, code: "TERM_BAD_REQUEST" });
-    expect(ok(reduceAttempt(unconfirmed, { kind: "review", decision: "close", openDecisions: 0 }))).toMatchObject({ stage: "reviewed", decision: "close" });
+describe("종결·참조 정리·재개(07b · 총괄 자동 수신 A-01)", () => {
+  it("보류 참조는 승격되면 queued, 확인하면 cleared · 어느 쪽이든 stage·근거는 그대로 · 두 번째 확인은 STALE", () => {
+    const { attempt } = settled("failed", notice("deferred"));
+    const finding = { ...DONE, outcome: "failed" };
+    const promoted = ok(reduceAttempt(attempt, { kind: "notice", delivery: "queued" }));
+    expect(promoted).toMatchObject({ stage: "settled", finding, notice: { delivery: "queued" } });
+    for (const from of [attempt, promoted]) {
+      const cleared = ok(reduceAttempt(from, { kind: "notice", delivery: "cleared" }));
+      expect(cleared).toMatchObject({ stage: "settled", finding, notice: { delivery: "cleared" } });
+      expect(reduceAttempt(cleared, { kind: "notice", delivery: "queued" })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
+    }
+    expect(reduceAttempt(submitted().attempt, { kind: "notice", delivery: "cleared" })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
   });
 
-  it("queued 참조는 검토 뒤에도 유지 · 읽으면(cleared) 요약 · 먼저 읽으면 검토 전까지 근거 보존 · deferred 는 승격되면 queued", () => {
-    const review = ok(reduceAttempt(submitted().attempt, { kind: "result", finding: DONE, notice: notice("deferred") }));
-    const promoted = ok(reduceAttempt(review, { kind: "notice", delivery: "queued" }));
-    expect(promoted).toMatchObject({ notice: { delivery: "queued" } });
-    const kept = ok(reduceAttempt(promoted, { kind: "review", decision: "rework", openDecisions: 0 }));
-    expect(kept).toMatchObject({ stage: "reviewed", decision: "rework", finding: DONE, notice: { delivery: "queued" } });
-    expect(ok(reduceAttempt(kept, { kind: "notice", delivery: "cleared" }))).toMatchObject({ stage: "reviewed", summary: "succeeded" });
-    const readFirst = ok(reduceAttempt(promoted, { kind: "notice", delivery: "cleared" }));
-    expect(readFirst).toMatchObject({ stage: "review", finding: DONE, notice: { delivery: "cleared" } });
-    expect(ok(reduceAttempt(readFirst, { kind: "review", decision: "close", openDecisions: 0 }))).toMatchObject({ summary: "succeeded" });
-  });
-
-  it("continue — rework 뒤 같은 살아 있는 작업자에게 새 시도 하나 · 두 번째 continue·옛 시도는 STALE · 다른 총괄·검토 전 거절", () => {
-    const rework = reviewed("rework");
-    const request = { parentInstance: MAIN, attemptId: randomUUID(), brief: "후속 과제", workerAlive: true };
-    expect(continueTask(rework.slot, rework.attempt, { ...request, parentInstance: OTHER_MAIN })).toMatchObject({ ok: false, code: "TERM_MAIN_REQUIRED" });
-    expect(continueTask(rework.slot, rework.attempt, { ...request, workerAlive: false })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
-    const next = ok(continueTask(rework.slot, rework.attempt, request));
+  it("continue — 종결 뒤 바로 같은 살아 있는 작업자에게 새 시도 하나 · 두 번째 continue·옛 시도는 STALE · 실행 중·열린 결정은 BUSY · 다른 총괄 거절", () => {
+    const end = settled();
+    const request = { parentInstance: MAIN, attemptId: randomUUID(), brief: "후속 과제", workerAlive: true, openDecisions: 0 };
+    expect(continueTask(end.slot, end.attempt, { ...request, parentInstance: OTHER_MAIN })).toMatchObject({ ok: false, code: "TERM_MAIN_REQUIRED" });
+    expect(continueTask(end.slot, end.attempt, { ...request, workerAlive: false })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
+    expect(continueTask(end.slot, end.attempt, { ...request, openDecisions: 1 })).toMatchObject({ ok: false, code: "TERM_TASK_BUSY" });
+    const run = submitted();
+    expect(continueTask(run.slot, run.attempt, request)).toMatchObject({ ok: false, code: "TERM_TASK_BUSY" });
+    const next = ok(continueTask(end.slot, end.attempt, request));
     expect(next.slot).toEqual({ kind: "assigned", attemptId: request.attemptId });
     expect(next.attempt).toMatchObject({ attemptId: request.attemptId, workerInstance: WORKER, taskId: TASK, tool: "codex", version: 1,
       stage: "running", dispatch: { state: "waiting", brief: "후속 과제" } });
-    expect(continueTask(next.slot, rework.attempt, { ...request, attemptId: randomUUID() })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
-    const accepted = reviewed("accept");
-    expect(continueTask(accepted.slot, accepted.attempt, request)).toMatchObject({ ok: false, code: "TERM_REVIEW_REQUIRED" });
+    expect(continueTask(next.slot, end.attempt, { ...request, attemptId: randomUUID() })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
   });
 });

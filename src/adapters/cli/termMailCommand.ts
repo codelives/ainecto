@@ -1,6 +1,6 @@
 import { termRequest, termRequestAfterCaps } from "../../core/term/client";
 import { TermError } from "../../core/term/errors";
-import { delegationRefusal, supportsWorkerV1, type OuterCaps } from "../../core/term/holderTalk";
+import { delegationRefusal, supportsWorkerV2, type OuterCaps } from "../../core/term/holderTalk";
 import { MAIL_MAX_BYTES } from "../../core/term/limits";
 import { encodeMailJson, parseResultBody } from "../../core/term/mailbox";
 import type { TermPaths } from "../../core/term/paths";
@@ -20,16 +20,15 @@ export const TERM_MAIL_HELP_LINES: readonly string[] = [
   "  ainecto term mail send --to <coordinatorUUID> --seq N --type question --needs-user --attempt <attemptUUID> --stdin   (worker) ask the person through the coordinator",
   "  ainecto term mail send --to <coordinatorUUID> --seq N --type done --attempt <attemptUUID> --outcome succeeded|failed --stdin   (worker) the result once: JSON {\"result\",\"evidence\"}",
   "  ainecto term mail decide --to <coordinatorUUID> <questionUUID> --stdin|--dismiss   (you) answer or close a worker's question",
-  "  ainecto term mail review --attempt <attemptUUID> --decision accept|rework|close    (you) review a worker's result",
-  "      decide and review are for you, in a terminal outside term sessions; not available on Windows yet (TERM_OWNER_REQUIRED)",
-  "  ainecto term mail continue --task <taskUUID> --attempt <attemptUUID> --stdin   (coordinator) give the same worker the next task once the person reviewed it as rework",
+  "      decide is for you, in a terminal outside term sessions; not available on Windows yet (TERM_OWNER_REQUIRED)",
+  "  ainecto term mail continue --task <taskUUID> --attempt <attemptUUID> --stdin   (coordinator) give the same live worker the next task after its result",
   "  ainecto term mail dispatch --attempt <attemptUUID> --version N   (coordinator) type the task in again only when it was not sent at all (notSent)",
 ];
 
 /** `term mail` 의 옵션(termWorkerArgs.splitArgs 의 모양) — 동작마다 받는 것은 termWorkerArgs.parseMailCommand 가 가른다. */
 export const TERM_MAIL_FLAGS = {
   to: "string", seq: "count", type: "string", "reply-to": "string", stdin: "boolean", "needs-user": "boolean", attempt: "string", outcome: "string",
-  decisions: "boolean", owner: "string", dismiss: "boolean", decision: "string", task: "string", version: "count",
+  decisions: "boolean", owner: "string", dismiss: "boolean", task: "string", version: "count",
 } as const;
 
 interface TermMailInput {
@@ -38,10 +37,10 @@ interface TermMailInput {
 }
 
 /**
- * `ainecto term mail …`(term 우편함 04·07 · 설계 04 «3 CLI 명령»·07 «3.2·3.3») — 이 세션의 우편함과 총괄 위임의 조회·결정·검토·재개. 네트워크·로그인 없이 같은 holder 안에서만.
- * ★«나»는 이 명령을 돌린 프로세스가 속한 세션이다 — 바깥이 운영체제에서 확인한다(이름·인자로 고르지 않는다). 결정·검토는 사람이 자기 터미널에서(바깥이 소유자를 확인).
+ * `ainecto term mail …`(term 우편함 04·07 · 설계 04 «3 CLI 명령»·07 «3.2·3.3») — 이 세션의 우편함과 총괄 위임의 조회·결정·재개. 네트워크·로그인 없이 같은 holder 안에서만.
+ * ★«나»는 이 명령을 돌린 프로세스가 속한 세션이다 — 바깥이 운영체제에서 확인한다(이름·인자로 고르지 않는다). 결정은 사람이 자기 터미널에서(바깥이 소유자를 확인).
  * 본문은 표준 입력에서만(수신 중 MAIL_MAX_BYTES 로 자른다). 출력은 성공·--json 모두 한 줄 JSON(공통 직렬화기 encodeMailJson) — 송신자 글은 data 아래 문자열이다.
- * 07 op 는 바깥이 workerV1 을 알리고 holder 말이 완전할 때만 보낸다 — 아니면 보내기 전에 TERM_MAIL_UNSUPPORTED.
+ * 07 op 는 바깥이 workerV2 를 알리고 holder 말이 완전할 때만 보낸다 — 아니면 보내기 전에 TERM_MAIL_UNSUPPORTED.
  */
 export async function executeTermMailCommand(paths: TermPaths, args: ParsedTermArgs, input: TermMailInput): Promise<number> {
   const command = parseMailCommand(args);
@@ -72,7 +71,7 @@ function legacyBody(command: Extract<MailCommand, { op: "mail-check" | "mail-ack
 /** status(요약은 07 이 되면 역할·결정 수까지)·07 op — 이 연결이 본 holder 에 고정한다. */
 function workerBody(command: Exclude<MailCommand, { op: "mail-check" | "mail-ack" | "mail-send" }>, caps: OuterCaps | undefined,
   body: string | undefined): TermRequestBody {
-  const supported = caps !== undefined && supportsWorkerV1(caps);
+  const supported = caps !== undefined && supportsWorkerV2(caps);
   if (command.op === "mail-status") return supported ? { op: "worker-status", holder: caps.holder, query: { kind: "summary" } } : { op: "mail-status" };
   if (!supported) {
     throw new TermError("TERM_MAIL_UNSUPPORTED", delegationRefusal(caps, "was sent or changed", CLI_VERSION));
@@ -91,8 +90,6 @@ function workerBody(command: Exclude<MailCommand, { op: "mail-check" | "mail-ack
     case "worker-decide":
       return { op: command.op, holder, parentInstance: command.parentInstance, mailId: command.mailId,
         action: command.action === "dismiss" ? { kind: "dismiss" } : { kind: "answer", body: body ?? "" } };
-    case "worker-review":
-      return { ...command, holder };
     case "worker-continue":
       return { ...command, holder, brief: body ?? "" };
     case "worker-dispatch":

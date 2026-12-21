@@ -1,11 +1,12 @@
 /**
  * holder 말 — 바깥(`term daemon`)이 holder(`term holder`)에 보내는 요청의 op·칸 목록(세션 유지 구조 설계 3-1 «말은 추가만»).
  * ★한 번 낸 op·칸은 지우지도, 이름을 바꾸지도, 뜻을 바꾸지도 않는다. 새 일은 새 op·새 칸으로만 더한다.
+ *   단 하나의 예외: 사람 검토 op `worker-review` 는 0.23.0 이 폐기했다(종결 계약이 바뀜 · 총괄 자동 수신 설계 «1»·«8») — 세대는 workerV2 표지가 가른다.
  *   이 목록은 기준 파일(test/fixtures/holder-talk.baseline.json — 덧붙이기만)과 견주는 시험이 지킨다.
  * 선 위 모양(파싱)은 protocol.ts 한 곳이다 — 이 표는 «holder 가 무엇을 아는가»를 바깥에 알리는 기능 묻기(caps)의 값이다.
  */
 /**
- * 07 의 rules-new 칸 — ★07 지원 판정({@link supportsWorkerV1}·{@link outerWorkerMarks})은 이 배열만 본다. 전체 말({@link HOLDER_TALK})·파서는 여기에
+ * 07 의 rules-new 칸 — ★07 지원 판정({@link supportsWorkerV2}·{@link outerWorkerMarks})은 이 배열만 본다. 전체 말({@link HOLDER_TALK})·파서는 여기에
  * 선택 칸 intent(총괄 웹·resume 설계 «5.1» — 지정 재개·웹 표준 실행)를 더한 값이다. intent 를 모르는 holder 에서도 07 위임은 그대로 켜진다.
  */
 export const RULES_NEW_07 = ["holder", "name", "cwd", "tool", "env", "cols", "rows", "project", "caller", "deadline"] as const;
@@ -50,7 +51,7 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "mail-action": ["name", "instance", "channel", "action", "opId", "revision", "check", "droppableCount", "deadline"],
   /**
    * 총괄의 직접 위임(term 우편함 07) — caller 는 바깥이 확인해 싣는 호출자 계보, owner 는 사람 전용 op 에 바깥이 붙이는 소유자 확인 결과,
-   * holder 는 CLI 가 기능 묻기로 본 holder uuid(다르면 거절). 바깥·holder 가 모두 알고 바깥이 workerV1 을 알릴 때만 CLI 가 쓴다({@link supportsWorkerV1}).
+   * holder 는 CLI 가 기능 묻기로 본 holder uuid(다르면 거절). 바깥·holder 가 모두 알고 바깥이 workerV2 를 알릴 때만 CLI 가 쓴다({@link supportsWorkerV2}).
    */
   "rules-new": [...RULES_NEW_07, "intent"],
   "worker-start": ["holder", "parentInstance", "taskId", "name", "tool", "brief", "cwd", "project", "after", "cols", "rows", "caller", "deadline"],
@@ -60,7 +61,6 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "worker-question": ["holder", "to", "seq", "attemptId", "body", "caller", "deadline"],
   "worker-done": ["holder", "to", "seq", "attemptId", "outcome", "body", "caller", "deadline"],
   "worker-decide": ["holder", "parentInstance", "mailId", "action", "caller", "owner", "deadline"],
-  "worker-review": ["holder", "attemptId", "decision", "caller", "owner", "deadline"],
   /** attach 흐름 줄(id 없음). */
   in: ["d"],
   resize: ["cols", "rows"],
@@ -79,6 +79,8 @@ export interface HolderCaps {
   lease: { outer: string; version: string } | null;
   /** 지금 쓰는 계산 모듈(설계 3-2) — 판 · 불러온 파일의 지문(묶여 온 것이면 없음). 이 칸이 없는 holder 는 없다(첫 holder 판부터). */
   compute?: { version: string; digest?: string };
+  /** 종결 계약(running → settled · 사람 검토 없음)을 따르는 holder 의 선언 — 말 목록만으로는 0.22.0 이하와 가를 수 없다. */
+  workerV2?: true;
   /** agy 총괄 임시 정의를 만들 수 있다는 holder 의 선언(07 «6.1») — 바깥이 검증해 {@link OuterCaps.agyMainV1} 로 넘긴다. */
   agyMainV1?: true;
 }
@@ -102,6 +104,7 @@ export function holderCaps(data: unknown): HolderCaps | undefined {
     talk: talk as Record<string, string[]>,
     lease: lease as HolderCaps["lease"],
     ...(compute ? { compute } : {}),
+    ...(value.workerV2 === true ? { workerV2: true as const } : {}),
     ...(value.agyMainV1 === true ? { agyMainV1: true as const } : {}),
   };
 }
@@ -128,21 +131,21 @@ export interface OuterCaps {
    */
   outerTalk?: Record<string, string[]>;
   /**
-   * 총괄의 직접 위임 표지(term 우편함 07) — 바깥이 호출자 판정·기한·전용 op 를 처리하고 실제 holder 말이 완전할 때만 true. 기본 미지원(Ryan 12-17).
-   * holder 목록만으로는 구 바깥의 전달 능력을 보증하지 못하므로 바깥이 따로 알린다.
+   * 총괄의 직접 위임 표지(term 우편함 07) — 바깥이 호출자 판정·기한·전용 op 를 처리하고 실제 holder 가 선언했고 말이 완전할 때만 true. 기본 미지원(Ryan 12-17).
+   * holder 목록만으로는 구 바깥의 전달 능력을 보증하지 못하므로 바깥이 따로 알린다. ★0.22.0 이하의 표지(workerV1 — 사람 검토 계약)는 알리지도 읽지도 않는다.
    */
-  workerV1?: true;
+  workerV2?: true;
   /** agy 총괄 임시 정의 선택 표시(07 «6.1») — 총괄 agy 에만 쓴다. 작업자·다른 도구의 판정에는 넣지 않는다. 기본 미지원. */
   agyMainV1?: true;
 }
 
 /** 07 작업자 경로가 기대는 op — 03 제출·잠금 해제·확인 번호, 04 우편, 07 전용 op 전부(설계 07 «4.1» 2). 칸은 이 CLI 의 {@link HOLDER_TALK} 그대로. */
 const WORKER_REQUIRED = ["submit", "unlock", "send", "key", "mail-status", "mail-send", "mail-check", "mail-ack", "rules-new", "worker-start",
-  "worker-continue", "worker-dispatch", "worker-status", "worker-question", "worker-done", "worker-decide", "worker-review"] as const;
+  "worker-continue", "worker-dispatch", "worker-status", "worker-question", "worker-done", "worker-decide"] as const;
 
 /** 이 조합에서 07 작업자 경로를 쓸 수 있나 — 바깥 표지 + holder·바깥 말 모두에 필수 op·칸이 다 있다. 하나라도 빠지면 전용 요청을 보내지 않는다. 순수 함수. */
-export function supportsWorkerV1(caps: OuterCaps): boolean {
-  return caps.workerV1 === true && speaksWorker(caps.talk) && speaksWorker(caps.outerTalk);
+export function supportsWorkerV2(caps: OuterCaps): boolean {
+  return caps.workerV2 === true && speaksWorker(caps.talk) && speaksWorker(caps.outerTalk);
 }
 
 /** 이 말이 07 필수 op 와 이 CLI 의 칸을 빠짐없이 갖는가(문자열 배열 구조까지). 순수 함수. */
@@ -159,21 +162,21 @@ function speaksWorker(talk: Record<string, string[]> | undefined): boolean {
  * 한쪽이라도 없으면 새 요청을 보내지 않는다(로컬 재개는 원래 new 한 번 · 웹은 광고 없음). 순수 함수.
  */
 export function supportsRulesIntent(caps: OuterCaps): boolean {
-  return supportsWorkerV1(caps) && [caps.talk, caps.outerTalk].every((talk) => talk?.["rules-new"]?.includes("intent") === true);
+  return supportsWorkerV2(caps) && [caps.talk, caps.outerTalk].every((talk) => talk?.["rules-new"]?.includes("intent") === true);
 }
 
 /**
- * 바깥이 caps 에 더할 07 표지(설계 07 «4.1» 3) — ★바깥 자신은 이 판의 전달(호출자·기한·전용 op)을 알므로, 실제 holder 말이 완전할 때만 workerV1.
+ * 바깥이 caps 에 더할 07 표지(설계 07 «4.1» 3) — ★바깥 자신은 이 판의 전달(호출자·기한·전용 op)을 알므로, 실제 holder 가 workerV2 를 선언했고 말이 완전할 때만 workerV2.
  * agyMainV1 은 그 위에 holder 가 선언했을 때만. 구 holder 면 둘 다 없다. 순수 함수 — 표지를 켜는 곳은 Outer.caps() 한 곳.
  */
-export function outerWorkerMarks(holder: HolderCaps): Pick<OuterCaps, "workerV1" | "agyMainV1"> {
-  if (!speaksWorker(holder.talk)) return {};
-  return holder.agyMainV1 === true ? { workerV1: true, agyMainV1: true } : { workerV1: true };
+export function outerWorkerMarks(holder: HolderCaps): Pick<OuterCaps, "workerV2" | "agyMainV1"> {
+  if (holder.workerV2 !== true || !speaksWorker(holder.talk)) return {};
+  return holder.agyMainV1 === true ? { workerV2: true, agyMainV1: true } : { workerV2: true };
 }
 
 /** agy 총괄 시작문을 붙여도 되나 — 작업자 경로 + 선택 표시. 없으면 agy 는 원래 new 로 연다. 순수 함수. */
 export function agyMainReady(caps: OuterCaps): boolean {
-  return caps.agyMainV1 === true && supportsWorkerV1(caps);
+  return caps.agyMainV1 === true && supportsWorkerV2(caps);
 }
 
 /** 바깥과 holder 가 둘 다 이 op 를 아는가 — 새 op 를 보내기 전에 본다(판 번호로 짐작하지 않는다). 순수 함수. */
@@ -193,7 +196,7 @@ export function outerCaps(data: unknown): OuterCaps | undefined {
     && typeof value.holderVersion === "string" && typeof value.holderPid === "number" && talkOk
     ? { outer: value.outer, version: value.version, holder: value.holder, holderVersion: value.holderVersion, holderPid: value.holderPid,
       talk: talk as Record<string, string[]>, ...(outerTalkOk ? { outerTalk: outerTalk as Record<string, string[]> } : {}),
-      ...(value.workerV1 === true ? { workerV1: true as const } : {}), ...(value.agyMainV1 === true ? { agyMainV1: true as const } : {}) }
+      ...(value.workerV2 === true ? { workerV2: true as const } : {}), ...(value.agyMainV1 === true ? { agyMainV1: true as const } : {}) }
     : undefined;
 }
 

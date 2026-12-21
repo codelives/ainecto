@@ -27,8 +27,10 @@ describe("termRules — 시작문 한 벌(07a)", () => {
     expect(sub.startsWith("You are a worker.")).toBe(true);
     expect(sub.endsWith("Assignment JSON follows.")).toBe(true);
     expect(sub).not.toMatch(/[\r\n]/);
-    expect(main.startsWith("Coordinate in the user's language.")).toBe(true);
+    expect(main.startsWith("Coordinate in the user's language and follow user and project instructions.")).toBe(true);
     expect(main.split("\n\n")).toHaveLength(7);
+    // 사람 검토를 기다리거나 한 건마다 턴을 끊으라는 옛 문장이 없다.
+    for (const text of [sub, main]) expect(text).not.toMatch(/rework|mail review|announce the assignment in one line and end your turn/);
     for (const text of [sub, main]) {
       expect(text).not.toMatch(UUID);
       expect(text).toMatch(/^[\x20-\x7e\n]+$/);

@@ -98,14 +98,13 @@ describe("term mail — 동작별 허용 옵션", () => {
       .toEqual({ op: "worker-done", to: M, seq: 4, attemptId: A, outcome: "succeeded" });
   });
 
-  it("07 조회·결정·검토·재개·재전달", () => {
+  it("07 조회·결정·재개·재전달", () => {
     expect(mail(["status", "--attempt", A])).toEqual({ op: "worker-status", query: { kind: "attempt", attemptId: A } });
     expect(mail(["status", "--decisions"])).toEqual({ op: "worker-status", query: { kind: "decisions" } });
     expect(mail(["status", "--owner", M])).toEqual({ op: "worker-status", query: { kind: "summary", ownerMain: M } });
     expect(mail(["status", "--owner", M, "--decisions"])).toEqual({ op: "worker-status", query: { kind: "decisions", ownerMain: M } });
     expect(mail(["decide", "--to", M, A, "--stdin"])).toEqual({ op: "worker-decide", parentInstance: M, mailId: A, action: "answer" });
     expect(mail(["decide", "--to", M, A, "--dismiss"])).toEqual({ op: "worker-decide", parentInstance: M, mailId: A, action: "dismiss" });
-    expect(mail(["review", "--attempt", A, "--decision", "rework"])).toEqual({ op: "worker-review", attemptId: A, decision: "rework" });
     expect(mail(["continue", "--task", T, "--attempt", A, "--stdin"])).toEqual({ op: "worker-continue", taskId: T, attemptId: A });
     expect(mail(["dispatch", "--attempt", A, "--version", "3"])).toEqual({ op: "worker-dispatch", attemptId: A, version: 3 });
   });
@@ -126,7 +125,7 @@ describe("term mail — 동작별 허용 옵션", () => {
       ["decide", "--to", M, A, "--stdin", "--dismiss"],
       ["decide", "--to", M, A],
       ["decide", "--to", M, "--dismiss"],
-      ["review", "--attempt", A, "--decision", "merge"],
+      ["review", "--attempt", A],
       ["continue", "--task", T, "--attempt", A],
       ["dispatch", "--attempt", A],
       ["ack", "r1", "r2"],
@@ -163,9 +162,10 @@ describe("도움말 — 07 명령과 제약(07d)", () => {
     const help = TERM_HELP_LINES.join("\n");
     for (const part of ["--no-rules", "term new <name> --parent <coordinatorUUID> --task <taskUUID>", "term rules show --role main|sub",
       "--type done --attempt <attemptUUID> --outcome succeeded|failed", "--needs-user --attempt <attemptUUID>", "term mail status [--attempt <attemptUUID> | --decisions]",
-      "term mail decide --to <coordinatorUUID> <questionUUID> --stdin|--dismiss", "term mail review --attempt <attemptUUID> --decision accept|rework|close",
+      "term mail decide --to <coordinatorUUID> <questionUUID> --stdin|--dismiss",
       "term mail continue --task <taskUUID> --attempt <attemptUUID> --stdin", "term mail dispatch --attempt <attemptUUID> --version N", "Windows"]) {
       expect({ part, found: help.includes(part) }).toEqual({ part, found: true });
     }
+    expect(help).not.toContain("mail review");
   });
 });

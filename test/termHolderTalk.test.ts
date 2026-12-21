@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agyMainReady, delegationRefusal, HOLDER_TALK, holderCaps, outdatedHolder, outerWorkerMarks, supportsRulesIntent, supportsWorkerV1, type HolderCaps,
+import { agyMainReady, delegationRefusal, HOLDER_TALK, holderCaps, outdatedHolder, outerWorkerMarks, supportsRulesIntent, supportsWorkerV2, type HolderCaps,
   type OuterCaps } from "../src/core/term/holderTalk";
 import { parseClientMessage } from "../src/core/term/protocol";
 
@@ -20,7 +20,7 @@ const SAMPLE: Record<string, unknown> = {
   channel: "c", action: "drop", opId: "o", revision: 3, droppableCount: 2,
   tool: "claude", brief: "b", parentInstance: "00000000-0000-4000-8000-000000000006", taskId: "00000000-0000-4000-8000-000000000007",
   attemptId: "00000000-0000-4000-8000-000000000008", after: "00000000-0000-4000-8000-000000000009", mailId: "00000000-0000-4000-8000-00000000000a",
-  query: { kind: "summary" }, outcome: "succeeded", decision: "rework",
+  query: { kind: "summary" }, outcome: "succeeded",
 };
 
 /** 공통 SAMPLE 로 나타낼 수 없는 칸 — op 별 유효 예시(설계 07 «9.1»). 사람 전용 op 의 owner 는 바깥이 붙이는 소유자 확인 결과다. */
@@ -30,7 +30,6 @@ const SAMPLE_BY_OP: Record<string, Record<string, unknown>> = {
   "worker-dispatch": { version: 3 },
   "worker-status": { owner: OWNER_PROOF },
   "worker-decide": { owner: OWNER_PROOF, action: { kind: "dismiss" } },
-  "worker-review": { owner: OWNER_PROOF },
 };
 
 describe("holder 말 — 기준 파일보다 줄지 않는다", () => {
@@ -38,6 +37,13 @@ describe("holder 말 — 기준 파일보다 줄지 않는다", () => {
     const missing = Object.entries(baseline).flatMap(([op, fields]) =>
       HOLDER_TALK[op] === undefined ? [op] : fields.filter((field) => !HOLDER_TALK[op]!.includes(field)).map((field) => `${op}.${field}`));
     expect(missing).toEqual([]);
+  });
+
+  it("0.23.0 이 폐기한 op 는 사람 검토 하나 — 광고하지 않고 선 위에서도 거절한다(기준에서 뺀 것도 이것뿐)", () => {
+    expect(HOLDER_TALK["worker-review"]).toBeUndefined();
+    expect(baseline["worker-review"]).toBeUndefined();
+    expect(() => parseClientMessage(JSON.stringify({ op: "worker-review", id: "r", holder: SAMPLE.holder, attemptId: SAMPLE.attemptId, decision: "accept" })))
+      .toThrow(/Unknown op/);
   });
 
   it("지금 말의 op 마다 모든 칸을 실은 줄을 선 위 모양이 읽는다(표와 파서가 어긋나지 않는다)", () => {
@@ -51,7 +57,7 @@ describe("holder 말 — 기준 파일보다 줄지 않는다", () => {
 
 describe("07 작업자 기능 판정 — 바깥 표지와 실제 holder 말이 모두 있어야(설계 07 «4.1»)", () => {
   const full: OuterCaps = { outer: "o", version: "0.21.0", holder: "h", holderVersion: "0.21.0", holderPid: 1,
-    talk: HOLDER_TALK as Record<string, string[]>, outerTalk: HOLDER_TALK as Record<string, string[]>, workerV1: true };
+    talk: HOLDER_TALK as Record<string, string[]>, outerTalk: HOLDER_TALK as Record<string, string[]>, workerV2: true };
   const without = (op: string, field?: string): Record<string, string[]> => {
     const talk = Object.fromEntries(Object.entries(HOLDER_TALK).map(([key, fields]) => [key, [...fields]]));
     if (field === undefined) delete talk[op];
@@ -59,48 +65,51 @@ describe("07 작업자 기능 판정 — 바깥 표지와 실제 holder 말이 �
     return talk;
   };
 
-  it("workerV1 표지 + 03·04·07 필수 op·칸이 모두 있으면 지원", () => {
-    expect(supportsWorkerV1(full)).toBe(true);
+  it("workerV2 표지 + 03·04·07 필수 op·칸이 모두 있으면 지원", () => {
+    expect(supportsWorkerV2(full)).toBe(true);
   });
 
   it("바깥 표지 없음(구 바깥)·바깥 말 없음·holder 의 필수 칸 하나라도 없음이면 미지원", () => {
-    expect(supportsWorkerV1({ ...full, workerV1: undefined })).toBe(false);
-    expect(supportsWorkerV1({ ...full, outerTalk: undefined })).toBe(false);
+    expect(supportsWorkerV2({ ...full, workerV2: undefined })).toBe(false);
+    expect(supportsWorkerV2({ ...full, outerTalk: undefined })).toBe(false);
     for (const [op, field] of [["worker-start", undefined], ["worker-done", "outcome"], ["submit", "check"], ["unlock", "check"], ["send", "check"],
-      ["mail-send", "caller"], ["worker-review", "owner"], ["rules-new", "tool"]] as const) {
-      expect({ op, field, ok: supportsWorkerV1({ ...full, talk: without(op, field) }) }).toEqual({ op, field, ok: false });
+      ["mail-send", "caller"], ["worker-decide", "owner"], ["rules-new", "tool"]] as const) {
+      expect({ op, field, ok: supportsWorkerV2({ ...full, talk: without(op, field) }) }).toEqual({ op, field, ok: false });
     }
   });
 
   it("agy 총괄은 선택 표시 agyMainV1 까지 — 다른 도구·작업자 판정에는 섞지 않는다", () => {
     expect(agyMainReady(full)).toBe(false);
     expect(agyMainReady({ ...full, agyMainV1: true })).toBe(true);
-    expect(agyMainReady({ ...full, agyMainV1: true, workerV1: undefined })).toBe(false);
-    expect(supportsWorkerV1({ ...full, agyMainV1: undefined })).toBe(true);
+    expect(agyMainReady({ ...full, agyMainV1: true, workerV2: undefined })).toBe(false);
+    expect(supportsWorkerV2({ ...full, agyMainV1: undefined })).toBe(true);
   });
 
-  it("바깥의 표지(07d) — 실제 holder 말이 완전할 때만 workerV1, agyMainV1 은 holder 가 선언했을 때만 덧붙인다(구 holder 는 둘 다 없음)", () => {
-    const holder: HolderCaps = { holder: "h", pid: 1, version: "0.21.0", talk: HOLDER_TALK as Record<string, string[]>, lease: null };
-    expect(outerWorkerMarks(holder)).toEqual({ workerV1: true });
-    expect(outerWorkerMarks({ ...holder, agyMainV1: true })).toEqual({ workerV1: true, agyMainV1: true });
-    for (const [op, field] of [["worker-review", undefined], ["mail-check", "caller"], ["submit", "check"], ["rules-new", "deadline"]] as const) {
+  it("바깥의 표지(07d) — 실제 holder 말이 완전할 때만 workerV2, agyMainV1 은 holder 가 선언했을 때만 덧붙인다(구 holder 는 둘 다 없음)", () => {
+    const holder: HolderCaps = { holder: "h", pid: 1, version: "0.21.0", talk: HOLDER_TALK as Record<string, string[]>, lease: null, workerV2: true };
+    expect(outerWorkerMarks(holder)).toEqual({ workerV2: true });
+    // ★말 목록이 완전해도 새 종결 계약을 선언하지 않은 holder(0.22.0 이하)면 표지 0 — 옛 표지 workerV1 은 싣지도 읽지도 않는다.
+    expect(outerWorkerMarks({ ...holder, workerV2: undefined, agyMainV1: true })).toEqual({});
+    expect(holderCaps({ ...holder, workerV2: undefined, workerV1: true })?.workerV2).toBeUndefined();
+    expect(outerWorkerMarks({ ...holder, agyMainV1: true })).toEqual({ workerV2: true, agyMainV1: true });
+    for (const [op, field] of [["worker-decide", undefined], ["mail-check", "caller"], ["submit", "check"], ["rules-new", "deadline"]] as const) {
       expect({ op, field, marks: outerWorkerMarks({ ...holder, agyMainV1: true, talk: without(op, field) }) }).toEqual({ op, field, marks: {} });
     }
     // holder 의 caps 답이 선언을 싣고 읽힌다 — 틀린 값은 버린다.
     expect(holderCaps({ ...holder, agyMainV1: true })?.agyMainV1).toBe(true);
     expect(holderCaps({ ...holder, agyMainV1: "yes" })?.agyMainV1).toBeUndefined();
-    expect(supportsWorkerV1({ ...full, ...outerWorkerMarks(holder) })).toBe(true);
+    expect(supportsWorkerV2({ ...full, ...outerWorkerMarks(holder) })).toBe(true);
   });
 
-  it("rules-new.intent(총괄 웹·resume «5.1») — 양쪽 말에 있어야 새 요청 · ★한쪽에서 intent 만 빠지면 07·workerV1 은 그대로", () => {
+  it("rules-new.intent(총괄 웹·resume «5.1») — 양쪽 말에 있어야 새 요청 · ★한쪽에서 intent 만 빠지면 07·workerV2 은 그대로", () => {
     expect(supportsRulesIntent(full)).toBe(true);
     for (const side of ["talk", "outerTalk"] as const) {
       const caps = { ...full, [side]: without("rules-new", "intent") };
-      expect({ side, worker: supportsWorkerV1(caps), intent: supportsRulesIntent(caps) }).toEqual({ side, worker: true, intent: false });
+      expect({ side, worker: supportsWorkerV2(caps), intent: supportsRulesIntent(caps) }).toEqual({ side, worker: true, intent: false });
     }
-    const holder: HolderCaps = { holder: "h", pid: 1, version: "0.21.6", talk: without("rules-new", "intent"), lease: null };
-    expect(outerWorkerMarks(holder)).toEqual({ workerV1: true });
-    expect(supportsRulesIntent({ ...full, workerV1: undefined })).toBe(false);
+    const holder: HolderCaps = { holder: "h", pid: 1, version: "0.21.6", talk: without("rules-new", "intent"), lease: null, workerV2: true };
+    expect(outerWorkerMarks(holder)).toEqual({ workerV2: true });
+    expect(supportsRulesIntent({ ...full, workerV2: undefined })).toBe(false);
     expect(supportsRulesIntent({ ...full, outerTalk: undefined })).toBe(false);
   });
 });

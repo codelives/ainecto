@@ -484,6 +484,7 @@ class Holder {
       talk: Object.fromEntries(Object.entries(HOLDER_TALK).map(([op, fields]) => [op, [...fields]])),
       lease: this.lease ? { outer: this.lease.outer, version: this.lease.version } : null,
       compute: this.compute.describe(),
+      workerV2: true,
       // agy 총괄 임시 정의는 «이 사용자만» 권한을 파일 모드로 보장할 수 있는 곳에서만 선언한다(Windows ACL 은 아직 다루지 않는다).
       ...(ownerOnlyFileModes() ? { agyMainV1: true as const } : {}),
     };
@@ -735,9 +736,6 @@ class Holder {
       case "worker-decide":
         this.assertHolder(request.holder);
         return { data: await this.desk.decide(request, this.deskContext(connection, request)) };
-      case "worker-review":
-        this.assertHolder(request.holder);
-        return { data: await this.desk.review(request, this.deskContext(connection, request)) };
     }
   }
 

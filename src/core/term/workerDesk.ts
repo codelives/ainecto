@@ -95,10 +95,11 @@ export class WorkerDesk {
     // 첫 입력 한 줄의 크기·모양은 프로세스를 만들기 «전에» 확정한다(UUID 길이는 고정이라 지금 값으로 잰다).
     buildWorkerInput({ parentInstance: request.parentInstance, taskId: request.taskId, attemptId }, request.brief);
     const previous = request.after === undefined ? undefined : this.attempts.get(request.after);
+    const openDecisions = previous ? this.openDecisions(main, previous) : 0;
     // ★이름과 작업을 한 동기 구간에서 함께 선점한다(설계 «7.2» 1).
     const reserved = take(reserveTask(this.tasks.get(request.taskId), { requestId: context.requestId, parentInstance: request.parentInstance,
       ...(request.after !== undefined ? { after: request.after } : {}) },
-    { nameTaken: this.host.nameTaken(request.name), ...(previous ? { previous, previousExited: !this.workers.has(previous.workerInstance) } : {}) }));
+    { nameTaken: this.host.nameTaken(request.name), ...(previous ? { previous, previousExited: !this.workers.has(previous.workerInstance), openDecisions } : {}) }));
     this.tasks.set(request.taskId, reserved);
     this.host.claimName(request.name);
     const plan = planWorkerLaunch(request.tool);
@@ -125,14 +126,14 @@ export class WorkerDesk {
       this.host.discard(worker);
       throw refused(assigned);
     }
-    if (reserved.kind === "starting" && reserved.previous !== undefined) this.attempts.delete(reserved.previous);
     this.tasks.set(request.taskId, assigned.value.slot);
     this.attempts.set(attemptId, assigned.value.attempt);
+    if (request.after !== undefined) this.forgetReplaced(request.after);
     this.host.changed();
     return this.dispatched(await this.dispatch(attemptId, worker, main, context), worker);
   }
 
-  /** 살아 있는 담당자에게 재개(설계 «3.3») — rework 검토를 받은 현재 시도에서 같은 작업자로 새 시도 하나와 첫 제출 한 건. */
+  /** 살아 있는 담당자에게 재개(설계 «3.3») — 종결한 현재 시도에서 같은 작업자로 새 시도 하나와 첫 제출 한 건. */
   async continueTask(request: Extract<TermWorkerRequestBody, { op: "worker-continue" }>, context: DeskContext): Promise<Record<string, unknown>> {
     checkWorkerBrief(request.brief);
     const main = await this.host.caller(context.caller);
@@ -144,11 +145,10 @@ export class WorkerDesk {
     const attemptId = randomUUID();
     buildWorkerInput({ parentInstance: previous.parentInstance, taskId: previous.taskId, attemptId }, request.brief);
     const next = take(continueTask(this.tasks.get(request.taskId), previous, { parentInstance: main.instance, attemptId, brief: request.brief,
-      workerAlive: worker !== undefined }));
+      workerAlive: worker !== undefined, openDecisions: this.openDecisions(main, previous) }));
     this.tasks.set(request.taskId, next.slot);
     this.attempts.set(attemptId, next.attempt);
-    // 요약으로 줄인 직전 시도는 지운다 — 아직 읽지 않은 참조가 있으면 근거를 위해 남긴다.
-    if ("summary" in previous) this.attempts.delete(previous.attemptId);
+    this.forgetReplaced(previous.attemptId);
     const done = await this.dispatch(attemptId, worker!, main, context);
     return { ...this.dispatched(done, worker!), previousAttemptId: previous.attemptId };
   }
@@ -207,7 +207,7 @@ export class WorkerDesk {
       attemptId: request.attemptId, body: request.body }, () => this.assertReporter(sender, attempt, request.to));
   }
 
-  /** 작업자 결과(done) — 시도 확정(running → review)과 결과 참조 배정을 같은 동기 구간에서(설계 «8.1» 4). */
+  /** 작업자 결과(done) — 시도 확정(running → settled)과 결과 참조 배정을 같은 동기 구간에서(설계 «8.1» 4). */
   async done(request: Extract<TermWorkerRequestBody, { op: "worker-done" }>, context: DeskContext): Promise<unknown> {
     const sender = await this.host.caller(context.caller);
     const attempt = this.attempts.get(request.attemptId);
@@ -237,19 +237,21 @@ export class WorkerDesk {
     return main.mailbox.resolveDecision(request.mailId, request.action, this.host.live(question.from)?.mailbox, question.attemptId);
   }
 
-  /** 사람 검토(설계 «8.2») — 열린 결정이 남으면 보류 · accept 는 근거 있는 succeeded 만 · 먼저 확정한 한 건만. 검토가 다음 실행을 만들지 않는다. */
-  async review(request: Extract<TermWorkerRequestBody, { op: "worker-review" }>, context: DeskContext): Promise<unknown> {
-    await this.host.owner(context.owner, context.caller);
-    const attempt = this.attempts.get(request.attemptId);
-    const main = attempt && this.host.live(attempt.parentInstance);
-    if (!attempt || !main) throw new TermError("TERM_ATTEMPT_STALE", "No such attempt under a live coordinator; nothing was changed.");
-    const openDecisions = main.mailbox.decisions().filter((item) => item.attemptId === attempt.attemptId).length;
-    this.attempts.set(attempt.attemptId, take(reduceAttempt(attempt, { kind: "review", decision: request.decision, openDecisions })));
-    return { attemptId: attempt.attemptId, decision: request.decision, stage: "reviewed" };
+  /** 그 시도의 열린 사람 판단 수 — 있으면 후속(재개·대체)만 기다린다. */
+  private openDecisions(main: TermSession, attempt: Attempt): number {
+    return main.mailbox.decisions().filter((item) => item.attemptId === attempt.attemptId).length;
+  }
+
+  /** 교체된 시도의 정리(설계 07 «8.2» 자료 정리) — 어느 작업도 가리키지 않고 결과 참조까지 확인(cleared)됐을 때만 지운다. 교체와 늦은 확인이 같이 부른다. */
+  private forgetReplaced(attemptId: string): void {
+    const attempt = this.attempts.get(attemptId);
+    const slot = attempt && this.tasks.get(attempt.taskId);
+    const held = slot?.kind === "assigned" ? slot.attemptId : slot?.kind === "starting" ? slot.previous : undefined;
+    if (attempt?.stage === "settled" && attempt.notice.delivery === "cleared" && held !== attemptId) this.attempts.delete(attemptId);
   }
 
   /**
-   * 세션의 실제 끝(설계 «7.4») — holder.sessionEnded 의 current 검사 «앞에서» 인스턴스별로 부른다. 작업자: 보고 전이면 review + unconfirmed 한 건
+   * 세션의 실제 끝(설계 «7.4») — holder.sessionEnded 의 current 검사 «앞에서» 인스턴스별로 부른다. 작업자: 보고 전이면 settled + unconfirmed 한 건
    * (holder 출처 report)·고아 슬롯 제거. 총괄: 시도·예약을 지우고 살아 있는 작업자의 담당만 고아로 남긴다(승격·후임 연결 없음). 던지지 않는다.
    */
   ended(session: TermSession): void {
@@ -312,14 +314,12 @@ export class WorkerDesk {
     return { state: dispatch.state, ...("code" in dispatch && dispatch.code !== undefined ? { code: dispatch.code } : {}) };
   }
 
-  /** 시도 한 건의 근거·검토·반영 상태(설계 «3.2» status --attempt) — 수령표·과제 원문은 없다. */
+  /** 시도 한 건의 근거·반영 상태(설계 «3.2» status --attempt) — 수령표·과제 원문은 없다. */
   private attemptView(attempt: Attempt): Record<string, unknown> {
     return {
       taskId: attempt.taskId, attemptId: attempt.attemptId, workerInstance: attempt.workerInstance, tool: attempt.tool, stage: attempt.stage,
       version: attempt.version, workerState: this.workerState(attempt.workerInstance), dispatch: this.dispatchView(attempt),
-      ...("decision" in attempt ? { decision: attempt.decision } : {}),
-      ...("summary" in attempt ? { summary: attempt.summary } : {}),
-      ...("finding" in attempt ? { delivery: attempt.notice.delivery, ...(attempt.finding.kind === "done"
+      ...(attempt.stage === "settled" ? { delivery: attempt.notice.delivery, ...(attempt.finding.kind === "done"
         ? { outcome: attempt.finding.outcome, data: attempt.finding.data } : { reason: attempt.finding.reason }) } : {}),
     };
   }
@@ -327,14 +327,13 @@ export class WorkerDesk {
   /** 총괄 요약의 수 — 열린 결정·보류 결과와 담당자별 작업. */
   private counts(main: TermSession): Record<string, unknown> {
     const mine = [...this.attempts.values()].filter((attempt) => attempt.parentInstance === main.instance);
-    const deferred = mine.filter((attempt) => "notice" in attempt && attempt.notice.delivery === "deferred").map((attempt) => attempt.attemptId);
+    const deferred = mine.filter((attempt) => attempt.stage === "settled" && attempt.notice.delivery === "deferred").map((attempt) => attempt.attemptId);
     const tasks = [...this.tasks].flatMap(([taskId, slot]) => {
       if (slot.kind === "starting") return slot.parentInstance === main.instance ? [{ taskId, stage: "starting" }] : [];
       const attempt = slot.kind === "assigned" ? this.attempts.get(slot.attemptId) : undefined;
       if (!attempt || attempt.parentInstance !== main.instance) return [];
       return [{ taskId, attemptId: attempt.attemptId, workerInstance: attempt.workerInstance, tool: attempt.tool, stage: attempt.stage, version: attempt.version,
-        workerState: this.workerState(attempt.workerInstance), dispatch: this.dispatchView(attempt),
-        ...("decision" in attempt ? { decision: attempt.decision } : {}) }];
+        workerState: this.workerState(attempt.workerInstance), dispatch: this.dispatchView(attempt) }];
     });
     return { decisionCount: main.mailbox.decisions().length, deferredCount: deferred.length, tasks, deferredAttemptIds: deferred };
   }
@@ -402,14 +401,15 @@ export class WorkerDesk {
   private resultSource(main: string): ResultSource {
     const update = (mailId: string, delivery: "queued" | "cleared"): void => {
       for (const attempt of this.attempts.values()) {
-        if (attempt.parentInstance !== main || !("notice" in attempt) || attempt.notice.mailId !== mailId) continue;
+        if (attempt.parentInstance !== main || attempt.stage !== "settled" || attempt.notice.mailId !== mailId) continue;
         const next = reduceAttempt(attempt, { kind: "notice", delivery });
         if (next.ok) this.attempts.set(attempt.attemptId, next.value);
+        this.forgetReplaced(attempt.attemptId);
         return;
       }
     };
     return {
-      deferred: () => [...this.attempts.values()].flatMap((attempt) => attempt.parentInstance === main && "finding" in attempt && attempt.notice.delivery === "deferred"
+      deferred: () => [...this.attempts.values()].flatMap((attempt) => attempt.parentInstance === main && attempt.stage === "settled" && attempt.notice.delivery === "deferred"
         ? [{ notice: attempt.notice, ref: { from: attempt.workerInstance, taskId: attempt.taskId, attemptId: attempt.attemptId, finding: attempt.finding } }] : []),
       promoted: (mailId) => update(mailId, "queued"),
       cleared: (mailId) => update(mailId, "cleared"),

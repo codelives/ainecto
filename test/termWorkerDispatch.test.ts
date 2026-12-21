@@ -88,7 +88,7 @@ describe("dispatchAttempt — 시도당 첫 제출 한 건", () => {
       release = () => resolve({ mark: 0 });
     }));
     const pending = run(r);
-    const ended: Attempt = { ...ATTEMPT, version: 2, stage: "review", dispatch: { state: "waiting" },
+    const ended: Attempt = { ...ATTEMPT, version: 2, stage: "settled", dispatch: { state: "waiting" },
       finding: { kind: "unconfirmed", reason: "missing-result" }, notice: { mailId: "ddf16fbf-e623-44a7-8d93-eaa6c44f3590", order: 1, delivery: "queued" } };
     r.store.set(ended);
     release();

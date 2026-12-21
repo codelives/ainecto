@@ -193,7 +193,7 @@ interface Mail extends Omit<MailExtras, "decision"> {
   insert?: { opId: string; written: boolean; result?: InsertResult };
 }
 
-/** 결과 참조(작업자 done·보고 없는 종료) — 검토 근거라 버리지 않는다. */
+/** 결과 참조(작업자 done·보고 없는 종료) — 시도의 근거라 버리지 않는다. */
 function isResult(mail: Mail): boolean {
   return mail.kind === "done" || mail.source === "holder";
 }
@@ -204,7 +204,7 @@ function isDroppable(mail: Mail): boolean {
 }
 
 /** 보고 없는 종료의 고정 안내(holder 출처 report). */
-const MISSING_RESULT = "The worker ended before sending a result. Exit does not prove success; review it as unconfirmed.";
+const MISSING_RESULT = "The worker ended before sending a result. Exit does not prove success; treat the task as unconfirmed and check its records.";
 
 export class Mailbox {
   private items: Mail[] = [];

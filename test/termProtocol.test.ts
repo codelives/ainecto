@@ -139,7 +139,7 @@ describe("07 작업자 요청 — 판별 유니온 · 모르는 칸·틀린 UUID
     expect(() => parse(noHolder)).toThrow(TermProtocolError);
   });
 
-  it("rules-new·continue·dispatch·status·question·done·decide·review 의 모양", () => {
+  it("rules-new·continue·dispatch·status·question·done·decide 의 모양", () => {
     expect(parse({ op: "rules-new", id: "2", holder: H, name: "lead", cwd: "/w", tool: "codex", env: { A: "1" } })).toMatchObject({ op: "rules-new", tool: "codex" });
     expect(parse({ op: "worker-continue", id: "3", holder: H, taskId: T, attemptId: A, brief: "다음" })).toMatchObject({ op: "worker-continue", attemptId: A });
     expect(parse({ op: "worker-dispatch", id: "4", holder: H, attemptId: A, version: 3 })).toMatchObject({ version: 3 });
@@ -157,9 +157,9 @@ describe("07 작업자 요청 — 판별 유니온 · 모르는 칸·틀린 UUID
     expect(parse({ op: "worker-decide", id: "8", holder: H, parentInstance: M, mailId: A, action: { kind: "answer", body: "예" }, owner }))
       .toMatchObject({ action: { kind: "answer", body: "예" }, owner });
     expect(() => parse({ op: "worker-decide", id: "8", holder: H, parentInstance: M, mailId: A, action: { kind: "answer" } })).toThrow(TermProtocolError);
-    expect(parse({ op: "worker-review", id: "9", holder: H, attemptId: A, decision: "accept" })).toMatchObject({ decision: "accept" });
-    expect(() => parse({ op: "worker-review", id: "9", holder: H, attemptId: A, decision: "merge" })).toThrow(TermProtocolError);
-    expect(() => parse({ op: "worker-review", id: "9", holder: H, attemptId: A, decision: "close", owner: { principal: "501" } })).toThrow(TermProtocolError);
+    expect(() => parse({ op: "worker-decide", id: "8", holder: H, parentInstance: M, mailId: A, action: { kind: "dismiss" }, owner: { principal: "501" } })).toThrow(TermProtocolError);
+    // 폐기한 사람 검토는 모르는 요청이다.
+    expect(() => parse({ op: "worker-review", id: "9", holder: H, attemptId: A, decision: "accept" })).toThrow(TermProtocolError);
   });
 
   it("rules-new.intent(총괄 웹·resume «4.1»·«5.1») — 없으면 07 그대로 · resume 은 claude + 소문자 전체 UUID · web 은 claude·agy 와 그 도구의 옵션만", () => {
@@ -199,7 +199,7 @@ describe("07 작업자 요청 — 판별 유니온 · 모르는 칸·틀린 UUID
   });
 
   it("07 기한 대상은 03 입력 라우팅과 따로 — 작업자 요청에도 기한을 찍지만 입력 요청은 아니다", () => {
-    const request = { op: "worker-review" as const, holder: H, attemptId: A, decision: "close" as const };
+    const request = { op: "worker-dispatch" as const, holder: H, attemptId: A, version: 1 };
     expect(isWorkerRequest(request)).toBe(true);
     expect(isInputRequest(request)).toBe(false);
     expect(stampDeadline(request, 42)).toEqual({ ...request, deadline: 42 });

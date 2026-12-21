@@ -97,7 +97,7 @@ const MAIL_USAGE = "term mail status [--attempt <attemptUUID> | --decisions] [--
   + " | send --to <uuid> --seq N --type report|question [--reply-to <mailId>] --stdin"
   + " | send --to <coordinatorUUID> --seq N --type question --needs-user --attempt <attemptUUID> --stdin"
   + " | send --to <coordinatorUUID> --seq N --type done --attempt <attemptUUID> --outcome succeeded|failed --stdin"
-  + " | decide --to <coordinatorUUID> <questionUUID> --stdin|--dismiss | review --attempt <attemptUUID> --decision accept|rework|close"
+  + " | decide --to <coordinatorUUID> <questionUUID> --stdin|--dismiss"
   + " | continue --task <taskUUID> --attempt <attemptUUID> --stdin | dispatch --attempt <attemptUUID> --version N";
 
 /** `term mail` 한 동작 — 04 op 그대로 또는 07 전용 op(본문은 표준 입력에서 호출하는 쪽이 읽는다). */
@@ -110,7 +110,6 @@ export type MailCommand =
   | { op: "worker-question"; to: string; seq: number; attemptId: string }
   | { op: "worker-done"; to: string; seq: number; attemptId: string; outcome: "succeeded" | "failed" }
   | { op: "worker-decide"; parentInstance: string; mailId: string; action: "answer" | "dismiss" }
-  | { op: "worker-review"; attemptId: string; decision: "accept" | "rework" | "close" }
   | { op: "worker-continue"; taskId: string; attemptId: string }
   | { op: "worker-dispatch"; attemptId: string; version: number };
 
@@ -168,12 +167,6 @@ export function parseMailCommand(args: ParsedTermArgs): MailCommand {
       if ((flags.stdin === true) === (flags.dismiss === true)) throw usage(MAIL_USAGE);
       return { op: "worker-decide", parentInstance: uuidFlag("--to", flags.to), mailId: uuidFlag("<questionUUID>", rest[0]),
         action: flags.dismiss === true ? "dismiss" : "answer" };
-    case "review": {
-      only(["attempt", "decision"]);
-      const decision = flags.decision;
-      if (decision !== "accept" && decision !== "rework" && decision !== "close") throw usage(MAIL_USAGE);
-      return { op: "worker-review", attemptId: uuidFlag("--attempt", flags.attempt), decision };
-    }
     case "continue":
       only(["task", "attempt", "stdin"]);
       stdin();

@@ -7,7 +7,6 @@ import type { CellStyle, ScreenCursor } from "./screen";
 import { HOLDER_TALK } from "./holderTalk";
 import { TERM_AGENT_TOOLS, type TermAgentTool } from "./termRules";
 import { isWebMainTool, WEB_EFFORTS, webOptionsProblem, type WebEffort } from "./webLaunch";
-import type { Review } from "./workerAttempt";
 
 /**
  * 제어 소켓 프로토콜 — ★한 곳(설계 2-3·2-4). 양방향 모두 «JSON 한 줄»이다.
@@ -179,7 +178,7 @@ export type TermRequestBody =
   | TermMailRequestBody
   | TermWorkerRequestBody;
 
-/** 사람 전용 op(decide·review·--owner 조회)에 바깥이 붙이는 소유자 확인 결과(07 «5.1» 4) — OS 사용자·연결 상대 pid·생성 시각·제어 터미널. CLI 입력으로 받지 않는다. */
+/** 사람 전용 op(decide·--owner 조회)에 바깥이 붙이는 소유자 확인 결과(07 «5.1» 4) — OS 사용자·연결 상대 pid·생성 시각·제어 터미널. CLI 입력으로 받지 않는다. */
 export interface OwnerProof {
   principal: string;
   pid: number;
@@ -217,11 +216,10 @@ export type TermWorkerRequestBody =
   | { op: "worker-done"; holder: string; to: string; seq: number; attemptId: string; outcome: Outcome; body: string; caller?: LineageEntry[];
       deadline?: number }
   | { op: "worker-decide"; holder: string; parentInstance: string; mailId: string; action: DecideAction; caller?: LineageEntry[]; owner?: OwnerProof;
-      deadline?: number }
-  | { op: "worker-review"; holder: string; attemptId: string; decision: Review; caller?: LineageEntry[]; owner?: OwnerProof; deadline?: number };
+      deadline?: number };
 
 const WORKER_OPS: ReadonlySet<string> = new Set(["rules-new", "worker-start", "worker-continue", "worker-dispatch", "worker-status", "worker-question",
-  "worker-done", "worker-decide", "worker-review"]);
+  "worker-done", "worker-decide"]);
 
 /** 07 전용 요청인가 — 바깥이 호출자를 덮어쓰고 기한을 싣는 op(03 입력 라우팅 {@link isInputRequest} 와 따로). */
 export function isWorkerRequest(request: TermRequestBody): request is TermWorkerRequestBody {
@@ -818,11 +816,8 @@ function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWo
     case "worker-decide":
       return { op, ...common, parentInstance: uuidField(record, "parentInstance"), mailId: uuidField(record, "mailId"), action: actionField(record.action),
         ...ownerProofField(record) };
-    default: {
-      const decision = record.decision;
-      if (decision !== "accept" && decision !== "rework" && decision !== "close") throw new TermProtocolError(`"decision" must be "accept", "rework" or "close".`);
-      return { op: "worker-review", ...common, attemptId: uuidField(record, "attemptId"), decision, ...ownerProofField(record) };
-    }
+    default:
+      throw new TermProtocolError(`Unknown op "${op}".`);
   }
 }
 

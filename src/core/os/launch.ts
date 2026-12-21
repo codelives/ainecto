@@ -376,7 +376,7 @@ export async function processTable(pid: number | undefined, timeoutMs: number, p
 }
 
 /**
- * 그 프로세스의 제어 터미널(term 우편함 07 «5.1» 4 — 사람 전용 결정·검토의 소유자 확인). 표준 입력이 파이프여도 제어 터미널로 본다.
+ * 그 프로세스의 제어 터미널(term 우편함 07 «5.1» 4 — 사람 전용 결정의 소유자 확인). 표준 입력이 파이프여도 제어 터미널로 본다.
  *   macOS : `ps -o tty= -p <pid>`(C 로캘) — «??» 는 없음.
  *   Linux : `/proc/<pid>/stat` 의 tty_nr(7번째 칸) — 0 은 없음.
  *   그 밖(Windows 등): 확인할 수단이 없다 → 실패.

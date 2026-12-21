@@ -8,7 +8,7 @@ import { FULL_TERMINAL_RESET } from "../../core/term/screen";
 import { noSession, TermError } from "../../core/term/errors";
 import { KEY_NAMES } from "../../core/term/keys";
 import { isUuid, termPaths, type TermPaths } from "../../core/term/paths";
-import { agyMainReady, delegationRefusal, outdatedHolder, outdatedHolderText, supportsRulesIntent, supportsWorkerV1 } from "../../core/term/holderTalk";
+import { agyMainReady, delegationRefusal, outdatedHolder, outdatedHolderText, supportsRulesIntent, supportsWorkerV2 } from "../../core/term/holderTalk";
 import { listedSessions, type TermRequestBody } from "../../core/term/protocol";
 import { checkWorkerBrief, renderTermRules, TERM_RULES_VERSION } from "../../core/term/termRules";
 import { lookupTarget } from "../../core/term/target";
@@ -166,7 +166,7 @@ async function newSession(paths: TermPaths, argv: string[], input: TermCommandIn
   const result = tool === undefined
     ? await termRequest(paths, plain, { start: true, scope: LOCAL_SCOPE })
     : await termRequestAfterCaps(paths, { start: true, scope: LOCAL_SCOPE }, (caps) => {
-      const ready = caps !== undefined && (resume !== undefined ? supportsRulesIntent(caps) : supportsWorkerV1(caps) && (tool !== "agy" || agyMainReady(caps)));
+      const ready = caps !== undefined && (resume !== undefined ? supportsRulesIntent(caps) : supportsWorkerV2(caps) && (tool !== "agy" || agyMainReady(caps)));
       return ready ? { op: "rules-new", holder: caps.holder, name, cwd, tool, env: stringEnv(), ...tty, ...(project ? { project } : {}),
         ...(resume !== undefined ? { intent: { kind: "resume" as const, id: resume } } : {}) } : plain;
     });
@@ -202,7 +202,7 @@ async function newWorker(paths: TermPaths, request: { name: string; kind: Extrac
   let result: Awaited<ReturnType<typeof termRequestAfterCaps>>;
   try {
     result = await termRequestAfterCaps(paths, { start: false }, (caps) => {
-      if (!caps || !supportsWorkerV1(caps)) {
+      if (!caps || !supportsWorkerV2(caps)) {
         throw new TermError("TERM_MAIL_UNSUPPORTED", delegationRefusal(caps, "was started", CLI_VERSION));
       }
       return { op: "worker-start", holder: caps.holder, parentInstance: kind.parent, taskId: kind.task, name: request.name, tool: kind.tool, brief,

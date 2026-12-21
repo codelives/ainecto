@@ -218,14 +218,6 @@
       "caller",
       "owner",
       "deadline"
-    ],
-    "worker-review": [
-      "holder",
-      "attemptId",
-      "decision",
-      "caller",
-      "owner",
-      "deadline"
     ]
   }
 }

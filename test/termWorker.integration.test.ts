@@ -69,7 +69,7 @@ async function outside(body: object): Promise<Reply> {
   }
 }
 
-/** 사람의 터미널 자리 — 관리 PTY 밖의 새 가상 터미널(script)에서 친 07 요청(결정·검토의 소유자 확인). */
+/** 사람의 터미널 자리 — 관리 PTY 밖의 새 가상 터미널(script)에서 친 07 요청(결정의 소유자 확인). */
 function person(body: object): Reply {
   counter += 1;
   const out = join(rig.home, `person-${counter}.json`);
@@ -116,8 +116,8 @@ async function coordinator(tool = "claude"): Promise<string> {
   return lead.data.instance as string;
 }
 
-describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·검토·재개(07c)", () => {
-  it("총괄이 작업자를 만들면 규칙+과제 한 줄이 붙여넣기 1회·Enter 1회로 들어가고, done → 검토(사람) → 같은 작업자 재개", async () => {
+describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재개(07c)", () => {
+  it("총괄이 작업자를 만들면 규칙+과제 한 줄이 붙여넣기 1회·Enter 1회로 들어가고, done 이 바로 종결 → 같은 작업자 재개", async () => {
     const lead = await coordinator();
     expect(firstArgs("lead")).toEqual(["--append-system-prompt", renderTermRules("main")]);
     const task = randomUUID();
@@ -142,14 +142,16 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·검
     expect(await call("audit", { op: "worker-done", to: lead, seq: 1, attemptId, outcome: "succeeded", body: result })).toEqual(done);
     const summary = await call("lead", { op: "worker-status", query: { kind: "summary" } });
     expect(summary).toMatchObject({ ok: true, data: { role: "main", pending: 1, decisionCount: 0, deferredCount: 0, deferredAttemptIds: [],
-      tasks: [{ taskId: task, attemptId, workerInstance: audit, tool: "codex", stage: "review", workerState: "live" }] } });
+      tasks: [{ taskId: task, attemptId, workerInstance: audit, tool: "codex", stage: "settled", workerState: "live" }] } });
     expect(await call("lead", { op: "worker-status", query: { kind: "attempt", attemptId } })).toMatchObject({ ok: true,
-      data: { stage: "review", outcome: "succeeded", data: { result: "원인 확인", evidence: "empty-path 재현 2회" }, delivery: "queued" } });
+      data: { stage: "settled", outcome: "succeeded", data: { result: "원인 확인", evidence: "empty-path 재현 2회" }, delivery: "queued" } });
 
-    // 검토는 사람만 — 총괄 세션 안에서는 거절, 관리 PTY 밖 터미널에서는 받는다.
-    expect(await call("lead", { op: "worker-review", attemptId, decision: "rework" })).toMatchObject({ ok: false, code: "TERM_OWNER_REQUIRED" });
-    expect(person({ op: "worker-review", attemptId, decision: "rework" })).toEqual({ ok: true, data: { attemptId, decision: "rework", stage: "reviewed" } });
-    expect(person({ op: "worker-review", attemptId, decision: "accept" })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
+    // 확인(ack)해도 최신 시도의 근거는 남는다 — 사람 검토 없이 바로 재개한다.
+    const mail = await call("lead", { op: "mail-check" });
+    expect(mail).toMatchObject({ ok: true, data: { kind: "done", attemptId } });
+    expect(await call("lead", { op: "mail-ack", receipt: mail.ok ? mail.data.receipt : "" })).toMatchObject({ ok: true, data: { status: "acked" } });
+    expect(await call("lead", { op: "worker-status", query: { kind: "attempt", attemptId } })).toMatchObject({ ok: true,
+      data: { stage: "settled", data: { result: "원인 확인" }, delivery: "cleared" } });
 
     const next = await call("lead", { op: "worker-continue", taskId: task, attemptId, brief: "두 번째 과제" });
     expect(next).toMatchObject({ ok: true, data: { instance: audit, previousAttemptId: attemptId, stage: "running", version: 3, dispatch: { state: "submitted" } } });
@@ -163,6 +165,8 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·검
     expect(await call("lead", { op: "worker-continue", taskId: task, attemptId, brief: "또" })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
     expect(await call("audit", { op: "worker-done", to: lead, seq: 2, attemptId, outcome: "failed", body: result })).toMatchObject({ ok: false,
       code: "TERM_ATTEMPT_STALE" });
+    // 확인까지 끝난 직전 시도는 재개와 함께 지워진다.
+    expect(await call("lead", { op: "worker-status", query: { kind: "attempt", attemptId } })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
     expect(await call("audit", { op: "worker-status", query: { kind: "summary" } })).toMatchObject({ ok: true,
       data: { role: "sub", nextSeq: 2, parentInstance: lead, taskId: task, attemptId: second, stage: "running", dispatch: { state: "submitted" } } });
   }, LONG);
@@ -197,7 +201,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·검
     expect(firstArgs("inner")).toEqual([]);
   }, LONG);
 
-  it("보고 전 작업자가 끝나면 미확정(missing-result) 한 건 · 결과 참조는 검토 전까지 근거를 남긴다", async () => {
+  it("보고 전 작업자가 끝나면 미확정(missing-result) 한 건 · 실제 종료 뒤 --after 로 대체 · 교체된 시도는 늦게 확인할 때 지운다", async () => {
     const lead = await coordinator();
     const task = randomUUID();
     const started = await call("lead", { op: "worker-start", parentInstance: lead, taskId: task, name: "gone", tool: "claude", brief: "끝나 버릴 일" });
@@ -207,16 +211,23 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·검
     await ok("term", "kill", "gone");
     await until(async () => {
       const view = await call("lead", { op: "worker-status", query: { kind: "attempt", attemptId } });
-      return view.ok && view.data.stage === "review";
+      return view.ok && view.data.stage === "settled";
     }, "unconfirmed after exit");
     expect(await call("lead", { op: "worker-status", query: { kind: "attempt", attemptId } })).toMatchObject({ ok: true,
-      data: { stage: "review", reason: "missing-result", workerState: "exited", delivery: "queued", dispatch: { state: "submitted" } } });
-    // 미확정은 accept 할 수 없다 — rework·close 만
-    expect(person({ op: "worker-review", attemptId, decision: "accept" })).toMatchObject({ ok: false, code: "TERM_BAD_REQUEST" });
-    expect(person({ op: "worker-review", attemptId, decision: "close" })).toMatchObject({ ok: true, data: { decision: "close" } });
+      data: { stage: "settled", reason: "missing-result", workerState: "exited", delivery: "queued", dispatch: { state: "submitted" } } });
+    // 끝난 작업자에게는 재개할 수 없다 — --after 로만 대체한다.
+    expect(await call("lead", { op: "worker-continue", taskId: task, attemptId, brief: "이어서" })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
+    const next = await call("lead", { op: "worker-start", parentInstance: lead, taskId: task, name: "again", tool: "claude", brief: "다시", after: attemptId });
+    expect(next).toMatchObject({ ok: true, data: { taskId: task, dispatch: { state: "submitted" } } });
+    // 아직 확인하지 않은 직전 시도의 근거는 남아 있고, 확인하면 지워진다.
+    expect(await call("lead", { op: "worker-status", query: { kind: "attempt", attemptId } })).toMatchObject({ ok: true, data: { reason: "missing-result" } });
+    const mail = await call("lead", { op: "mail-check" });
+    expect(mail).toMatchObject({ ok: true, data: { source: "holder", reason: "missing-result", attemptId } });
+    await call("lead", { op: "mail-ack", receipt: mail.ok ? mail.data.receipt : "" });
+    expect(await call("lead", { op: "worker-status", query: { kind: "attempt", attemptId } })).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE" });
   }, LONG);
 
-  it("CLI 한 바퀴 — 표준 new 는 총괄 · 세션 안 term new 는 작업자(과제는 표준 입력) · mail done · 사람 review · continue", async () => {
+  it("CLI 한 바퀴 — 표준 new 는 총괄 · 세션 안 term new 는 작업자(과제는 표준 입력) · mail done · continue", async () => {
     await ok("term", "new", "keep", "--", "cat");
     const lead = JSON.parse(await ok("--json", "term", "new", "lead", "--", "claude")) as { data: { instance: string; role: string; rules: unknown } };
     expect(lead.data).toMatchObject({ role: "main", rules: { role: "main", channel: "system", version: 1, applied: true } });
@@ -234,12 +245,10 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·검
     expect(await inside("w1", ["term", "mail", "send", "--to", L, "--seq", "1", "--type", "done", "--attempt", attemptId, "--outcome", "succeeded", "--stdin"],
       result)).toMatchObject({ code: 0, out: { ok: true, data: { status: "stored", attemptId } } });
     expect(await inside("lead", ["term", "mail", "status", "--attempt", attemptId])).toMatchObject({ code: 0,
-      out: { ok: true, data: { stage: "review", outcome: "succeeded", data: { result: "요약 한 줄" } } } });
+      out: { ok: true, data: { stage: "settled", outcome: "succeeded", data: { result: "요약 한 줄" } } } });
     expect(await inside("lead", ["term", "mail", "status"])).toMatchObject({ code: 0, out: { ok: true, data: { role: "main", decisionCount: 0 } } });
-    // 검토는 사람만 — 총괄 안에서는 거절, 관리 PTY 밖 터미널의 CLI 는 받는다.
-    expect(await inside("lead", ["term", "mail", "review", "--attempt", attemptId, "--decision", "rework"])).toMatchObject({ code: 1,
-      err: { error: { code: "TERM_OWNER_REQUIRED" } } });
-    expect(personCli(["term", "mail", "review", "--attempt", attemptId, "--decision", "rework"])).toMatchObject({ ok: true, data: { decision: "rework" } });
+    // 폐기한 사람 검토는 사용법 오류다.
+    expect(await inside("lead", ["term", "mail", "review", "--attempt", attemptId])).toMatchObject({ code: 1, err: { error: { code: "TERM_USAGE" } } });
     const next = await inside("lead", ["term", "mail", "continue", "--task", task, "--attempt", attemptId, "--stdin"], "둘째 과제");
     expect(next).toMatchObject({ code: 0, out: { ok: true, data: { previousAttemptId: attemptId, dispatch: { state: "submitted" } } } });
     await until(() => pastes("w1").length === 2, "second input");
@@ -294,7 +303,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 구판 조합(07d)", () => {
     expect(holderPids()).toEqual([child.pid]);
     const caps = await daemonCaps(termPaths(rig.home));
     expect(caps.daemon && caps.caps).toMatchObject({ holder: expect.any(String) });
-    expect(caps.daemon && (caps.caps?.workerV1 ?? caps.caps?.agyMainV1)).toBeUndefined();
+    expect(caps.daemon && (caps.caps?.workerV2 ?? caps.caps?.agyMainV1)).toBeUndefined();
     await until(() => existsSync(agentFile("lead", "args")), "lead started");
     expect(firstArgs("lead")).toEqual([]);
     const listed = await sessions() as unknown as { name: string; instance: string }[];
@@ -377,9 +386,9 @@ describe.runIf(VERIFIED)("term 총괄 — 지정 Claude 재개(총괄 웹·resum
   }, LONG);
 });
 
-describe.runIf(VERIFIED)("term 총괄 — 지정 재개 혼합 배포(총괄 웹·resume «5.3»)", () => {
-  /** 0.21.6 — 07 은 있고 rules-new.intent 는 없는 실제 구 holder. */
-  const OLD_COMMIT = "afd8e9f";
+describe.runIf(VERIFIED)("term 총괄 — 0.22.0 혼합 배포(총괄 자동 수신 «8 혼합판»)", () => {
+  /** 0.22.0 — 사람 검토 계약(workerV1)의 실제 구 holder. 말 목록에는 07 필수 op·intent 가 다 있다. */
+  const OLD_COMMIT = "15ff630";
   const ID = "0f088a0f-44e8-4ded-9287-39c063c919be";
   let oldRoot = "";
 
@@ -393,7 +402,7 @@ describe.runIf(VERIFIED)("term 총괄 — 지정 재개 혼합 배포(총괄 웹
     if (oldRoot) await rm(oldRoot, { recursive: true, force: true });
   });
 
-  it("새 CLI·새 바깥 + 0.21.6 holder — 07 단독 도구는 그대로 총괄 · 재개는 도움말 조회 없이 원래 명령 한 번 · 바깥은 intent 요청을 holder 에 넘기지 않는다", async () => {
+  it("새 CLI·새 바깥 + 0.22.0 holder — 표지 없음 · 새 위임은 보내기 전 거절(만든 것 0) · 단독 도구·재개는 원래 명령 한 번(plain) · 04 우편 유지", async () => {
     const help = `[ "$1" = --help ] && { echo 1 >> "$HOME/claude-help.count"; exit 0; }\n`;
     writeFileSync(join(rig.home, "bin", "claude"), `#!/bin/sh\n${help}exec ${quote(process.execPath)} ${quote(AGENT)} "$@"\n`);
     const child = spawn(process.execPath, ["--import", TSX, `--conditions=${rig.marker}`, join(oldRoot, "src/bin/ainecto.ts"), "term", "holder", "--ready-fd", "3"], {
@@ -407,16 +416,39 @@ describe.runIf(VERIFIED)("term 총괄 — 지정 재개 혼합 배포(총괄 웹
     await ok("term", "new", "lead", "--", "claude");
     expect(holderPids()).toEqual([child.pid]);
     const caps = await daemonCaps(termPaths(rig.home));
-    expect(caps.daemon && caps.caps?.workerV1).toBe(true);
+    expect(caps.daemon && caps.caps?.talk["worker-review"]).toBeDefined();
+    expect(caps.daemon && caps.caps?.workerV2).toBeUndefined();
     await until(() => existsSync(agentFile("lead", "args")), "lead started");
-    expect(firstArgs("lead")).toEqual(["--append-system-prompt", renderTermRules("main")]);
+    expect(firstArgs("lead")).toEqual([]);
+    const listed = await sessions() as unknown as { name: string; instance: string }[];
+    const L = listed.find((row) => row.name === "lead")!.instance;
+    expect(await inside("lead", ["term", "new", "w1", "--parent", L, "--task", randomUUID(), "--", "codex"], "과제")).toMatchObject({ code: 1,
+      err: { error: { code: "TERM_MAIL_UNSUPPORTED" } } });
+    expect(await inside("lead", ["term", "mail", "status"])).toMatchObject({ code: 0, out: { ok: true, data: { address: L } } });
 
-    expect(await ok("term", "new", "again", "--", "claude", "--resume", ID)).toContain("Opened as a plain session");
+    await ok("term", "new", "again", "--", "claude", "--resume", ID);
     await until(() => existsSync(agentFile("again", "args")), "again started");
     expect(firstArgs("again")).toEqual(["--resume", ID]);
-    const raw = await outside({ op: "rules-new", name: "raw", cwd: rig.home, tool: "claude", env: env(), intent: { kind: "resume", id: ID } });
-    expect(raw).toMatchObject({ ok: false, code: "TERM_MAIL_UNSUPPORTED" });
     expect(existsSync(join(rig.home, "claude-help.count"))).toBe(false);
     expect((await sessions()).map((row) => row.name).sort()).toEqual(["again", "lead"]);
   }, LONG * 2);
+
+  it("0.22.0 CLI + 새 바깥·holder — 옛 표지·필수 op 를 찾지 못해 구 위임·검토를 보내지 않고, 일반 실행은 원래 명령 한 번", async () => {
+    await ok("term", "new", "keep", "--", "cat");
+    const old = [process.execPath, "--import", TSX, `--conditions=${rig.marker}`, join(oldRoot, "src/bin/ainecto.ts"), "--json"];
+    execFileSync(old[0]!, [...old.slice(1), "term", "new", "lead", "--", "claude"], { env: rig.env });
+    await until(() => existsSync(agentFile("lead", "args")), "lead started");
+    expect(firstArgs("lead")).toEqual([]);
+    for (const args of [["new", "w1", "--parent", randomUUID(), "--task", randomUUID(), "--", "codex"],
+      ["mail", "review", "--attempt", randomUUID(), "--decision", "accept"]]) {
+      let stderr = "";
+      try {
+        execFileSync(old[0]!, [...old.slice(1), "term", ...args], { env: rig.env, input: "과제", encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+      } catch (error) {
+        stderr = (error as { stderr: string }).stderr;
+      }
+      expect({ args: args[0], stderr }).toEqual({ args: args[0], stderr: expect.stringContaining("TERM_MAIL_UNSUPPORTED") });
+    }
+    expect((await sessions()).map((row) => row.name).sort()).toEqual(["keep", "lead"]);
+  }, LONG);
 });
