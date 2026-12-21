@@ -55,7 +55,7 @@ const userNames = async (): Promise<string[]> => (await sessions()).map((row) =>
 
 describe.runIf(VERIFIED)("웹 총괄 생성 — 가짜 서버 한 바퀴(총괄 웹·resume «3»·«5.2»)", () => {
   it("사람 링크 + 서버 termRulesV1 → 세션 0개여도 지원 도구를 올린다(open 은 옛 모양) · create-main → 고른 옵션 + 총괄 원문 · 봉인 답 instance·rules · 그 사람에게 묶임", async () => {
-    fake.features = ["termRulesV1"];
+    fake.features = ["termRulesV1", "mailV1"];
     fake.principal = { userId: USER_ID, callerAgentUuid: null, pcId: PC_ID };
     const browser = await FakeWeb.create(fake, ids());
     await bridge();
@@ -74,6 +74,12 @@ describe.runIf(VERIFIED)("웹 총괄 생성 — 가짜 서버 한 바퀴(총괄 
       "--mcp-config", expect.any(String), "--allowedTools", expect.stringContaining("__mail_exchange")]);
     const row = (await sessions() as unknown as Array<{ name: string; instance: string; role?: string; owner?: unknown }>).find((item) => item.name === "lead");
     expect(row).toMatchObject({ instance: answer.sealed.instance, role: "main", owner: { userId: USER_ID, subject: "person" } });
+    // 총괄 화면에는 우편 진행 칸(mailFlow)이 봉인돼 간다 — 도구가 등록되면 ready · 서버가 보는 바깥 본문에는 없다
+    tab.watch("lead");
+    await until(async () => (await tab.frames()).some((frame) => frame.session === "lead" && frame.mailFlow?.tool === "ready"), "mailFlow ready");
+    const flow = (await tab.frames()).filter((frame) => frame.session === "lead").at(-1)!;
+    expect(flow.mailFlow).toEqual({ tool: "ready", stored: 0, notified: 0, taken: 0, progress: 0, results: 0, decisions: 0 });
+    expect(JSON.stringify(fake.calls)).not.toContain("mailFlow");
     // 봉인 답·서버 본문에 명령·원문이 없다
     expect(JSON.stringify(answer.sealed)).not.toContain("permission-mode");
     expect(JSON.stringify(fake.calls.filter((call) => call.op === "answer"))).not.toContain("Coordinate");

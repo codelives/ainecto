@@ -36,6 +36,7 @@ import { mailReasonOf, type MailResult, type MailView } from "./mailView";
 import { ComputeSlot } from "./computeSlot";
 import { runningCommand, runningImage, sweepHolderImages } from "./holderImage";
 import { TermSession, type InputOrigin, type SessionCompute, type SessionSink, type SessionSpec } from "./session";
+import { MailWake } from "./mailWake";
 import { newMailServer, withMailTool, type MailLaunchFacts } from "./mailLaunch";
 import { mainCommand, planMainLaunch, type MainFacts, type MainStart, type TermAgentTool } from "./termRules";
 import { probeCodexNoDaemon, probeSnapshotOff } from "./snapshotProbe";
@@ -243,7 +244,21 @@ class Holder {
     linked: (session) => session.owner === undefined || (this.remoteLink !== undefined && this.remoteLink.bridge.alive && sameOwner(this.remoteLink.owner, session.owner)),
     discard: (worker) => this.killSession(worker),
     owner: (proof, caller) => this.ownerCheck(proof, caller),
-    changed: () => this.notifySessions(),
+    changed: () => {
+      this.notifySessions();
+      this.wake.all();
+    },
+  });
+  /** 우편 자동 깨우기 — 세션의 변화(session.onWake)와 임대·연결·관계·계산 모듈의 변화(all)에서만 본다. */
+  private readonly wake = new MailWake({
+    sessions: () => this.sessions.values(),
+    receives: (session) => !this.shuttingDown && this.desk.receives(session),
+    batch: (session) => this.desk.wakeBatch(session),
+    wakes: (session, items) => this.desk.wakes(session, items),
+    origin: () => (this.lease ? this.origin(this.lease.connection) : undefined),
+    settled: (session, noticeId, { state, code }) => this.log.write({ event: "mail_notice", name: session.name, noticeId, state, ...(code !== undefined ? { code } : {}) }),
+    missed: (session, items) => this.log.write({ event: "mail_notice_missed", name: session.name, told: this.desk.noticeMissed(session, items[0]!.attemptId) }),
+    failed: (session, message) => this.log.write({ event: "mail_notice_error", name: session.name, message }),
   });
   /** agy 총괄의 임시 정의(07 «6.1») — 그 총괄이 실제로 끝나면 지운다. */
   private readonly agyRules = new Map<string, AgyRules>();
@@ -510,6 +525,7 @@ class Holder {
           connection.outer = request.outer;
           this.log.write({ event: "lease_granted", conn: connection.id, outer: request.outer, version: request.version });
           this.writeInfo();
+          this.wake.all();
         }
         const mine = this.lease.connection === connection;
         return { data: mine ? { granted: true, holder: this.caps() } : { granted: false, outer: this.lease.outer, version: this.lease.version } };
@@ -528,6 +544,7 @@ class Holder {
         this.log.write(offer.switched
           ? { event: "compute_switched", file: request.file, version: offer.version, digest: offer.digest }
           : { event: "compute_kept", file: request.file, version: offer.version, reason: offer.reason });
+        if (offer.switched) this.wake.all();
         return { data: offer };
       }
       case "new": {
@@ -606,7 +623,8 @@ class Holder {
         if (request.styles) {
           const { screen, modes } = await session.readStyled(range, connection);
           const mail = request.channel === undefined ? undefined : this.mailFor(connection, session, request.channel);
-          return { data: { name: request.name, instance: session.instance, ...screen, modes, ...(mail ? { mail } : {}) } };
+          const mailFlow = mail && this.desk.flowView(session);
+          return { data: { name: request.name, instance: session.instance, ...screen, modes, ...(mail ? { mail } : {}), ...(mailFlow ? { mailFlow } : {}) } };
         }
         const lines = await session.read(range, connection);
         return { data: { name: request.name, instance: session.instance, lines, modes: await session.modes() } };
@@ -702,6 +720,7 @@ class Holder {
         connection.scope = { token };
         this.log.write({ event: "remote_link", conn: connection.id, linkId: request.linkId, subject: request.owner.subject === "person" ? "person" : "agent" });
         this.notifySessions();
+        this.wake.all();
         return { data: { token } };
       }
       case "remote-join":
@@ -1065,6 +1084,7 @@ class Holder {
     session.owner = owner;
     // 묶인 세션의 우편 건수가 바뀌면 목록 구독자(웹 다리)에 알린다 — 출력이 없어도 웹 건수가 따라간다(05c).
     if (owner !== undefined) session.onMailChange = () => this.notifySessions();
+    session.onWake = () => this.wake.look(session);
     this.sessions.set(entry.name, session);
     void this.processStart(session, session.info().pid);
     this.notifySessions();

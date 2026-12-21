@@ -67,6 +67,8 @@ export interface InputQueueHost {
   settled(): Promise<void>;
   /** 입력 한 건을 줄에 세웠다 — 작업자 첫 입력의 준비 대기가 «다른 입력 접수»를 사건으로 본다(07 «7.2» 4). */
   accepted?(): void;
+  /** 쓰는 중·기다리는 입력이 모두 없어졌다 — 자동 안내가 다시 본다. */
+  idle?(): void;
 }
 
 interface Pending {
@@ -167,7 +169,10 @@ export class InputQueue {
   private drain(): void {
     while (this.running === undefined && !this.closed) {
       const next = this.user.shift();
-      if (!next) return;
+      if (!next) {
+        this.host.idle?.();
+        return;
+      }
       this.queuedBytes -= next.input.bytes;
       if (!next.input.settle) {
         this.writeUser(next);

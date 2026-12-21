@@ -169,6 +169,7 @@ export class TermSession {
   private readonly queue = new InputQueue({
     settled: () => this.settled(),
     accepted: () => this.wake(),
+    idle: () => this.onWake?.(),
   });
   /**
    * 보고한 도구의 신원(term 우편함 05b) — 루트 보고가 새로 시작될 때(보고 세대의 시작) 한 번 본 전경 그룹과 그 구성원. 같은 세대 안의 상태 변화(done 등)로는
@@ -180,6 +181,9 @@ export class TermSession {
   private trouble = 0;
   /** Enter·줄바꿈이 든 쓰기의 누계({@link enterCount}). */
   private enters = 0;
+  /** 그린 출력 덩어리의 누계 · 자동 안내가 줄에 세운 건수({@link noticeMark}). */
+  private drawn = 0;
+  private notices = 0;
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
   private readonly headlessAnswers: boolean[] = [];
   private exited = false;
@@ -208,6 +212,8 @@ export class TermSession {
   owner: SessionOwner | undefined;
   /** 우편함의 보이는 상태가 바뀌었다(05c) — holder 가 목록 구독자에게 알린다(웹 건수). 화면 구독자는 이 세션이 따로 깨운다. */
   onMailChange: (() => void) | undefined;
+  /** 자동 안내를 다시 볼 까닭이 생겼다(우편·화면·상태·입력·붙음·크기) — holder 가 mailWake 에 잇는다. */
+  onWake: (() => void) | undefined;
 
   private constructor(
     readonly spec: SessionSpec,
@@ -221,6 +227,7 @@ export class TermSession {
     this.mailbox = new Mailbox(this.instance, spec.kind !== "pc-bridge" && spec.input !== "none", () => {
       this.notifyWatchers();
       this.onMailChange?.();
+      this.onWake?.();
     });
   }
 
@@ -543,6 +550,7 @@ export class TermSession {
   async typeNotice(pointer: Pointer, origin: InputOrigin, hold: NoticeHold): Promise<NoticeOutcome> {
     const body = pasteBytes(pointer.line, true);
     const front = this.agentFront();
+    this.notices += 1;
     const written = this.queue.submit({
       ...origin,
       bytes: Buffer.byteLength(body, "utf8"),
@@ -572,6 +580,7 @@ export class TermSession {
   /** 보류한 안내의 Enter 한 번 — 같은 검사(다른 입력 없음·붙은 터미널 없음·전경·차단·안내만 온전히)를 다시 거친다. 못 누르면 계속 held. */
   async pressNotice(pointer: Pointer, origin: InputOrigin, hold: NoticeHold): Promise<NoticeOutcome> {
     const front = this.agentFront();
+    this.notices += 1;
     const written = this.queue.submit({ ...origin, bytes: 1, settle: true, submit: true, reflect: true, inspect: front.pin,
       ...this.noticeEnter(pointer, front.verify, hold, () => mark) });
     const mark = this.queue.accepted();
@@ -620,22 +629,27 @@ export class TermSession {
     return this.enters;
   }
 
-  /**
-   * 자동 안내를 지금 붙여도 될 만한가(줄에 서기 전의 값싼 확인 — 전경은 쓰기 직전에 본다). 상태는 대기·작업 중 모두, done 은 빈 입력칸이 보일 때만(아래 빈칸 확인).
-   */
+  /** 자동 안내를 지금 붙여도 될 만한가 — {@link noticeOpen} 에 더해 이 도구의 빈 입력칸이 보인다. */
   noticeReady(): boolean {
-    const state = this.status.agentState();
-    return this.noticeOpen() && (state === "idle" || state === "working" || state === "done") && !this.status.lost() && this.inputSight()?.state === "blank";
+    return this.noticeOpen() && this.inputSight()?.state === "blank";
   }
 
-  /** 끝나지 않았고 · 로컬 터미널이 붙어 있지 않고 · 기다리는 입력이 없다. */
+  /**
+   * 자동 안내의 Enter 까지 갈 만한가(줄에 서기 전의 값싼 확인 — 전경은 쓰기 직전에 본다). 끝나지 않았고 · 로컬 터미널이 붙어 있지 않고 · 기다리는 입력이 없고 ·
+   * 상태가 대기·작업 중·끝냄이다.
+   */
   noticeOpen(): boolean {
-    return !this.exited && this.attached.size === 0 && !this.queue.busy();
+    const state = this.status.agentState();
+    return !this.exited && this.attached.size === 0 && !this.queue.busy() && (state === "idle" || state === "working" || state === "done") && !this.status.lost();
   }
 
-  /** 화면 내용을 뺀 입력 조건의 판 — 쓰기 직전에 거절된 뒤 이 값이 그대로면 출력이 이어져도 다시 시도하지 않는다(전경 조회를 되풀이하지 않게). */
+  /**
+   * 입력 조건의 판 — 쓰기 직전에 거절된 뒤 이 값이 그대로면 다시 시도하지 않는다(전경 조회를 되풀이하지 않게). 자동 안내 자신의 건은 뺀다.
+   * 작업 중에는 출력이 끊임없이 이어지므로 화면 변화를 세지 않는다 — 턴이 끝나면 상태가 바뀐다.
+   */
   noticeMark(): string {
-    return [this.status.revision(), this.trouble, this.queue.accepted(), this.attached.size, this.pty.cols, this.pty.rows].join(":");
+    return [this.status.revision(), this.trouble, this.queue.accepted() - this.notices, this.attached.size, this.pty.cols, this.pty.rows,
+      this.status.agentState() === "working" ? "" : this.drawn].join(":");
   }
 
   /** 자동 안내를 쓰면 안 되는 경합 — 끝·붙은 로컬 터미널·뒤에 온 다른 입력. */
@@ -780,6 +794,7 @@ export class TermSession {
     if (this.sizeOwner === sink) {
       this.sizeOwner = undefined;
     }
+    this.onWake?.();
     return this.resetSequence();
   }
 
@@ -832,6 +847,7 @@ export class TermSession {
     if (this.sizeOwner === sink) {
       this.sizeOwner = undefined;
     }
+    this.onWake?.();
   }
 
   /** SIGHUP — tmux kill-session 과 같다. ★수락한 순간 입력과 우편함을 닫는다(끝 콜백을 기다리지 않는다). 끝나면 onExit 이 부른다. */
@@ -854,12 +870,17 @@ export class TermSession {
     }
     this.pty.resize(cols, rows);
     this.screen.resize(cols, rows);
+    this.onWake?.();
   }
 
   private handleOutput(data: string): void {
     this.lastOutputAt = new Date().toISOString();
     this.boundary.push(data, false);
-    this.writeScreen(data, this.sizeOwner === undefined, () => this.notifyWatchers());
+    this.writeScreen(data, this.sizeOwner === undefined, () => {
+      this.drawn += 1;
+      this.notifyWatchers();
+      this.onWake?.();
+    });
     for (const [sink, state] of this.attached) {
       const text = state.filter.push(data, sink !== this.sizeOwner);
       if (text.length === 0) {
@@ -947,9 +968,11 @@ export class TermSession {
   /** 준비 대기를 깨운다 — 각자 지금 상태를 다시 본다(끝나면 스스로 빠진다). */
   private wake(): void {
     for (const look of [...this.wakers]) look();
+    this.onWake?.();
   }
 
-  private notifyWatchers(): void {
+  /** 화면을 보는 쪽에 «바뀜»을 알린다 — 출력·우편과 우편 도구의 준비(봉인 화면의 진행 칸)가 바뀔 때. */
+  notifyWatchers(): void {
     for (const [sink, armed] of this.watchers) {
       if (armed) {
         this.watchers.set(sink, false);

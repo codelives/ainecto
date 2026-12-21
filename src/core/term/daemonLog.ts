@@ -1,6 +1,7 @@
 import { appendFileSync, renameSync, statSync } from "node:fs";
 import { isNodeError, PRIVATE_FILE_MODE } from "../fs/privateFiles";
 import { DAEMON_LOG_MAX_BYTES } from "./limits";
+import type { NoticeOutcome } from "./mailPointer";
 
 /**
  * 데몬 로그 `daemon.log` — JSON 한 줄씩(설계 2-7). 판정 기준 «로그만 보고 5분 안에 원인».
@@ -46,6 +47,9 @@ export type DaemonLogRecord =
   /** 표준 새 실행(07) — 붙인 역할과 생략 사유만(시작문·경로·환경 없음). */
   | { event: "rules_new"; name: string; tool: string; role: "main" | "sub" | "plain"; reason?: string }
   /** agy 총괄 임시 정의를 만들거나 지우지 못함(07) — 그 실행은 원래 도구로 연다. */
+  | { event: "mail_notice"; name: string; noticeId: string; state: NoticeOutcome["state"]; code?: string }
+  | { event: "mail_notice_missed"; name: string; told: boolean }
+  | { event: "mail_notice_error"; name: string; message: string }
   | { event: "agy_rules_error"; name: string; message: string }
   | { event: "session_exit"; name: string; pid: number; exitCode: number; signal: number; kept: boolean }
   /** 웹 목록 아이콘용 전경 읽기 실패(그 줄은 tool null — 목록은 그대로). */

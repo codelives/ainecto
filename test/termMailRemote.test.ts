@@ -116,6 +116,7 @@ describe.runIf(VERIFIED)("웹 우편 조작(05c) — 가짜 서버 한 바퀴", 
     const ready = await frameWhere(tab1, (frame) => mailOf(frame)?.canInsert === true && mailOf(frame)?.pending === 3, "insertable frame");
     expect(mailOf(ready)).toEqual({ revision: expect.any(Number), pending: 3, needsUser: false, droppableCount: 3, reason: "available",
       canInsert: true, canDrop: true, opId: expect.any(String) });
+    expect(ready.mailFlow, "총괄·작업자가 아닌 세션에는 진행 칸이 없다").toBeUndefined();
     const tab2 = await browser.connect();
     tab2.watch("w");
     const other = await frameWhere(tab2, (frame) => mailOf(frame)?.pending === 3 && mailOf(frame)?.opId !== undefined, "tab2 ticket");

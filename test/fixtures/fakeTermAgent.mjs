@@ -94,7 +94,9 @@ process.stdin.on("data", (chunk) => {
     }
     return;
   }
-  const [line, paste] = [typed, pasted];
+  // 자동 안내와 사람이 덧붙인 글이 한 줄로 들어오면 에이전트처럼 둘 다 받는다 — 안내 뒤 남은 글이 명령이다.
+  const rest = typed.replace(/\[Mail\] \d+ messages\. Run mail_exchange take [0-9a-f-]{36}/, "");
+  const [line, paste] = rest !== typed && rest !== "" ? [rest, false] : [typed, pasted];
   typed = "";
   pasted = false;
   draw();

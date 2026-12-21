@@ -13,7 +13,8 @@ import type { TermAgentTool, TermLaunch } from "./termRules";
 export const MAIL_TOOL = "mail_exchange";
 
 /** 우편 도구를 붙이지 않은 사유 — 그 세션은 CLI 로 수동 확인한다. agy: 자동 수신 미지원 · plain: 역할 없는 실행. */
-export type MailSkip = "agy" | "plain" | "unsupported" | "unverified";
+export const MAIL_SKIPS = ["agy", "plain", "unsupported", "unverified"] as const;
+export type MailSkip = (typeof MAIL_SKIPS)[number];
 
 /** 세션의 우편 도구 준비 — 붙였으면 이 실행만의 서버 이름. */
 export type MailSetup = { server: string } | { skip: MailSkip };

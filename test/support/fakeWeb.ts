@@ -23,6 +23,8 @@ export interface OpenedFrame {
   check?: { no: number; needed: boolean };
   /** 우편 칸(term 우편함 05c — mailV1 링크의 묶인 세션) — 봉인 본문 그대로. */
   mail?: Record<string, unknown>;
+  /** 총괄·작업자의 우편 진행 칸(총괄 자동 수신) — 봉인 본문 그대로. */
+  mailFlow?: Record<string, unknown>;
   instance: string;
   executedThrough: number;
 }
@@ -223,6 +225,7 @@ export class WebChannel {
         ...(typeof body.top === "number" ? { top: body.top } : {}),
         ...(body.check ? { check: body.check as { no: number; needed: boolean } } : {}),
         ...(body.mail ? { mail: body.mail as Record<string, unknown> } : {}),
+        ...(body.mailFlow ? { mailFlow: body.mailFlow as Record<string, unknown> } : {}),
         instance: String(body.instance),
         executedThrough: Number(body.executedThrough),
       });

@@ -10,7 +10,7 @@ import { ChannelSealError, type CloseReason } from "./remoteChannel";
 import { frameBudget, screenFrame } from "./remoteFrame";
 import type { CellStyle, ScreenCursor } from "./screen";
 import { FRAME_MIN_INTERVAL_MS, FRAME_SCROLLBACK_LINES, retryWait } from "./remoteLimits";
-import { readMailView, type MailView } from "./mailView";
+import { readMailFlow, readMailView, type MailFlowView, type MailView } from "./mailView";
 
 /** 지금 이어진 링크 — 서버가 잊어 다시 열면 세대가 바뀐다. */
 export interface ViewerLink {
@@ -38,6 +38,8 @@ export interface FrameBody {
   check?: { no: 0; needed: false };
   /** 묶인 세션의 우편 칸(term 우편함 05c · mailView.MailView) — 이 링크가 mailV1 을 쓰고 holder 가 칸을 줄 때만. 본문 없음. */
   mail?: MailView;
+  /** 총괄·작업자의 우편 진행(mailView.MailFlowView) — `mail` 과 같은 조건에서만. 모르는 웹은 무시한다. */
+  mailFlow?: MailFlowView;
 }
 
 export interface ViewerDeps {
@@ -236,16 +238,18 @@ export class RemoteViewer {
       const outer = { linkId: target.linkId, channelId: this.deps.channelId, session: name, cols, rows };
       // 우편 칸은 이 링크가 쓸 때만 싣는다 — 끈 뒤(서버 거절) 옛 holder 답에 남은 칸이 실리지 않게.
       const mail = this.deps.mail() ? readMailView(data) : undefined;
+      const mailFlow = this.deps.mail() ? readMailFlow(data) : undefined;
       // ★우편 칸(과 웹 호환 확인 칸)도 화면 글자보다 먼저 자리를 잡는다 — 상한 안에서 글자를 줄이지 칸을 버리지 않는다.
-      const sealed: Pick<FrameBody, "modes" | "styles" | "instance" | "check" | "mail"> = { ...(modes ? { modes } : {}),
-        ...(attributes ? { styles: attributes.styles } : {}), instance, ...(mail ? { mail, check: { no: 0, needed: false } } : {}) };
+      const sealed: Pick<FrameBody, "modes" | "styles" | "instance" | "check" | "mail" | "mailFlow"> = { ...(modes ? { modes } : {}),
+        ...(attributes ? { styles: attributes.styles } : {}), instance, ...(mail ? { mail, check: { no: 0, needed: false } } : {}),
+        ...(mailFlow ? { mailFlow } : {}) };
       const frame = screenFrame(lines, frameBudget(target.frameMaxBytes, outer, sealed), attributes);
       if (frame.dropped !== dropped) {
         dropped = frame.dropped;
         this.deps.log.write({ event: "remote_frame_trimmed", channelId: this.deps.channelId, session: name, dropped });
       }
       const key = `${frame.hash}:${cols}x${rows}:${JSON.stringify(modes ?? null)}:${instance}:${executedThrough}`
-        + `:${JSON.stringify(mail ?? null)}`;
+        + `:${JSON.stringify(mail ?? null)}:${JSON.stringify(mailFlow ?? null)}`;
       if (key === sentKey) continue;
       let box: { n: number; c: string };
       try {

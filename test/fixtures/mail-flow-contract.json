@@ -1,0 +1,17 @@
+{
+  "about": "봉인 화면의 우편 진행 칸(mailFlow · 총괄 자동 수신) — ainecto-cli·ainecto-front 시험이 같은 파일을 바이트 그대로 쓴다. 고치면 두 곳을 함께 고친다.",
+  "valid": [
+    { "why": "총괄 — 준비됨 · 진행 2 · 질문 1 을 알렸고 사람 확인 1", "mailFlow": { "tool": "ready", "stored": 0, "notified": 3, "taken": 0, "progress": 2, "results": 0, "decisions": 1 } },
+    { "why": "작업자 — Enter 뒤에도 안내가 남음", "mailFlow": { "tool": "ready", "stored": 0, "notified": 1, "taken": 0, "progress": 1, "results": 0, "decisions": 0, "notice": "leftover" } },
+    { "why": "agy — 자동 수신 지원 안 함", "mailFlow": { "tool": "manual", "reason": "agy", "stored": 1, "notified": 0, "taken": 0, "progress": 0, "results": 1, "decisions": 0 } },
+    { "why": "도구가 아직 등록 전", "mailFlow": { "tool": "starting", "stored": 0, "notified": 0, "taken": 0, "progress": 0, "results": 0, "decisions": 0 } }
+  ],
+  "invalid": [
+    { "why": "모르는 칸(본문)", "mailFlow": { "tool": "ready", "stored": 0, "notified": 0, "taken": 0, "progress": 0, "results": 0, "decisions": 0, "body": "x" } },
+    { "why": "manual 인데 사유 없음", "mailFlow": { "tool": "manual", "stored": 0, "notified": 0, "taken": 0, "progress": 0, "results": 0, "decisions": 0 } },
+    { "why": "준비됐는데 사유가 있음", "mailFlow": { "tool": "ready", "reason": "agy", "stored": 0, "notified": 0, "taken": 0, "progress": 0, "results": 0, "decisions": 0 } },
+    { "why": "음수", "mailFlow": { "tool": "ready", "stored": -1, "notified": 0, "taken": 0, "progress": 0, "results": 0, "decisions": 0 } },
+    { "why": "칸 빠짐", "mailFlow": { "tool": "ready", "stored": 0 } },
+    { "why": "모르는 안내 상태", "mailFlow": { "tool": "ready", "stored": 0, "notified": 0, "taken": 0, "progress": 0, "results": 0, "decisions": 0, "notice": "claimed" } }
+  ]
+}

@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { mainCaller, workerCaller, type LineageEntry, type RoleFacts } from "./caller";
+import { processAlive } from "../os/launch";
 import { inputCancelled, inputExpired, TermError } from "./errors";
-import { parseResultBody, type MailType, type Outcome, type Notice, type ResultSource } from "./mailbox";
+import { parseResultBody, type MailType, type Outcome, type Notice, type ResultSource, type WakeCandidate } from "./mailbox";
 import { withMailTool, type MailLaunchFacts, type MailSetup, type MailSkip } from "./mailLaunch";
+import type { MailFlowView } from "./mailView";
 import { sameOwner, type MailFlowAction, type OwnerProof, type TermWorkerRequestBody, type WorkerQuery } from "./protocol";
 import type { InputOrigin, TermSession } from "./session";
 import { assertSessionName } from "./sessionName";
@@ -284,6 +286,7 @@ export class WorkerDesk {
       }
       this.tools.set(session.instance, (this.tools.get(session.instance) ?? new Set()).add(key));
       this.host.changed();
+      session.notifyWatchers();
       return { registered: true, address: session.instance };
     }
     if (!this.tools.get(session.instance)?.has(key)) {
@@ -317,7 +320,50 @@ export class WorkerDesk {
   mailTool(session: TermSession): { state: "ready" | "starting" } | { state: "manual"; reason: MailSkip } {
     const { mail } = session.spec;
     if (!mail || "skip" in mail) return { state: "manual", reason: mail?.skip ?? "plain" };
-    return { state: this.tools.has(session.instance) ? "ready" : "starting" };
+    // 등록한 자식이 끝났으면(도구가 서버를 다시 띄우는 중) 새 자식이 등록할 때까지 준비된 것이 아니다.
+    const children = [...(this.tools.get(session.instance) ?? [])];
+    return { state: children.some((key) => processAlive(Number(key.split(" ")[0]))) ? "ready" : "starting" };
+  }
+
+  /** 봉인 화면의 우편 진행 — 총괄·작업자에게만. */
+  flowView(session: TermSession): MailFlowView | undefined {
+    if (session.role !== "main" && session.role !== "sub") return undefined;
+    const tool = this.mailTool(session);
+    return { tool: tool.state, ...(tool.state === "manual" ? { reason: tool.reason } : {}), ...session.mailbox.flow() };
+  }
+
+  /** 자동 안내를 쓸 수 있는 관계인가(총괄 자동 수신 «2») — 준비된 도구·같은 소유자의 연결. 작업자는 첫 과제 전달이 끝난 뒤에만(끼어들지 않는다). */
+  receives(session: TermSession): boolean {
+    if (this.mailTool(session).state !== "ready" || !this.host.linked(session)) return false;
+    if (session.role === "main") return true;
+    const dispatch = this.currentOf(session.instance)?.dispatch.state;
+    return dispatch === "submitted" || dispatch === "partial" || dispatch === "unknown";
+  }
+
+  /** 지금 알릴 묶음 — 깨움 사유가 있을 때만, 진행까지 수신 순서로. 작업자에게는 현재 시도의 글만. */
+  wakeBatch(session: TermSession): WakeCandidate[] {
+    const current = session.role === "sub" ? this.currentOf(session.instance) : undefined;
+    if (session.role !== "main" && current?.stage !== "running") return [];
+    const items = session.mailbox.candidates().filter((item) => session.role === "main" || item.attemptId === current?.attemptId);
+    return this.wakes(session, items) ? items : [];
+  }
+
+  /**
+   * 이 건들에 깨움 사유가 있나 — 총괄: 결과·보고 없는 종료·전달 확인·열린 사람 판단·진행 중인 시도의 답하지 않은 질문. 작업자: 총괄의 답·지시와 사람의 답.
+   * 진행만 있거나 이미 끝난 시도의 일반 질문만 있으면 깨우지 않는다.
+   */
+  wakes(session: TermSession, items: readonly WakeCandidate[]): boolean {
+    if (session.role === "sub") return items.length > 0;
+    return items.some((item) => item.kind === "done" || item.source === "holder"
+      || (item.kind === "question" && item.decision !== "closed" && item.answeredBy === undefined
+        && (item.needsUser === true || this.attempts.get(item.attemptId)?.stage === "running")));
+  }
+
+  /** 작업자 안내의 제출이 확인되지 않는다 — 그 시도가 아직 지금 일이면 총괄에게 전달 확인 질문 한 건. 총괄 자신의 안내면 상태로만 남는다. 넣었으면 참. */
+  noticeMissed(session: TermSession, attemptId: string): boolean {
+    const attempt = session.role === "sub" ? this.currentOf(session.instance) : undefined;
+    if (!attempt || attempt.attemptId !== attemptId || attempt.stage !== "running" || !session.alive) return false;
+    return this.host.live(attempt.parentInstance)?.mailbox.deliverCheck({ from: session.instance, taskId: attempt.taskId, attemptId }) ?? false;
   }
 
   /** 사람의 결정(설계 «8.2») — 답(작업자 수신함에 저장)과 질문 닫기를 함께, 또는 답 없이 닫기. 시도가 끝났거나 작업자가 없으면 닫기만. */
@@ -399,7 +445,7 @@ export class WorkerDesk {
       guard: () => {
         this.assertMain(main, store.get()?.parentInstance ?? "");
         if (!context.origin().valid()) throw inputCancelled("the term daemon that sent it was replaced");
-      } });
+      } }).finally(() => this.host.changed());
   }
 
   /** 생성·재개·재전달의 답 — 작업자 주소·시도·판본·전달 상태(과제 원문 없음). */

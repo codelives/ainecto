@@ -1,3 +1,5 @@
+import type { MailCounts } from "./mailbox";
+import { MAIL_SKIPS, type MailSkip } from "./mailLaunch";
 import type { AgentState } from "./programStatus";
 
 /**
@@ -28,6 +30,15 @@ export interface MailView {
   canInsert: boolean;
   canDrop: boolean;
   opId?: string;
+}
+
+/**
+ * 봉인 화면의 우편 진행 칸(`mailFlow` · 총괄 자동 수신 설계 «8») — 총괄·작업자 세션에만. 자동 수신 준비와 수, 입력칸에 걸린 안내. 업무·사유 글·본문은 없다.
+ * 기존 엄격한 {@link MailView} 옆의 선택 칸이라 모르는 웹은 무시한다. 공통 예시: test/fixtures/mail-flow-contract.json(front 와 같은 파일).
+ */
+export interface MailFlowView extends MailCounts {
+  tool: "ready" | "starting" | "manual";
+  reason?: MailSkip;
 }
 
 /** 화면 자료를 만드는 사실 — 우편함 판·건수·맨 앞 건의 넣기 상태 + OSC 7501 집계. */
@@ -163,6 +174,23 @@ export function readMailView(data: unknown): MailView | undefined {
   if (opId !== undefined && (typeof opId !== "string" || opId === "")) return undefined;
   if ((canInsert || canDrop) !== (opId !== undefined)) return undefined;
   return view as unknown as MailView;
+}
+
+const FLOW_COUNTS = ["stored", "notified", "taken", "progress", "results", "decisions"] as const;
+
+/** holder `read` 답의 mailFlow 칸 → 화면 자료. 정의한 칸만·범위·준비와 사유의 짝이 맞을 때만. 아니면 undefined(그 칸 없이 보낸다). */
+export function readMailFlow(data: unknown): MailFlowView | undefined {
+  if (!data || typeof data !== "object" || !("mailFlow" in data)) return undefined;
+  const value = (data as { mailFlow: unknown }).mailFlow;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const view = value as Record<string, unknown>;
+  const { tool, reason, notice } = view;
+  if (!Object.keys(view).every((key) => key === "tool" || key === "reason" || key === "notice" || (FLOW_COUNTS as readonly string[]).includes(key))) return undefined;
+  if (!FLOW_COUNTS.every((key) => isCount(view[key]))) return undefined;
+  if (tool !== "ready" && tool !== "starting" && tool !== "manual") return undefined;
+  if (tool === "manual" ? !(MAIL_SKIPS as readonly unknown[]).includes(reason) : reason !== undefined) return undefined;
+  if (notice !== undefined && notice !== "held" && notice !== "leftover" && notice !== "unknown") return undefined;
+  return view as unknown as MailFlowView;
 }
 
 /** 0 이상의 안전한 정수(판·건수). */

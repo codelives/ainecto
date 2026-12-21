@@ -167,6 +167,17 @@ export interface WakeCandidate extends MailRef, Omit<MailExtras, "taskId" | "att
   attemptId: string;
 }
 
+/** 봉인 화면에 싣는 수 — 한 건은 저장·알림·수령 중 하나이고, 진행·결과는 그것과 겹쳐 센다. */
+export interface MailCounts {
+  stored: number;
+  notified: number;
+  taken: number;
+  progress: number;
+  results: number;
+  decisions: number;
+  notice?: "held" | "leftover" | "unknown";
+}
+
 /** 안내의 지금 — 아직 유효한 건과 수령 여부(status 가 보여 준다). */
 export interface NoticeView {
   noticeId: string;
@@ -263,6 +274,10 @@ function isResult(mail: Mail): boolean {
 function isDroppable(mail: Mail): boolean {
   return mail.unread && !isResult(mail) && mail.decision !== "open" && (mail.insert === undefined || mail.insert.result !== undefined);
 }
+
+/** 안내의 Enter 뒤 제출이 확인되지 않았을 때의 고정 안내(holder 출처 question). */
+const NOTICE_UNCONFIRMED = "A mail notice for this worker was typed and Enter was pressed, but it was not confirmed as submitted; it may still be in the worker's input box. "
+  + "The mail itself is stored. Check status --attempt first. If the worker does not take it, ask the user to look at its screen. Do not send the same instruction again.";
 
 /** 보고 없는 종료의 고정 안내(holder 출처 report). */
 const MISSING_RESULT = "The worker ended before sending a result. Exit does not prove success; treat the task as unconfirmed and check its records.";
@@ -370,6 +385,28 @@ export class Mailbox {
     settle(notice);
     this.placeResult(notice, ref);
     return notice;
+  }
+
+  /**
+   * holder 의 전달 확인 질문(총괄 자동 수신 설계 «2» Enter 뒤) — 작업자의 말도 사람 결정도 아니다. 자리가 없거나 닫혔으면 넣지 않고 거짓(부르는 쪽이 기록한다).
+   */
+  deliverCheck(ref: Pick<ResultRef, "from" | "taskId" | "attemptId">): boolean {
+    if (this.closed || this.items.length >= MAILBOX_MAX_ITEMS) return false;
+    this.deliver({ kind: "question", source: "holder", ...ref, body: NOTICE_UNCONFIRMED });
+    return true;
+  }
+
+  /** 봉인 화면의 우편 진행(본문 없음) — 저장·알림·수령·진행·결과·사람 확인 대기의 수와 입력칸에 걸린 안내. */
+  flow(): MailCounts {
+    const open = this.items.filter((item) => item.unread);
+    const deferred = this.deferredMails();
+    const marks = [...open, ...deferred.map(({ mail }) => this.early.get(mail.mailId))];
+    const results = open.filter((item) => item.kind === "done" || item.reason !== undefined).length + deferred.length;
+    const states = [...this.notices.values()].map((notice) => notice.state);
+    const stuck = (["leftover", "unknown", "held"] as const).find((state) => states.includes(state));
+    return { stored: marks.filter((mark) => !mark?.insert && !mark?.taken).length, notified: marks.filter((mark) => mark?.insert && !mark.taken).length,
+      taken: marks.filter((mark) => mark?.taken).length, progress: open.filter((item) => item.kind === "report" && item.reason === undefined).length,
+      results, decisions: this.decisions().length, ...(stuck ? { notice: stuck } : {}) };
   }
 
   /** 열린 결정 질문들 — 수신 순서. 읽음은 바꾸지 않는다. */
@@ -678,6 +715,7 @@ export class Mailbox {
 function checkAttemptReply(question: Mail, attemptId: string): void {
   const refuse = (why: string): TermError => new TermError("TERM_MAIL_BAD_REPLY", `${why}; nothing was stored.`);
   if (question.attemptId !== attemptId) throw refuse("That question belongs to another attempt");
+  if (question.source === "holder") throw refuse("That question came from the term holder, not the worker. Check the worker, then ack it");
   if (question.needsUser) throw refuse("Only the user can answer that question (term mail decide). Send what is pending without --reply-to");
   if (question.answeredBy !== undefined) throw refuse(`That question already has the answer ${question.answeredBy}. Send further instructions without --reply-to`);
 }

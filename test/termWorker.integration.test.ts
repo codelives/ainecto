@@ -63,6 +63,14 @@ async function call(session: string, body: object): Promise<Reply> {
   return JSON.parse(readFileSync(out, "utf8")) as Reply;
 }
 
+/** 그 세션이 받은 자동 안내(붙여넣기 한 번 + Enter 한 번)가 nth 건이 될 때까지 — 마지막 안내 번호. */
+async function noticed(session: string, nth = 1): Promise<string> {
+  const ids = (): string[] => [...typed(session).matchAll(/\x1b\[200~\[Mail\] \d+ messages\. Run mail_exchange take ([0-9a-f-]{36})\x1b\[201~\r/g)].map((found) => found[1]!);
+  await until(() => ids().length >= nth, `mail notice ${nth} in ${session}`);
+  expect(ids()).toHaveLength(nth);
+  return ids().at(-1)!;
+}
+
 /** 그 세션의 도구가 자기 우편 도구(실행 인자의 MCP 자식)를 한 번 부른다 — 결과 JSON 또는 오류 글. */
 async function tool(session: string, args: object): Promise<any> {
   counter += 1;
@@ -158,6 +166,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
     expect(done).toMatchObject({ ok: true, data: { status: "stored", to: lead, seq: 1, attemptId, delivery: "queued" } });
     // 같은 번호·같은 내용은 처음 영수증 · 상충 보고는 충돌
     expect(await call("audit", { op: "worker-done", to: lead, seq: 1, attemptId, outcome: "succeeded", body: result })).toEqual(done);
+    await noticed("lead");
     const summary = await call("lead", { op: "worker-status", query: { kind: "summary" } });
     expect(summary).toMatchObject({ ok: true, data: { role: "main", pending: 1, decisionCount: 0, deferredCount: 0, deferredAttemptIds: [],
       tasks: [{ taskId: task, attemptId, workerInstance: audit, tool: "codex", stage: "settled", workerState: "live" }] } });
@@ -227,6 +236,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
     if (!started.ok) return;
     const attemptId = started.data.attemptId as string;
     await ok("term", "kill", "gone");
+    await noticed("lead");
     await until(async () => {
       const view = await call("lead", { op: "worker-status", query: { kind: "attempt", attemptId } });
       return view.ok && view.data.stage === "settled";
@@ -262,6 +272,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
     const result = JSON.stringify({ result: "요약 한 줄", evidence: "README 1행" });
     expect(await inside("w1", ["term", "mail", "send", "--to", L, "--seq", "1", "--type", "done", "--attempt", attemptId, "--outcome", "succeeded", "--stdin"],
       result)).toMatchObject({ code: 0, out: { ok: true, data: { status: "stored", attemptId } } });
+    await noticed("lead");
     expect(await inside("lead", ["term", "mail", "status", "--attempt", attemptId])).toMatchObject({ code: 0,
       out: { ok: true, data: { stage: "settled", outcome: "succeeded", data: { result: "요약 한 줄" } } } });
     expect(await inside("lead", ["term", "mail", "status"])).toMatchObject({ code: 0, out: { ok: true, data: { role: "main", decisionCount: 0 } } });
@@ -294,10 +305,11 @@ describe.runIf(VERIFIED)("세션 전용 우편 도구 — 등록·계보(총괄 
 
     const asked = await tool("w1", { action: "send", seq: 1, type: "question", attemptId, body: "어느 폴더?" });
     expect(asked).toMatchObject({ status: "stored", to: lead, attemptId });
-    const question = await call("lead", { op: "mail-check" });
-    expect(question).toMatchObject({ ok: true, data: { mailId: asked.mailId, data: { body: "어느 폴더?" }, attemptId } });
+    const question = await tool("lead", { action: "take", noticeId: await noticed("lead") });
+    expect(question).toMatchObject({ status: "mail", remaining: 0, mail: { mailId: asked.mailId, data: { body: "어느 폴더?" }, attemptId } });
     expect(await tool("lead", { action: "send", seq: 1, type: "report", attemptId, body: "docs", replyTo: asked.mailId })).toMatchObject({ status: "stored", to: w1 });
-    expect(await tool("lead", { action: "ack", receipt: question.ok ? question.data.receipt : "" })).toMatchObject({ status: "acked" });
+    expect(await tool("lead", { action: "ack", receipt: question.mail.receipt })).toMatchObject({ status: "acked" });
+    await noticed("w1");
     expect(await call("w1", { op: "mail-check" })).toMatchObject({ ok: true, data: { data: { body: "docs" }, replyTo: asked.mailId } });
     // CLI 의 시도 지정 글은 같은 관계로 — 다른 주소는 거절한다.
     const keep = (await sessions() as unknown as { name: string; instance: string }[]).find((row) => row.name === "keep")!.instance;
@@ -306,6 +318,7 @@ describe.runIf(VERIFIED)("세션 전용 우편 도구 — 등록·계보(총괄 
     expect(await inside("w1", ["term", "mail", "send", "--to", keep, "--seq", "3", "--type", "report", "--attempt", attemptId, "--stdin"], "엉뚱한 곳"))
       .toMatchObject({ code: 1, err: { error: { code: "TERM_MAIL_NO_RECIPIENT" } } });
     expect(await tool("w1", { action: "send", seq: 3, type: "done", attemptId, outcome: "succeeded", result: "끝", evidence: "근거" })).toMatchObject({ status: "stored" });
+    await noticed("lead", 2);
     expect(await tool("lead", { action: "status", attemptId })).toMatchObject({ stage: "settled", outcome: "succeeded", data: { result: "끝" } });
     expect(await tool("w1", { action: "send", seq: 4, type: "report", attemptId, body: "늦은 글" })).toContain("TERM_ATTEMPT_STALE");
 
