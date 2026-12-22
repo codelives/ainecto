@@ -967,6 +967,30 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
     for (const r of [held, late]) await r.end();
   }, 30_000);
 
+  it("살아 있는 작업자의 후속 과제(가 P0-3) — 칸에 쓰던 글이 있거나 반영 전이면 0바이트 not-sent · 첫 과제는 그대로 · 비면 넣는다", async () => {
+    const r = await boxRig("follow");
+    const give = async (line: string) => {
+      try {
+        const ready = await r.session.awaitAgentReady(5_000, new AbortController().signal);
+        await r.session.submitWorkerInput(line, ORIGIN, ready.mark, { check: () => undefined, written: () => undefined });
+        return agentInputResult(undefined);
+      } catch (error) {
+        return agentInputResult(error);
+      }
+    };
+    expect(await give("과제-1")).toEqual({ result: "submitted" });
+    await until(() => r.session.noticeReady(), "submitted and blank");
+    await r.session.send("DRAFT", false, ORIGIN);
+    await until(async () => (await r.screen()).includes("DRAFT"), "draft");
+    expect(await give("과제-2")).toEqual({ result: "not-sent", code: "TERM_SUBMIT_CHANGED" });
+    expect(await r.got()).toBe(`${pasteBytes("과제-1", true)}\rDRAFT`);
+    await r.session.send("\x15", false, ORIGIN);
+    await until(() => r.session.noticeReady(), "blank again");
+    expect(await give("과제-3")).toEqual({ result: "submitted" });
+    expect(await r.got()).toBe(`${pasteBytes("과제-1", true)}\rDRAFT\x15${pasteBytes("과제-3", true)}\r`);
+    await r.end();
+  }, 30_000);
+
   it("보류 중 사라짐 — 지웠으면 release(아무도 Enter 를 쓰지 않음), 사람이 Enter 로 보냈으면 unknown · Enter 뒤에도 남으면 leftover(다시 누르지 않음)", async () => {
     const [erased, sent, stuck] = await Promise.all([boxRig("erased", "ask"), boxRig("sent", "ask"), boxRig("stuck", "stuck")]);
     const step = async (r: typeof erased) => heldStep(r.session.pointerSight(r.pointer), r.pointer, r.session.enterCount(), r.session.noticeTouched(r.pointer));

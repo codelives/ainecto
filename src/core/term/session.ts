@@ -184,6 +184,8 @@ export class TermSession {
   /** 그린 출력 덩어리의 누계 · 자동 안내가 줄에 세운 건수({@link noticeMark}). */
   private drawn = 0;
   private notices = 0;
+  /** 이 세션에 과제(07 넣기)를 한 번이라도 쓰기 시작했다 — 그 뒤의 과제는 살아 있는 작업자의 후속이라 빈칸에만 넣는다. */
+  private tasked = false;
   /** 마지막 입력 쓰기 때의 {@link drawn} — 그 뒤에 그린 출력이 없으면 그 입력이 아직 화면에 없을 수 있다({@link blankInput}). */
   private typedAt = -1;
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
@@ -727,16 +729,24 @@ export class TermSession {
   /**
    * 작업자 첫 입력 한 건(07a · 설계 07 «7.2» 5·«7.3») — 05 공통 넣기({@link submitAgentInput}) 그대로, 넣기 전과 본문 직전에 경합을 한 번 더 본다.
    * mark = 준비 대기가 돌려준 입력 누계. hold = 07 의 시도 가드(본문 직전 check · 본문 진입 written · Enter 직전 enter).
+   * ★이미 과제를 받은 세션(살아 있는 작업자의 후속)이면 자동 안내와 같은 빈칸 확인({@link blankInput})을 본문 직전에 거친다 — 아니면 0바이트 not-sent
+   * (쓰던 글과 함께 제출하지 않는다 · 가 P0-3). 막 띄운 작업자의 첫 과제는 그대로다.
    */
   submitWorkerInput(line: string, origin: InputOrigin, mark: number, hold: AgentInputHold): Promise<void> {
     const refused = this.contention(mark, false);
     if (refused) return Promise.reject(refused);
+    const follow = this.tasked;
     return this.submitAgentInput(line, origin, {
       ...hold,
       check: () => {
         const late = this.contention(mark, true);
         if (late) throw late;
+        if (follow && !this.blankInput()) throw new TermError("TERM_SUBMIT_CHANGED", "the worker's input box is not empty or could not be read; nothing was sent.");
         hold.check();
+      },
+      written: () => {
+        this.tasked = true;
+        hold.written();
       },
     });
   }
