@@ -63,6 +63,13 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "worker-decide": ["holder", "parentInstance", "mailId", "action", "caller", "owner", "deadline"],
   /** 시도 관계의 우편(총괄 자동 수신) — 세션 전용 도구의 등록·조회·수령·송신·확인과 CLI 의 시도 지정 글. */
   "mail-flow": ["holder", "action", "caller", "deadline"],
+  /**
+   * 기본 Agent 실행 설정(KAN-2042 순서 2) — 모델 조회 없는 권한 보고 · 후보 조회 · 만들기. 다리는 바깥·holder 가 셋을 모두 알 때만({@link relays}) 웹에 알린다.
+   * agent-create 의 caller 는 main(기본 지휘 규칙)일 때 바깥이 덮어써 싣는다.
+   */
+  "agent-capabilities": ["cwd", "env", "deadline"],
+  "agent-options": ["agent", "mode", "channel", "createId", "cwd", "env", "deadline"],
+  "agent-create": ["name", "agent", "mode", "selection", "channel", "createId", "cwd", "env", "cols", "rows", "project", "main", "caller", "deadline"],
   /** attach 흐름 줄(id 없음). */
   in: ["d"],
   resize: ["cols", "rows"],

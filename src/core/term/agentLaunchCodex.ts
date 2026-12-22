@@ -130,7 +130,8 @@ class LineRpc {
 async function listAll(rpc: LineRpc, cwd: string): Promise<AgentOptions> {
   await rpc.request("initialize", codexInitializeParams(CLI_VERSION));
   rpc.notify("initialized");
-  const auth = codexAuthFromAccount(await rpc.request("account/read", { refreshToken: false }));
+  const account = await rpc.request("account/read", { refreshToken: false });
+  const auth = codexAuthFromAccount(account);
   if (!auth.ready) return { state: "authRequired", reason: "notSignedIn" };
   const config = (await rpc.request("config/read", { cwd, includeLayers: false })).config as { model_provider?: unknown } | undefined;
   const provider = typeof config?.model_provider === "string" ? config.model_provider : undefined;
@@ -147,7 +148,8 @@ async function listAll(rpc: LineRpc, cwd: string): Promise<AgentOptions> {
       seen.add(cursor);
     }
   } while (cursor !== undefined);
-  return codexOptionsFrom(entries, requirements);
+  const options = codexOptionsFrom(entries, requirements);
+  return options.state === "ready" ? { ...options, basis: JSON.stringify([account, provider ?? null, requirements ?? null]) } : options;
 }
 
 function start(io: ChildIo, cwd: string): { line(line: string): void; done: Promise<AgentOptions> } {
@@ -164,7 +166,8 @@ function start(io: ChildIo, cwd: string): { line(line: string): void; done: Prom
 /**
  * 첫 입력 전 판독(순수) — TUI 입력 칸 아래 상태줄 «<표시명> <단계> · <폴더>»(실측 0.178.0: 기본 «GPT-6.3-Astra high · ~/…» ·
  * `-m gpt-6.1-sol -c model_reasoning_effort=low` 이면 «GPT-6.1-Sol low · ~/…»). 표시명은 이번 조회의 displayName(=label)과 가장 긴 일치로 잇는다
- * (공백 든 표시명 포함 · 같은 표시명 둘이면 못 읽음). ★권한(샌드박스·승인)은 화면·로그 어디에도 첫 입력 전에 나오지 않아 읽지 않는다.
+ * (공백 든 표시명 포함 · 같은 표시명 둘이면 못 읽음). ★단계 자리의 낱말이 그 모델의 단계에 없으면 아직 읽지 않은 것이다 — 서버 설정이 오기 전
+ * 0.1초쯤 실행 인자의 모델과 «default» 를 먼저 그린다(실측 0.178.0). ★권한(샌드박스·승인)은 화면·로그 어디에도 첫 입력 전에 나오지 않아 읽지 않는다.
  */
 export const codexReadActual: AgentActualReader = (screen, { models }) => {
   for (const line of screenLinesFromBottom(screen)) {
@@ -176,6 +179,8 @@ export const codexReadActual: AgentActualReader = (screen, { models }) => {
     const rest = /^(?:(\S+) )?· /.exec(text.slice(longest + 1));
     if (!rest) continue;
     if (best.length !== 1) return {};
+    const efforts = best[0]!.choices.flatMap((choice) => choice.effort ?? []);
+    if (rest[1] && efforts.length > 0 && !efforts.includes(rest[1])) return undefined;
     return { model: best[0]!.id, ...(rest[1] ? { effort: rest[1] } : {}) };
   }
   return undefined;
@@ -183,9 +188,12 @@ export const codexReadActual: AgentActualReader = (screen, { models }) => {
 
 export const codexLaunchAdapter: AgentLaunchAdapter = {
   agent: "codex",
+  modes: codexModesAllowedBy(null),
   async query(program, run) {
     const result = await superviseChild(run, program.path, ["app-server"], (io) => start(io, run.cwd));
     return result.ok ? result.value : stoppedOptions(result.stopped);
   },
   readActual: codexReadActual,
+  reads: ["model", "effort"],
+  readsBeforeTrust: true,
 };

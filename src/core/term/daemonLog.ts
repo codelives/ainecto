@@ -1,6 +1,7 @@
 import { appendFileSync, renameSync, statSync } from "node:fs";
 import { isNodeError, PRIVATE_FILE_MODE } from "../fs/privateFiles";
 import { DAEMON_LOG_MAX_BYTES } from "./limits";
+import type { AgentLaunchLogRecord } from "./agentLaunchRun";
 import type { NoticeOutcome } from "./mailPointer";
 
 /**
@@ -46,6 +47,13 @@ export type DaemonLogRecord =
   | { event: "session_start"; name: string; pid: number; cwd: string; shell: boolean; role?: "main" | "sub" | "plain" }
   /** 표준 새 실행(07) — 붙인 역할과 생략 사유만(시작문·경로·환경 없음). */
   | { event: "rules_new"; name: string; tool: string; role: "main" | "sub" | "plain"; reason?: string }
+  /** 기본 Agent 의 외부 호출(실행 파일·도움말·후보 조회 — 요청·응답 한 줄씩). opId = 그 op 의 요청 id. */
+  | AgentLaunchLogRecord
+  /** 고른 설정으로 만들기의 결과 — 고른 값과 실제 값(식별자)만. 띄우지 않았거나 치웠으면 그 칸·사유. */
+  | { event: "agent_create"; opId: string; name: string; agent: string; mode: string; model?: string; effort?: string; state: string; field?: string;
+      actual?: unknown; reason?: string }
+  /** 확인을 기다리던 미공개 세션이 끝났다 — 목록·끝 기록·매니페스트에 없다. */
+  | { event: "agent_unlisted_exit"; name: string; pid: number; exitCode: number; signal: number }
   /** agy 총괄 임시 정의를 만들거나 지우지 못함(07) — 그 실행은 원래 도구로 연다. */
   | { event: "mail_notice"; name: string; noticeId: string; state: NoticeOutcome["state"]; code?: string }
   | { event: "mail_notice_missed"; name: string; told: boolean }

@@ -1,6 +1,7 @@
 import { isLaunchValue, MODE_MINE, screenLinesFromBottom, type AgentActual, type AgentActualReader, type AgentLaunchAdapter, type AgentMode, type AgentModel,
   type AgentOptions } from "./agentLaunchModel";
 import { stoppedOptions, superviseChild } from "./agentLaunchRun";
+import { webModeArgs } from "./webLaunch";
 
 /**
  * Antigravity(agy) 기본 Agent 어댑터(KAN-2042 순서 1). 조회 = `agy models`(stdout 에 «ID\t표시명» 줄 · 진행 안내는 stderr — 설계 2.3).
@@ -8,14 +9,10 @@ import { stoppedOptions, superviseChild } from "./agentLaunchRun";
  */
 
 /**
- * 권한 — 웹이 쓰던 결재 목록을 PC 로 옮긴 것. ★auto(`--mode auto`)는 OS·계정 정책·보호 환경 검증 전이라 넣지 않는다(설계 4.1).
+ * 권한 — 인자는 웹 총괄과 같은 표({@link webModeArgs})에서. ★auto(`--mode auto`)는 OS·계정 정책·보호 환경 검증 전이라 넣지 않는다(설계 4.1).
  * 도움말의 위험 우회 옵션은 권한으로 추가하지 않는다.
  */
-const AGY_MODES: readonly AgentMode[] = [
-  { id: MODE_MINE, args: [] },
-  { id: "plan", args: ["--mode", "plan"] },
-  { id: "acceptEdits", args: ["--mode", "accept-edits"] },
-];
+const AGY_MODES: readonly AgentMode[] = [MODE_MINE, "plan", "acceptEdits"].map((id) => ({ id, args: webModeArgs("agy", id) }));
 
 interface Row {
   id: string;
@@ -67,7 +64,9 @@ export function agyOptionsFrom(lines: readonly string[]): AgentOptions {
     grouped.set(variant.key, model);
     models.push(model);
   });
-  return models.length === 0 ? { state: "unsupported", modes: AGY_MODES, reason: "noModels" } : { state: "ready", modes: AGY_MODES, models };
+  // 계정을 알려 주는 빠른 조회가 없다 — 지금 계정으로 다시 조회한 목록 전체를 비교값으로 쓴다(계정이 바뀌어도 만들 때의 계정 목록에 있어야 띄운다).
+  return models.length === 0 ? { state: "unsupported", modes: AGY_MODES, reason: "noModels" }
+    : { state: "ready", modes: AGY_MODES, models, basis: JSON.stringify(rows) };
 }
 
 /** 표시명 대조 — 대소문자·공백 차이만 무시. */
@@ -75,12 +74,13 @@ const sameLabel = (a: string, b: string) => a.replace(/\s+/g, " ").trim().toLowe
 
 /**
  * 첫 입력 전 판독(순수) — TUI 상태줄 «<모드> · <계열 표시명> · <단계>»(실측 1.6.0: 기본 «auto · Gemini 4 Hydrogen · high» ·
- * `--model …-low --mode plan` 이면 «plan · Gemini 4 Hydrogen · low» · 폴더 신뢰 대화상자 뒤에도 같은 줄). 모드 낱말은 권한 args 의 값과,
+ * `--model …-low --mode plan` 이면 «plan · Gemini 4 Hydrogen · low» · 폴더 신뢰 대화상자 뒤에도 같은 줄). 총괄 정의(`--agent N`)로 띄우면
+ * «<모드> · N (<계열 표시명> · <단계>)  /agents»(실측 1.6.1 — 한 줄에 다 들어가지 않으면 줄째 숨긴다. holder 가 확인 동안 N 만큼 넓힌다). 모드 낱말은 권한 args 의 값과,
  * 계열·단계는 이번 조회 후보(묶음 표시명 + 그 단계 · 또는 «계열 (단계)» 원본 행)와 잇는다. 후보에 없으면 그 칸은 비운다.
  */
 export const agyReadActual: AgentActualReader = (screen, { modes, models }) => {
   for (const line of screenLinesFromBottom(screen)) {
-    const status = /^\s*(\S+) · (.+?) · (\S+)\s*$/.exec(line);
+    const status = /^\s*(\S+) · \S+ \((.+) · (\S+)\)(?:\s+\/agents)?\s*$/.exec(line) ?? /^\s*(\S+) · (.+?) · (\S+)\s*$/.exec(line);
     if (!status) continue;
     const [, modeWord, family, effortWord] = status as unknown as [string, string, string, string];
     const effort = effortWord.toLowerCase();
@@ -98,6 +98,7 @@ export const agyReadActual: AgentActualReader = (screen, { modes, models }) => {
 
 export const agyLaunchAdapter: AgentLaunchAdapter = {
   agent: "antigravity",
+  modes: AGY_MODES,
   async query(program, run) {
     const result = await superviseChild(run, program.path, ["models"], (io) => {
       const lines: string[] = [];
@@ -114,4 +115,6 @@ export const agyLaunchAdapter: AgentLaunchAdapter = {
     return result.ok ? result.value : stoppedOptions(result.stopped);
   },
   readActual: agyReadActual,
+  reads: ["mode", "model", "effort"],
+  readsBeforeTrust: true,
 };

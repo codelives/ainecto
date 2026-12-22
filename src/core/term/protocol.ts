@@ -1,3 +1,4 @@
+import { AGENT_IDS, isAgentId, type AgentId } from "../agent/agents";
 import { TermError } from "./errors";
 import { isUuid } from "./paths";
 import type { LineageEntry, SessionRole } from "./caller";
@@ -176,7 +177,36 @@ export type TermRequestBody =
   /** 바깥 넘기기(새 바깥 → 옛 바깥의 자기 주소 · 설계 3-4) — 옛 바깥은 새 요청을 받지 않고, 처리 중인 것을 마친 뒤 답하고 임대를 놓고 끝난다. */
   | { op: "handover"; to: string }
   | TermMailRequestBody
-  | TermWorkerRequestBody;
+  | TermWorkerRequestBody
+  | TermAgentRequestBody;
+
+/**
+ * 기본 Agent 실행 설정(KAN-2042 순서 2 · 설계 `_workspace/kan2042-design.md` 4절). ★deadline 은 필수다 — 기한이 없는 요청은 실행하지 않는다.
+ * 웹이 고른 식별자만 싣는다: 실행 인자·셸 문자열은 칸이 없다(holder 가 다시 계산한다).
+ *   agent-capabilities  답 = {@link AgentCapabilities}(agentDesk) — 모델 조회 0.
+ *   agent-options       답 = {agent, createId, state, context?, modes?, models?, reason?} — context 는 그 채널·Agent 의 최신 조회 하나만 산다.
+ *   agent-create        답 = 세션 정보 + {state: "started" | "verified", actual?}(총괄이면 rules·mailTool 도) 또는 agentDesk.AgentRefusal(instance 없음 — 세션 0).
+ * createId = 만들기 id(조회와 만들기가 같은 값) · main = «기본 지휘 규칙»(claude·agy 만 — rules-new 의 웹 갈래와 같은 자격·같은 시작문).
+ */
+export type TermAgentRequestBody =
+  | { op: "agent-capabilities"; cwd: string; env: Record<string, string>; deadline: number }
+  | { op: "agent-options"; agent: AgentId; mode: string; channel: string; createId: string; cwd: string; env: Record<string, string>; deadline: number }
+  | { op: "agent-create"; name: string; agent: AgentId; mode: string; selection?: AgentSelection; channel: string; createId: string; cwd: string;
+      env: Record<string, string>; cols?: number; rows?: number; project?: string; main?: true; caller?: LineageEntry[]; deadline: number };
+
+/** 고른 고급값 — 조회가 낸 참조와 그 후보의 원본 id. 모델 없는 추론은 꼴로 막는다. */
+export interface AgentSelection {
+  context: string;
+  model: string;
+  effort?: string;
+}
+
+const AGENT_OPS: ReadonlySet<string> = new Set(["agent-capabilities", "agent-options", "agent-create"]);
+
+/** 기본 Agent 실행 설정 요청인가 — 바깥이 holder 말을 먼저 보고 기한을 지키는 op. */
+export function isAgentRequest(request: TermRequestBody): request is TermAgentRequestBody {
+  return AGENT_OPS.has(request.op);
+}
 
 /** 사람 전용 op(decide·--owner 조회)에 바깥이 붙이는 소유자 확인 결과(07 «5.1» 4) — OS 사용자·연결 상대 pid·생성 시각·제어 터미널. CLI 입력으로 받지 않는다. */
 export interface OwnerProof {
@@ -468,6 +498,7 @@ export function parseClientMessage(line: string): TermClientMessage {
       return { id, op, name: stringField(record, "name"), cols: sizeField(record, "cols"), rows: sizeField(record, "rows"), ...optionalInstance(record) };
     default:
       if (WORKER_OPS.has(op)) return { id, ...parseWorkerRequest(op, record) };
+      if (AGENT_OPS.has(op)) return { id, ...parseAgentRequest(op, record) };
       throw new TermProtocolError(`Unknown op "${op}".`);
   }
 }
@@ -844,6 +875,29 @@ function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWo
     default:
       throw new TermProtocolError(`Unknown op "${op}".`);
   }
+}
+
+/** 기본 Agent 실행 설정 요청 — holder 말의 칸 밖(실행 인자·셸 문자열)과 기한 없는 요청을 거절한다. */
+function parseAgentRequest(op: string, record: Record<string, unknown>): TermAgentRequestBody {
+  exactKeys(record, ["id", "op", ...OUTER_TALK[op]!], `"${op}"`);
+  const { deadline } = optionalDeadline(record);
+  if (deadline === undefined) throw new TermProtocolError(`"${op}" needs a "deadline"; nothing was started.`);
+  const common = { cwd: nonEmptyField(record, "cwd"), env: stringMapField(record, "env"), deadline };
+  if (op === "agent-capabilities") return { op, ...common };
+  const { agent } = record;
+  if (!isAgentId(agent)) throw new TermProtocolError(`"agent" must be one of ${AGENT_IDS.join(", ")}.`);
+  const popup = { ...common, agent, mode: nonEmptyField(record, "mode"), channel: nonEmptyField(record, "channel"), createId: uuidField(record, "createId") };
+  if (op === "agent-options") return { op, ...popup };
+  return { op: "agent-create", ...popup, name: nonEmptyField(record, "name"), ...callerField(record),
+    ...(record.selection === undefined ? {} : { selection: selectionField(record.selection) }),
+    ...(record.cols === undefined ? {} : { cols: sizeField(record, "cols") }), ...(record.rows === undefined ? {} : { rows: sizeField(record, "rows") }),
+    ...(record.project === undefined ? {} : { project: projectField(record, "project") }), ...(record.main === true ? { main: true as const } : {}) };
+}
+
+function selectionField(value: unknown): AgentSelection {
+  const record = asRecord(value);
+  exactKeys(record, ["context", "model", "effort"], `"selection"`);
+  return { context: uuidField(record, "context"), model: nonEmptyField(record, "model"), ...(record.effort === undefined ? {} : { effort: nonEmptyField(record, "effort") }) };
 }
 
 function outcomeField(record: Record<string, unknown>): Outcome {

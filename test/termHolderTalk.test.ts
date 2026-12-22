@@ -21,6 +21,7 @@ const SAMPLE: Record<string, unknown> = {
   tool: "claude", brief: "b", parentInstance: "00000000-0000-4000-8000-000000000006", taskId: "00000000-0000-4000-8000-000000000007",
   attemptId: "00000000-0000-4000-8000-000000000008", after: "00000000-0000-4000-8000-000000000009", mailId: "00000000-0000-4000-8000-00000000000a",
   query: { kind: "summary" }, outcome: "succeeded",
+  agent: "codex", mode: "mine", createId: "00000000-0000-4000-8000-00000000000d", main: true,
 };
 
 /** 공통 SAMPLE 로 나타낼 수 없는 칸 — op 별 유효 예시(설계 07 «9.1»). 사람 전용 op 의 owner 는 바깥이 붙이는 소유자 확인 결과다. */
@@ -31,6 +32,7 @@ const SAMPLE_BY_OP: Record<string, Record<string, unknown>> = {
   "worker-status": { owner: OWNER_PROOF },
   "worker-decide": { owner: OWNER_PROOF, action: { kind: "dismiss" } },
   "mail-flow": { action: { kind: "status" } },
+  "agent-create": { selection: { context: "00000000-0000-4000-8000-00000000000c", model: "m", effort: "low" } },
 };
 
 describe("holder 말 — 기준 파일보다 줄지 않는다", () => {

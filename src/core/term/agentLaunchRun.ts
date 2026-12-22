@@ -6,6 +6,7 @@ import { CODEX } from "../agent/codexArgs";
 import { AGENT_STOP_WAIT_MS } from "../agent/limits";
 import { resolveCommand } from "../os/launch";
 import type { AgentOptions, AgentProgram } from "./agentLaunchModel";
+import type { TermAgentTool } from "./termRules";
 
 /**
  * 기본 Agent 조회의 부수효과 한 곳 — 실행 파일 해석 · 자식 프로세스 감독(기한·취소·회수) · 요청/응답 로그 꼴(KAN-2042 순서 1).
@@ -17,7 +18,7 @@ import type { AgentOptions, AgentProgram } from "./agentLaunchModel";
  * Agent 식별자 → 실행 이름 — 기본 Agent 터미널 실행의 한 곳. Codex·agy 는 agent 어댑터의 상수를 그대로 쓴다.
  * claude 는 agent/claudeCode.ts 의 비공개 상수와 같은 글이다(그 파일은 이번 범위에서 바꾸지 않았다 — 합치기는 이월).
  */
-export const AGENT_EXECUTABLES: Readonly<Record<AgentId, string>> = { "claude-code": "claude", codex: CODEX, antigravity: AGY };
+export const AGENT_EXECUTABLES: Readonly<Record<AgentId, TermAgentTool>> = { "claude-code": "claude", codex: CODEX, antigravity: AGY };
 
 /** 조회 하나의 실행 조건 — 부르는 쪽(holder)이 정한다. */
 export interface AgentLaunchRun {
@@ -41,6 +42,8 @@ export interface AgentLaunchRun {
 export type AgentLaunchLogRecord =
   | { event: "agent_program"; opId: string; agent: AgentId }
   | { event: "agent_program_response"; opId: string; agent: AgentId; found: boolean; path?: string; version?: string; detail?: string; ms: number }
+  | { event: "agent_help"; opId: string; agent: AgentId; path: string }
+  | { event: "agent_help_response"; opId: string; agent: AgentId; ok: boolean; detail?: string; ms: number }
   | { event: "agent_options"; opId: string; agent: AgentId; path: string; version?: string }
   | { event: "agent_options_response"; opId: string; agent: AgentId; state: AgentOptions["state"]; reason?: string; models?: number; ms: number };
 
@@ -136,5 +139,21 @@ export async function resolveAgentProgram(agent: AgentId, run: AgentLaunchRun): 
     return { agent, command, path, realPath, version };
   } finally {
     run.log({ event: "agent_program_response", opId: run.opId, agent, ...response, ms: Date.now() - started });
+  }
+}
+
+/** 그 실행 파일의 `--help` — 이 판이 권한 인자를 선언하는지 본다(agentLaunchModel.helpDeclares). 정상 종료가 아니면 undefined. 출력은 남기지 않는다. */
+export async function agentHelp(program: AgentProgram, run: AgentLaunchRun): Promise<string | undefined> {
+  const started = Date.now();
+  const { agent, path } = program;
+  run.log({ event: "agent_help", opId: run.opId, agent, path });
+  let response: { ok: boolean; detail?: string } = { ok: false, detail: "error" };
+  try {
+    const ran = await runToEnd(run.spawnImpl, path, ["--help"],
+      { cwd: run.cwd, env: run.env, timeoutMs: Math.max(0, run.deadlineAt - Date.now()), mergeStderr: true });
+    response = ran.code === 0 ? { ok: true } : { ok: false, detail: ran.spawnError ?? (ran.timedOut ? "timeout" : `exit:${ran.code}`) };
+    return ran.code === 0 ? ran.stdout : undefined;
+  } finally {
+    run.log({ event: "agent_help_response", opId: run.opId, agent, ...response, ms: Date.now() - started });
   }
 }

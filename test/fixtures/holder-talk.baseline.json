@@ -224,6 +224,36 @@
       "action",
       "caller",
       "deadline"
+    ],
+    "agent-capabilities": [
+      "cwd",
+      "env",
+      "deadline"
+    ],
+    "agent-options": [
+      "agent",
+      "mode",
+      "channel",
+      "createId",
+      "cwd",
+      "env",
+      "deadline"
+    ],
+    "agent-create": [
+      "name",
+      "agent",
+      "mode",
+      "selection",
+      "channel",
+      "createId",
+      "cwd",
+      "env",
+      "cols",
+      "rows",
+      "project",
+      "main",
+      "caller",
+      "deadline"
     ]
   }
 }

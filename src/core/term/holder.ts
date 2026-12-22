@@ -3,7 +3,10 @@ import { stat } from "node:fs/promises";
 import { unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { ensurePrivateDir, isNodeError, writePrivateFileAtomic } from "../fs/privateFiles";
-import { controllingTerminal, endedFromOutside, resolveCommand } from "../os/launch";
+import { controllingTerminal, endedFromOutside, resolveCommand, shellLineCommand } from "../os/launch";
+import { AgentDesk, isDefaultLaunch, type AgentContext, type AgentRefusal } from "./agentDesk";
+import type { AgentActual, AgentLaunchVerdict } from "./agentLaunchModel";
+import { AGENT_EXECUTABLES } from "./agentLaunchRun";
 import { checkAgyRules, disposeAgyRules, prepareAgyRules, type AgyRules } from "./agyRules";
 import { matchCaller, ownerPrincipal, processStarted, type LineageEntry } from "./caller";
 import { acquireDaemonLock } from "./daemonLock";
@@ -25,6 +28,7 @@ import {
   type OwnerProof,
   type SessionOwner,
   type EndReason,
+  type TermAgentRequestBody,
   type TermClientMessage,
   type TermEvent,
   type TermRequest,
@@ -35,10 +39,10 @@ import { assertSessionName } from "./sessionName";
 import { mailReasonOf, type MailResult, type MailView } from "./mailView";
 import { ComputeSlot } from "./computeSlot";
 import { runningCommand, runningImage, sweepHolderImages } from "./holderImage";
-import { TermSession, type InputOrigin, type SessionCompute, type SessionSink, type SessionSpec } from "./session";
+import { TermSession, type InputOrigin, type SessionCompute, type SessionInfo, type SessionSink, type SessionSpec } from "./session";
 import { MailWake } from "./mailWake";
 import { newMailServer, withMailTool, type MailLaunchFacts } from "./mailLaunch";
-import { mainCommand, planMainLaunch, type MainFacts, type MainStart, type TermAgentTool } from "./termRules";
+import { mainCommand, planMainLaunch, type MainFacts, type MainStart, type TermAgentTool, type TermRulesInfo } from "./termRules";
 import { probeCodexNoDaemon, probeSnapshotOff } from "./snapshotProbe";
 import { isWebMainTool, webCommand } from "./webLaunch";
 import { WorkerDesk, type DeskContext } from "./workerDesk";
@@ -202,6 +206,17 @@ class Holder {
   private nextConnection = 1;
   /** 띄우는 중인 이름 — new·restore 가 같은 이름을 겹쳐 띄우지 않게(리뷰 #81 T1). 이름 예약의 주인은 holder 하나다(설계 3-1). */
   private readonly starting = new Set<string>();
+  /**
+   * 띄웠지만 고른 설정을 확인하기 전인 세션(KAN-2042 순서 2) — ★{@link sessions} 에 없어 목록·attach·입력·우편·끝 기록·매니페스트가 모두 0이다.
+   * 이름은 {@link starting} 이 쥔다. settled 는 공개하거나 치운 때 풀린다.
+   */
+  private readonly held = new Map<string, { session: TermSession; settled: Promise<void> }>();
+  /** 표에 올린 적 있는 세션 — 끝 처리({@link sessionEnded})가 미공개 세션을 일반 세션으로 적지 않게. */
+  private readonly published = new WeakSet<TermSession>();
+  /** 끝내는 중 — 확인을 기다리는 만들기·조회를 그친다. */
+  private readonly closing = new AbortController();
+  /** 기본 Agent 실행 설정 — 권한 보고·조회 참조·만들기 직전 확인·화면 대조. */
+  private readonly agents = new AgentDesk((record) => this.log.write(record));
   private inflight = 0;
   private inflightWaiters: (() => void)[] = [];
   /** 새 요청을 받지 않는다 — 이후 요청은 RETRY. */
@@ -335,6 +350,7 @@ class Holder {
   private stopAccepting(): void {
     if (!this.shuttingDown) {
       this.shuttingDown = true;
+      this.closing.abort();
       this.server.close();
     }
   }
@@ -352,6 +368,7 @@ class Holder {
     this.connections.add(connection);
     socket.on("close", () => {
       connection.gone.abort();
+      this.agents.forget(connection);
       this.connections.delete(connection);
       this.listWatchers.delete(connection);
       for (const [key, ticket] of this.mailTickets) {
@@ -554,15 +571,7 @@ class Holder {
         //   단 PC 연결 이름으로 종류 없이 오면(종류 칸 전 CLI 0.16.5 이하의 PC 연결) 만들지 않는다 — user 로 적으면 새 CLI 는 그 연결을
         //   못 찾고(끄기·상태) 웹 사용자 목록에 PC 연결이 섞인다(리뷰 r1 P0-4). 사람이 이 이름을 쓰면 새 CLI 는 종류 user 를 싣는다.
         if (request.kind === undefined && request.name === PC_SESSION_NAME) throw new TermError("TERM_BAD_REQUEST", LEGACY_PC_CREATE);
-        const entry: ManifestEntry = { name: request.name, cwd: request.cwd, command: request.command, createdAt: new Date().toISOString(),
-          ...(request.project !== undefined ? { project: request.project } : {}),
-          ...(request.input !== undefined ? { input: request.input } : {}),
-          kind: request.kind ?? "user" };
-        // 웹 다리 범위의 생성은 그 다리 소유자의 세션 · 로컬 명령·범위 없는 생성은 일반 세션(05a).
-        const viewer = this.viewer(connection);
-        const session = await this.startSession(entry, request.env, request.cols, request.rows, viewer === "all" ? undefined : viewer);
-        this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), { ...entry, instance: session.instance }]);
-        return { data: session.info() };
+        return { data: await this.newSession(connection, request) };
       }
       case "ls": {
         const shown = [...this.sessions.values()].filter((session) => this.visible(connection, session.owner));
@@ -755,6 +764,12 @@ class Holder {
       case "worker-done":
         this.assertHolder(request.holder);
         return { data: await this.desk.done(request, this.deskContext(connection, request)) };
+      case "agent-capabilities":
+        return { data: await this.withAgentContext(connection, request, (context) => this.agents.capabilities(request, context)) };
+      case "agent-options":
+        return { data: await this.withAgentContext(connection, request, (context) => this.agents.options(request, context)) };
+      case "agent-create":
+        return { data: await this.agentCreate(connection, request) };
       case "mail-flow":
         this.assertHolder(request.holder);
         return { data: await this.desk.flow(request.action, this.deskContext(connection, request)) };
@@ -774,12 +789,115 @@ class Holder {
       deadline, signal: connection.gone.signal, origin: () => this.origin(connection, deadline) };
   }
 
+  /** 새 세션 하나(new) — 기본 Agent 를 설정 없이 만드는 길({@link agentCreate})도 여기다. */
+  private async newSession(connection: HolderConnection, request: Omit<Extract<TermRequest, { op: "new" }>, "op" | "id">): Promise<SessionInfo> {
+    const entry: ManifestEntry = { name: request.name, cwd: request.cwd, command: request.command, createdAt: new Date().toISOString(),
+      ...(request.project !== undefined ? { project: request.project } : {}),
+      ...(request.input !== undefined ? { input: request.input } : {}),
+      kind: request.kind ?? "user" };
+    const session = await this.startSession(entry, request.env, request.cols, request.rows, this.newOwner(connection));
+    this.recordStarted(entry, session);
+    return session.info();
+  }
+
+  /** 웹 다리 범위의 생성은 그 다리 소유자의 세션 · 로컬 명령·범위 없는 생성은 일반 세션(05a). */
+  private newOwner(connection: HolderConnection): SessionOwner | undefined {
+    const viewer = this.viewer(connection);
+    return viewer === "all" ? undefined : viewer;
+  }
+
+  /** 띄운 세션을 매니페스트에 — 같은 이름의 옛 줄은 바꾼다. */
+  private recordStarted(entry: ManifestEntry, session: TermSession): void {
+    this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), { ...entry, instance: session.instance }]);
+  }
+
+  /** 띄우기 직전 — 요청한 연결·응답 기한·임대가 그대로인가. 아니면 던진다(늦은 시작을 하지 않는다). */
+  private assertWaiting(connection: HolderConnection, origin: InputOrigin, deadline: number): void {
+    if (connection.gone.signal.aborted) throw inputCancelled("the command that asked for it is gone");
+    if (Date.now() >= deadline) throw inputExpired();
+    if (!origin.valid()) throw inputCancelled("the term daemon that sent it was replaced");
+  }
+
+  /** 기본 Agent 요청 하나의 조건으로 일한다 — 연결이 끊기거나 holder 가 끝나면 취소하고, 소유자(다리 등록)가 바뀌면 이어 가지 않는다. */
+  private async withAgentContext<T>(connection: HolderConnection, request: TermAgentRequestBody & { id: string }, work: (context: AgentContext) => Promise<T>): Promise<T> {
+    const { deadline } = request;
+    const origin = this.origin(connection, deadline);
+    const viewer = this.viewer(connection);
+    const cancel = new AbortController();
+    const stop = (): void => cancel.abort();
+    const sources = [connection.gone.signal, this.closing.signal];
+    for (const signal of sources) signal.addEventListener("abort", stop, { once: true });
+    try {
+      return await work({ opId: request.id, deadline, cancel, connection, viewer, assertOpen: () => {
+        this.assertWaiting(connection, origin, deadline);
+        if (this.shuttingDown) throw inputCancelled("the term holder is stopping");
+        if (cancel.signal.aborted) throw inputCancelled("a newer request replaced it");
+        if (this.viewer(connection) !== viewer) throw inputCancelled("this PC's connection was replaced");
+      } });
+    } finally {
+      for (const signal of sources) signal.removeEventListener("abort", stop);
+    }
+  }
+
+  /**
+   * 기본 Agent 를 고른 설정으로 만든다(KAN-2042 순서 2) — 고른 것이 없으면 지금 만들기 경로 그대로(new · 총괄이면 rules-new 웹 갈래)다.
+   * 고른 것이 있으면 지금 설치본에서 다시 확인하고 띄운 뒤, 화면에서 같은 값을 읽을 때만 공개한다. 아니면 이번에 띄운 것만 치우고 그 칸을 답한다.
+   * main(기본 지휘 규칙) — Claude·agy 는 웹 총괄과 같은 자격·시작문·우편 도구로 총괄이 된다({@link openMain} 한 곳). Codex 는 웹 총괄이 없다.
+   */
+  private async agentCreate(connection: HolderConnection, request: Extract<TermRequest, { op: "agent-create" }>): Promise<Record<string, unknown>> {
+    assertSessionName(request.name);
+    const { name, cwd, env, main, mode, selection, deadline } = request;
+    const tool = AGENT_EXECUTABLES[request.agent];
+    if (main && !isWebMainTool(tool)) throw notWebMain();
+    const at = { name, cwd, env, ...(request.cols !== undefined ? { cols: request.cols } : {}), ...(request.rows !== undefined ? { rows: request.rows } : {}),
+      ...(request.project !== undefined ? { project: request.project } : {}) };
+    if (isDefaultLaunch(request)) {
+      const opened = main
+        ? await this.rulesNew(connection, { op: "rules-new", id: request.id, holder: this.info.holder, ...at, tool, deadline,
+          ...(request.caller ? { caller: request.caller } : {}), intent: { kind: "web", mode } })
+        : await this.newSession(connection, { ...at, command: shellLineCommand(tool, env), kind: "user" });
+      return { ...opened, state: "started" };
+    }
+    const link = this.remoteLink;
+    if (main) await this.assertWebCaller(connection, link, request.caller);
+    this.assertNameFree(name);
+    const outcome = await this.withAgentContext(connection, request, async (context): Promise<Opened | AgentRefusal> => {
+      const launch = await this.agents.prepare(request, context);
+      if ("state" in launch) return launch;
+      const guard = (): void => {
+        context.assertOpen();
+        if (main) this.assertWebLink(connection, link);
+      };
+      const held: HeldLaunch = { exe: launch.exe, confirm: async (session) => {
+        const verdict = await this.agents.confirm(session, launch, context);
+        if (verdict.state === "verified") guard();
+        return verdict;
+      } };
+      if (main && isWebMainTool(tool)) {
+        return await this.openMain({ at: { ...at, tool }, start: { kind: "web", tool, command: launch.command }, facts: { verified: "bridge" }, owner: link!.owner,
+          deadline, signal: context.cancel.signal, beforeSpawn: guard, intent: "agent", held });
+      }
+      const entry: ManifestEntry = { name, cwd, command: launch.command, createdAt: new Date().toISOString(),
+        ...(request.project !== undefined ? { project: request.project } : {}), kind: "user" };
+      const started = await this.startHeld(entry, env, request.cols, request.rows, this.newOwner(connection), { launch: launch.command, beforeSpawn: guard }, held);
+      if (!("session" in started)) return started;
+      this.recordStarted(entry, started.session);
+      return started;
+    });
+    const refused = "session" in outcome ? undefined : outcome;
+    this.log.write({ event: "agent_create", opId: request.id, name, agent: request.agent, mode, ...(selection ? { model: selection.model } : {}),
+      ...(selection?.effort !== undefined ? { effort: selection.effort } : {}), ...(refused ?? { state: "verified" }) });
+    if (!("session" in outcome)) return { ...outcome };
+    const { session, actual, rules } = outcome;
+    return { ...session.info(), state: "verified", actual, ...(rules ? { rules, mailTool: this.desk.mailTool(session) } : {}) };
+  }
+
   /**
    * 표준 새 실행(term 우편함 07 «3.1»·«6.1») — 관리 PTY 밖에서 연 사용자 세션임을 확인했을 때만 총괄 시작문을 붙인다(Claude·Codex·agy 통로).
    * 확인 불가·충돌·미지원이면 원래 명령의 plain 으로 한 번만 연다. 매니페스트에는 원래 명령만 — restore 는 역할 없는 일반 세션이다.
    * intent(총괄 웹·resume 설계 «4»·«5.1») — resume 은 같은 로컬 확인 + `claude --help` 확인(snapshotProbe), 시작 직전 연결·기한·임대를 다시 본다.
    */
-  private async rulesNew(connection: HolderConnection, request: Extract<TermRequest, { op: "rules-new" }>): Promise<Record<string, unknown>> {
+  private async rulesNew(connection: HolderConnection, request: Extract<TermRequest, { op: "rules-new" }>): Promise<SessionInfo & Record<string, unknown>> {
     assertSessionName(request.name);
     const intent = request.intent;
     const deadline = request.deadline ?? Date.now() + DAEMON_RESPONSE_TIMEOUT_MS;
@@ -789,7 +907,7 @@ class Holder {
     let start: MainStart;
     let facts: MainFacts;
     if (intent?.kind === "web") {
-      if (!isWebMainTool(request.tool)) throw new TermError("TERM_BAD_REQUEST", "Only claude or agy can start as a coordinator from the web.");
+      if (!isWebMainTool(request.tool)) throw notWebMain();
       await this.assertWebCaller(connection, link, request.caller);
       if (resolveCommand(request.tool, request.env) === undefined) {
         throw new TermError("TERM_BAD_REQUEST", `${request.tool} was not found on the PATH of this PC's AiNecto connection; no session was started. `
@@ -806,54 +924,71 @@ class Holder {
       const snapshot = await probeSnapshotOff({ cwd: request.cwd, env: request.env, remainingMs: deadline - Date.now(), signal: connection.gone.signal });
       if (snapshot) facts.snapshot = snapshot;
     }
+    // 웹은 잡아 둔 등록의 사람 소유자로 묶는다(등록 «전에» — 이후 링크가 바뀌어도 다른 계정에 넘기지 않는다).
+    const owner = intent?.kind === "web" ? link!.owner : this.newOwner(connection);
+    // ★intent 요청은 띄우기 직전에 연결·기한·임대를 다시 본다(설계 «4.3» — 도움말 확인이 기한을 쓴 뒤라도 늦은 시작을 하지 않는다).
+    //   웹은 같은 등록 객체·표·사람 소유자·다리 생존까지(«3.2» 5). 실패하면 PTY 0개.
+    const beforeSpawn = intent === undefined ? undefined : (): void => {
+      this.assertWaiting(connection, origin, deadline);
+      if (intent.kind === "web") this.assertWebLink(connection, link);
+    };
+    const opened = await this.openMain({ at: request, start, facts, owner, deadline, signal: connection.gone.signal, ...(beforeSpawn ? { beforeSpawn } : {}),
+      ...(intent ? { intent: intent.kind } : {}) });
+    if (!("session" in opened)) throw new TermError("TERM_INTERNAL", "A coordinator without chosen settings has nothing to confirm.");
+    return { ...opened.session.info(), rules: opened.rules, mailTool: this.desk.mailTool(opened.session) };
+  }
+
+  /**
+   * 총괄 후보를 여는 한 곳(rules-new · 고른 설정의 기본 Agent) — agy 임시 정의 → 실행 배열·우편 도구 → 띄우기 → 총괄 등록·매니페스트.
+   * held 가 있으면 고른 값을 확인한 뒤에만 공개한다. 못 열었으면(거절 포함) 임시 정의를 지운다.
+   */
+  private async openMain(opening: MainOpening): Promise<Opened | AgentRefusal> {
+    const { at, start, facts, owner, held } = opening;
     let agy: AgyRules | undefined;
-    if (request.tool === "agy" && outside) {
+    if (at.tool === "agy" && facts.verified !== "none") {
       try {
         agy = await prepareAgyRules();
       } catch (error) {
-        this.log.write({ event: "agy_rules_error", name: request.name, message: errorMessage(error) });
+        this.log.write({ event: "agy_rules_error", name: at.name, message: errorMessage(error) });
       }
     }
     try {
       if (agy) await checkAgyRules(agy);
     } catch (error) {
-      this.log.write({ event: "agy_rules_error", name: request.name, message: errorMessage(error) });
+      this.log.write({ event: "agy_rules_error", name: at.name, message: errorMessage(error) });
       await disposeAgyRules(agy!);
       agy = undefined;
     }
     if (agy) facts.agy = agy;
     const planned = planMainLaunch(start, facts);
     const plan = planned.rules.role === "main"
-      ? withMailTool(planned, request.tool, await this.mailFacts(request.tool, request, { deadline, signal: connection.gone.signal }))
+      ? withMailTool(planned, at.tool, await this.mailFacts(at.tool, at, { deadline: opening.deadline, signal: opening.signal }))
       : { ...planned, mail: { skip: "plain" as const } };
-    const entry: ManifestEntry = { name: request.name, cwd: request.cwd, command: mainCommand(start), createdAt: new Date().toISOString(),
-      ...(request.project !== undefined ? { project: request.project } : {}), kind: "user" };
-    const viewer = this.viewer(connection);
-    // 웹은 잡아 둔 등록의 사람 소유자로 묶는다(등록 «전에» — 이후 링크가 바뀌어도 다른 계정에 넘기지 않는다).
-    const owner = intent?.kind === "web" ? link!.owner : viewer === "all" ? undefined : viewer;
-    // ★intent 요청은 띄우기 직전에 연결·기한·임대를 다시 본다(설계 «4.3» — 도움말 확인이 기한을 쓴 뒤라도 늦은 시작을 하지 않는다).
-    //   웹은 같은 등록 객체·표·사람 소유자·다리 생존까지(«3.2» 5). 실패하면 PTY 0개.
-    const beforeSpawn = intent === undefined ? undefined : (): void => {
-      if (connection.gone.signal.aborted) throw inputCancelled("the command that asked for it is gone");
-      if (Date.now() >= deadline) throw inputExpired();
-      if (!origin.valid()) throw inputCancelled("the term daemon that sent it was replaced");
-      if (intent.kind === "web") this.assertWebLink(connection, link);
-    };
-    let session: TermSession;
+    const { rules } = plan;
+    const entry: ManifestEntry = { name: at.name, cwd: at.cwd, command: mainCommand(start), createdAt: new Date().toISOString(),
+      ...(at.project !== undefined ? { project: at.project } : {}), kind: "user" };
+    const role: HeldRoleLaunch = { launch: plan.argv, role: rules.role === "main" ? "main" : "plain", rules, mail: plan.mail,
+      ...(opening.beforeSpawn ? { beforeSpawn: opening.beforeSpawn } : {}) };
+    let started: Opened | AgentRefusal;
     try {
-      session = await this.startSession(entry, request.env, request.cols, request.rows, owner,
-        { launch: plan.argv, role: plan.rules.role === "main" ? "main" : "plain", rules: plan.rules, mail: plan.mail, ...(beforeSpawn ? { beforeSpawn } : {}) });
+      started = held ? await this.startHeld(entry, at.env, at.cols, at.rows, owner, role, { ...held, ...(agy ? { widen: agy.name.length } : {}) })
+        : { session: await this.startSession(entry, at.env, at.cols, at.rows, owner, role) };
     } catch (error) {
       if (agy) await disposeAgyRules(agy);
       throw error;
     }
-    if (agy && plan.rules.role === "main") this.agyRules.set(session.instance, agy);
+    if (!("session" in started)) {
+      if (agy) await disposeAgyRules(agy);
+      return started;
+    }
+    const { session } = started;
+    if (agy && rules.role === "main") this.agyRules.set(session.instance, agy);
     else if (agy) await disposeAgyRules(agy);
     if (session.role === "main") this.desk.adoptMain(session);
-    this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), { ...entry, instance: session.instance }]);
-    this.log.write({ event: "rules_new", name: request.name, tool: request.tool, ...(intent ? { intent: intent.kind } : {}), role: plan.rules.role,
-      ...(plan.rules.role === "plain" ? { reason: plan.rules.reason } : {}) });
-    return { ...session.info(), rules: plan.rules, mailTool: this.desk.mailTool(session) };
+    this.recordStarted(entry, session);
+    this.log.write({ event: "rules_new", name: at.name, tool: at.tool, ...(opening.intent ? { intent: opening.intent } : {}), role: rules.role,
+      ...(rules.role === "plain" ? { reason: rules.reason } : {}) });
+    return { ...started, rules };
   }
 
   /** 우편 도구를 붙일 재료 — 이 실행만의 서버 이름과 이 holder 가 도는 번들. Codex 만 도움말을 확인한다. */
@@ -890,9 +1025,15 @@ class Holder {
 
   /** 호출자 계보가 어느 관리 PTY(등록된 세션·만드는 중)와도 겹치지 않는가 — 겹치거나 판정이 애매하면 거짓(새 총괄 권한을 주지 않는다). */
   private async outsideSessions(caller: LineageEntry[]): Promise<boolean> {
-    if (this.starting.size > 0) return false;
-    const pids = new Set([...this.sessions.values()].map((session) => session.info().pid));
+    // 확인을 기다리는 세션은 PTY pid 를 안다 — 그것만 띄우는 중이면 그 pid 까지 견주어 판정한다(그동안의 로컬 총괄 만들기를 낮추지 않는다).
+    if (this.starting.size > this.held.size) return false;
+    const pids = new Set(this.terminals().map((session) => session.info().pid));
     return !caller.some((step) => pids.has(step.pid));
+  }
+
+  /** PTY 를 쥔 세션 전부 — 표에 올린 것과 확인을 기다리는 것. */
+  private terminals(): TermSession[] {
+    return [...this.sessions.values(), ...[...this.held.values()].map((held) => held.session)];
   }
 
   /**
@@ -905,7 +1046,7 @@ class Holder {
     if (proof.principal !== ownerPrincipal()) throw refuse("another OS user");
     if (caller[0]?.pid !== proof.pid || caller[0]?.started !== proof.started) throw refuse("the caller changed while it was checked");
     if (!(await this.outsideSessions(caller))) throw refuse("it runs inside a term session");
-    const terminals = await Promise.all([...this.sessions.values()].map((session) => controllingTerminal(session.info().pid, DAEMON_RESPONSE_TIMEOUT_MS)));
+    const terminals = await Promise.all(this.terminals().map((session) => controllingTerminal(session.info().pid, DAEMON_RESPONSE_TIMEOUT_MS)));
     if (terminals.some((tty) => !tty.ok || tty.terminal === proof.terminal)) throw refuse("its terminal is, or could not be told apart from, a term session");
   }
 
@@ -976,6 +1117,8 @@ class Holder {
     if (!caller) {
       throw new TermError("TERM_MAIL_CALLER_UNVERIFIED", "The term daemon did not identify the calling process, so no mailbox is opened.");
     }
+    // 확인을 기다리는 세션 안에서 왔으면 공개되거나 치워질 때까지 기다린다 — 도구는 시작할 때 한 번만 등록을 시도해, 거절하면 자동 수신이 켜지지 않는다.
+    await [...this.held.values()].find((held) => caller.some((step) => step.pid === held.session.info().pid))?.settled;
     const live = await Promise.all([...this.sessions.values()].map(async (session) => {
       const pid = session.info().pid;
       const probe = await this.processStart(session, pid);
@@ -1052,21 +1195,66 @@ class Holder {
    */
   private async startSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number, owner?: SessionOwner,
     role?: SessionRoleLaunch): Promise<TermSession> {
-    if (this.sessions.has(entry.name) || this.starting.has(entry.name)) {
+    return await this.reserving(entry.name, () => this.spawnSession(entry, env, cols, rows, owner, role));
+  }
+
+  /**
+   * 띄워 두고 고른 값을 확인한 뒤에만 표에 올린다(KAN-2042 순서 2) — 그 전에는 {@link held} 에만 있다. 확인되지 않았거나 확인하다 던졌으면
+   * 이번에 띄운 것만 끝낸다. 조회와 같은 실행 파일(held.exe)로 띄운다.
+   */
+  private async startHeld(entry: ManifestEntry, env: Record<string, string>, cols: number | undefined, rows: number | undefined, owner: SessionOwner | undefined,
+    role: HeldRoleLaunch, { exe, confirm, widen }: HeldLaunch): Promise<Opened | AgentRefusal> {
+    return await this.reserving(entry.name, async () => {
+      const session = await this.launchSession(entry, env, cols, rows, { ...role, launch: [exe, ...role.launch.slice(1)] });
+      let settle = (): void => undefined;
+      this.held.set(entry.name, { session, settled: new Promise((resolve) => {
+        settle = resolve;
+      }) });
+      const size = session.info();
+      if (widen) session.resizeTo(size.cols + widen, size.rows);
+      try {
+        const verdict = await confirm(session);
+        if (verdict.state === "started") throw new TermError("TERM_INTERNAL", "A session without chosen settings has nothing to confirm.");
+        if (verdict.state !== "verified") return verdict;
+        if (widen) session.resizeTo(size.cols, size.rows);
+        this.publishSession(entry, session, owner);
+        return { session, actual: verdict.actual };
+      } finally {
+        this.held.delete(entry.name);
+        if (!this.published.has(session)) session.kill();
+        settle();
+      }
+    });
+  }
+
+  private assertNameFree(name: string): void {
+    if (this.sessions.has(name) || this.starting.has(name)) {
       throw new TermError("TERM_SESSION_EXISTS",
-        `A session named "${entry.name}" already exists. Open it with \`ainecto term attach ${entry.name}\`, or choose another name.`);
+        `A session named "${name}" already exists. Open it with \`ainecto term attach ${name}\`, or choose another name.`);
     }
-    this.starting.add(entry.name);
+  }
+
+  /** 이름을 쥐고 일한다 — 끝나면(실패 포함) 푼다. */
+  private async reserving<T>(name: string, work: () => Promise<T>): Promise<T> {
+    this.assertNameFree(name);
+    this.starting.add(name);
     try {
-      return await this.spawnSession(entry, env, cols, rows, owner, role);
+      return await work();
     } finally {
-      this.starting.delete(entry.name);
+      this.starting.delete(name);
     }
   }
 
   /** 이름을 확보한 뒤 띄워 표에 등록한다(startSession · 07 작업자). role = 07 실행 배열·역할·시작문·띄우기 직전 재확인. */
   private async spawnSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number, owner?: SessionOwner,
     role?: SessionRoleLaunch): Promise<TermSession> {
+    const session = await this.launchSession(entry, env, cols, rows, role);
+    this.publishSession(entry, session, owner);
+    return session;
+  }
+
+  /** PTY 만 띄운다 — 아직 어느 표에도 없다. */
+  private async launchSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number, role?: SessionRoleLaunch): Promise<TermSession> {
     await assertDirectory(entry.cwd);
     if (role?.role === "sub" && resolveCommand(entry.command![0]!, env) === undefined) {
       throw new TermError("TERM_BAD_REQUEST", `${entry.command![0]} was not found on this session's PATH; no worker was started.`);
@@ -1076,23 +1264,27 @@ class Holder {
       failed: (what, error) => this.log.write({ event: "compute_error", what: `${entry.name}: ${what}`, message: errorMessage(error) }),
     };
     const { beforeSpawn, ...launch } = role ?? {};
-    const session = await TermSession.start(
+    return await TermSession.start(
       { ...entry, env, cols, rows, ...launch },
       (ended, exitCode, signal) => this.sessionEnded(ended, exitCode, signal),
       computing,
       undefined,
       beforeSpawn,
     );
+  }
+
+  /** 표에 올린다 — ★여기부터 목록·attach·입력·우편·끝 기록이 열린다(동기 한 구간). */
+  private publishSession(entry: ManifestEntry, session: TermSession, owner: SessionOwner | undefined): void {
     // 소유자는 등록 «전에» — 목록에 일반 세션으로 잠깐이라도 보이지 않게(05a). 요청을 받은 링크의 소유자다.
     session.owner = owner;
     // 묶인 세션의 우편 건수가 바뀌면 목록 구독자(웹 다리)에 알린다 — 출력이 없어도 웹 건수가 따라간다(05c).
     if (owner !== undefined) session.onMailChange = () => this.notifySessions();
     session.onWake = () => this.wake.look(session);
     this.sessions.set(entry.name, session);
+    this.published.add(session);
     void this.processStart(session, session.info().pid);
     this.notifySessions();
     this.log.write({ event: "session_start", name: entry.name, pid: session.info().pid, cwd: entry.cwd, shell: entry.command === null, role: session.role });
-    return session;
   }
 
   /**
@@ -1101,6 +1293,11 @@ class Holder {
    * 남긴다. kill 로 지운 세션은 이미 표에 없다.
    */
   private sessionEnded(session: TermSession, exitCode: number, signal: number): void {
+    if (!this.published.has(session)) {
+      this.log.write({ event: "agent_unlisted_exit", name: session.name, pid: session.info().pid, exitCode, signal });
+      this.stopIfIdle();
+      return;
+    }
     // ★07 — current 검사 «앞에서» 인스턴스별로(kill 로 표에서 먼저 빠진 작업자·총괄도 실제 끝에서 한 번).
     this.desk.ended(session);
     const agy = this.agyRules.get(session.instance);
@@ -1323,7 +1520,43 @@ function webRefusal(why: string): TermError {
   return new TermError("TERM_BAD_REQUEST", `A coordinator can be started from the web only through this PC's own connection (${why}); no session was started.`);
 }
 
+/** 웹 총괄이 없는 도구(Codex) — rules-new 웹 갈래와 agent-create 가 같은 문구로 거절한다. */
+function notWebMain(): TermError {
+  return new TermError("TERM_BAD_REQUEST", "Only claude or agy can start as a coordinator from the web.");
+}
+
 type SessionRoleLaunch = Pick<SessionSpec, "launch" | "role" | "rules" | "mail"> & { beforeSpawn?: () => void };
+
+type HeldRoleLaunch = SessionRoleLaunch & { launch: string[] };
+
+/** 확인하고 공개할 실행 — 조회와 같은 실행 파일, 공개해도 되는지 화면에서 대조하는 일. */
+interface HeldLaunch {
+  exe: string;
+  confirm(session: TermSession): Promise<AgentLaunchVerdict | AgentRefusal>;
+  /** 확인하는 동안만 넓힐 칸 수 — 총괄 정의 이름이 상태줄에 끼는 만큼(agy 는 한 줄에 안 들어가면 상태줄을 숨긴다). 공개 전에 되돌린다. */
+  widen?: number;
+}
+
+/** 연 세션 — actual 은 고른 값을 확인했을 때, rules 는 총괄 후보일 때. */
+interface Opened {
+  session: TermSession;
+  actual?: AgentActual;
+  rules?: TermRulesInfo;
+}
+
+/** 총괄 후보를 여는 재료({@link Holder.openMain}). */
+interface MainOpening {
+  at: Pick<Extract<TermRequest, { op: "rules-new" }>, "name" | "cwd" | "tool" | "env" | "cols" | "rows" | "project">;
+  start: MainStart;
+  facts: MainFacts;
+  owner: SessionOwner | undefined;
+  deadline: number;
+  signal: AbortSignal;
+  beforeSpawn?: () => void;
+  /** 로그에 남길 갈래. */
+  intent?: string;
+  held?: HeldLaunch;
+}
 
 /** 우편 표 열쇠 — (세션 인스턴스, 웹 채널). */
 function mailTicketKey(instance: string, channel: string): string {

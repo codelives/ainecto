@@ -175,7 +175,8 @@ export async function runToEnd(
   spawnImpl: AgentSpawn,
   command: string,
   args: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number },
+  /** mergeStderr — stderr 도 stdout 에 이어 받는다(도움말을 stderr 로 내는 프로그램이 있다 — agy). */
+  options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; mergeStderr?: true },
 ): Promise<RunResult> {
   return await new Promise<RunResult>((resolve) => {
     let stdout = "";
@@ -217,6 +218,7 @@ export async function runToEnd(
     });
     child.stderr.on("data", (chunk: string) => {
       stderr = (stderr + chunk).slice(-STDERR_KEEP);
+      if (options.mergeStderr) stdout += chunk;
     });
     child.stdin.on("error", () => {});
     child.stdin.end();

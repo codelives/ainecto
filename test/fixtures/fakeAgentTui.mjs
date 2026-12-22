@@ -1,0 +1,49 @@
+// 시험용 기본 Agent TUI(KAN-2042 순서 2) — claude·codex·agy 자리의 전경 프로그램. 실행 인자대로 첫 입력 전 상태줄을 그린다(줄 모양은 agentLaunch* 의 실측 그대로).
+// $HOME/tui.log 에 띄울 때마다 {pid, name, args} 한 줄, 받은 바이트는 $HOME/tui-<세션>.in 에 그대로. 첫 인자 = 흉내 낼 도구.
+// $HOME/tui.mode 의 낱말로 동작을 고른다:
+//   gate: $HOME/tui.go 가 생길 때까지 상태줄을 그리지 않는다 · other: 고른 단계 대신 high 를 그린다(선택 무시) · blank: 상태줄을 끝내 그리지 않는다(신뢰 창 자리) ·
+//   exit: 상태줄 전에 끝난다.
+// Codex 는 실제처럼 단계 자리에 «default» 를 먼저 그린다. Claude 총괄은 실행 인자의 우편 도구를 띄워 시작할 때 한 번 tools/list 를 부르고 끝까지 살려 둔다.
+import { spawn } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const [tool, ...args] = process.argv.slice(2);
+const name = process.env.AINECTO_TERM_SESSION ?? "unknown";
+const at = (file) => join(homedir(), file);
+const has = (word) => existsSync(at("tui.mode")) && readFileSync(at("tui.mode"), "utf8").split(/\s+/).includes(word);
+const after = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
+const config = (key) => args.map((arg) => new RegExp(`^${key}=(.*)$`).exec(arg)?.[1]).find(Boolean);
+appendFileSync(at("tui.log"), `${JSON.stringify({ pid: process.pid, name, args })}\n`);
+
+const draw = (line) => process.stdout.write(`\x1b[H\x1b[2J  some banner\r\n❯ \r\n${line}\x1b[2;3H`);
+function status() {
+  if (tool === "claude") return `  ⏸ ${{ manual: "manual mode", plan: "plan mode", acceptEdits: "accept edits" }[after("--permission-mode")] ?? "auto mode"} on (shift+tab to cycle)`;
+  if (tool === "codex") return `  ${(after("-m") ?? "m-two").toUpperCase()} ${has("other") ? "high" : config("model_reasoning_effort") ?? "low"} · ~/w`;
+  const effort = has("other") ? "high" : /-(\w+)$/.exec(after("--model") ?? "g-hydro-high")[1];
+  const mode = after("--mode") ?? "auto";
+  const line = after("--agent") ? `${mode} · ${after("--agent")} (G Hydro · ${effort})  /agents` : `${mode} · G Hydro · ${effort}`;
+  return line.length > process.stdout.columns ? "" : line; // 실제처럼 한 줄에 안 들어가면 줄째 숨긴다.
+}
+
+process.stdin.setRawMode(true);
+process.stdin.on("data", (chunk) => appendFileSync(at(`tui-${name}.in`), chunk));
+draw("  starting");
+const mcp = after("--mcp-config");
+if (mcp) {
+  const server = Object.values(JSON.parse(mcp).mcpServers)[0];
+  const child = spawn(server.command, server.args, { stdio: ["pipe", "ignore", "ignore"] });
+  const send = (id, method, params) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  send(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "1" } });
+  send(2, "tools/list", {});
+}
+if (has("exit")) setTimeout(() => process.exit(3), 100);
+else if (!has("blank")) {
+  const timer = setInterval(() => {
+    if (has("gate") && !existsSync(at("tui.go"))) return;
+    clearInterval(timer);
+    if (tool === "codex") draw(`  ${(after("-m") ?? "m-two").toUpperCase()} default · ~/w`);
+    setTimeout(() => draw(status()), 100);
+  }, 50);
+}

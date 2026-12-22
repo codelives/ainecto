@@ -26,6 +26,11 @@ const MODE_ARGS: Readonly<Record<WebMainTool, Readonly<Record<string, readonly s
   },
 };
 
+/** 그 도구의 실행 권한 인자 — 웹 총괄({@link webCommand})과 기본 Agent 어댑터(agentLaunchClaude·agentLaunchAgy)가 같은 표를 쓴다. 순수 함수. */
+export function webModeArgs(tool: WebMainTool, mode: string): readonly string[] {
+  return MODE_ARGS[tool][mode] ?? [];
+}
+
 /** 추론 수준(두 도구 공통 `--effort`). */
 export const WEB_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type WebEffort = (typeof WEB_EFFORTS)[number];
@@ -63,6 +68,6 @@ export function webOptionsProblem(tool: WebMainTool, options: WebOptions): strin
 
 /** 원래 명령(사용자가 고른 것 그대로 — 매니페스트·restore 에 남는다): `[tool, …mode, --model M, --effort E]`. 검증은 {@link webOptionsProblem}. 순수 함수. */
 export function webCommand(tool: WebMainTool, options: WebOptions): string[] {
-  return [tool, ...(MODE_ARGS[tool][options.mode] ?? []), ...(options.model !== undefined ? ["--model", options.model] : []),
+  return [tool, ...webModeArgs(tool, options.mode), ...(options.model !== undefined ? ["--model", options.model] : []),
     ...(options.effort !== undefined ? ["--effort", options.effort] : [])];
 }

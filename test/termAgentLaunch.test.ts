@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentSpawn } from "../src/core/agent/child";
 import { AGENT_LAUNCH_ADAPTERS, queryAgentOptions } from "../src/core/term/agentLaunch";
-import { agentLaunchArgv, judgeAgentLaunch, type AgentOptions, type AgentProgram } from "../src/core/term/agentLaunchModel";
+import { agentLaunchArgv, helpDeclares, judgeAgentLaunch, type AgentOptions, type AgentProgram } from "../src/core/term/agentLaunchModel";
 import { resolveAgentProgram, type AgentLaunchLogRecord } from "../src/core/term/agentLaunchRun";
 import { agyOptionsFrom } from "../src/core/term/agentLaunchAgy";
 import { codexModesAllowedBy, codexOptionsFrom } from "../src/core/term/agentLaunchCodex";
@@ -276,6 +276,8 @@ describe("적용 판정(순수)과 판독 수단", () => {
     expect(read(screen("accept-edits · Solo · Max"), options)).toEqual({ mode: "acceptEdits", model: "solo-max" });
     expect(read(screen("plan · Other · low"), options)).toEqual({ mode: "plan" });
     expect(read(screen(...trust), options)).toBeUndefined();
+    // 총괄 정의(--agent)로 띄우면 계열·단계가 정의 이름 뒤 괄호로 간다(실측 1.6.1).
+    expect(read(screen(`${" ".repeat(40)}plan · ainecto-main-probe (G Hydro · low)  /agents`), options)).toEqual({ mode: "plan", model: "g-hydro-high", effort: "low" });
     expect(judgeAgentLaunch({ mode: "plan", selection: { model: "g-hydro-high", effort: "low" } },
       read(screen(`plan · G Hydro · high`), options))).toEqual({ state: "mismatch", field: "effort", requested: "low", actual: "high" });
   });
@@ -294,6 +296,8 @@ describe("적용 판정(순수)과 판독 수단", () => {
     expect(read(screen("  M-6.1 Terra high · ~/w"), options)).toEqual({ model: "m-terra", effort: "high" });
     expect(read(screen("  M-6 · ~/w"), options)).toEqual({ model: "m-6" });
     expect(read(screen(...tail), options)).toBeUndefined();
+    // 서버 설정이 오기 전 잠깐 «default» — 읽은 것으로 치지 않는다(실행 인자의 모델을 그대로 그린 화면이다).
+    expect(read(screen("  M-6.1-Sol default · ~/w"), options)).toBeUndefined();
     const actual = read(screen("  M-6.1-Sol low · ~/w"), options);
     expect(judgeAgentLaunch({ mode: "mine", selection: { model: "m-sol", effort: "low" } }, actual)).toEqual({ state: "verified", actual });
     expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m-sol", effort: "low" } }, actual)).toEqual({ state: "unverified", field: "mode" });
@@ -311,6 +315,17 @@ describe("적용 판정(순수)과 판독 수단", () => {
     expect(at("  ⏵⏵ bypass permissions on (shift+tab to cycle)")).toEqual({ mode: "bypassPermissions" });
     expect(at("  ⏵⏵ auto mode on (shift+tab to cycle)")).toEqual({});
     expect(read(screen("❯ Try"), { modes, models: [] })).toBeUndefined();
+  });
+});
+
+describe("도움말의 권한 선언(순수)", () => {
+  it("그 플래그의 설명 묶음 안에 값이 낱말로 있을 때만 · 다른 옵션의 설명·앞부분만 같은 플래그는 세지 않는다", () => {
+    const help = ["  --mode-x <m>  plan", "  -m, --mode <mode>   Mode (choices: \"acceptEdits\",", "                      \"plan\")", "  --other   manual or auto"].join("\n");
+    expect(helpDeclares(help, [])).toBe(true);
+    expect(helpDeclares(help, ["--mode", "plan"])).toBe(true);
+    expect(helpDeclares(help, ["--mode", "accept"])).toBe(false);
+    expect(helpDeclares(help, ["--mode", "manual"])).toBe(false);
+    expect(helpDeclares(help, ["--missing", "plan"])).toBe(false);
   });
 });
 

@@ -51,7 +51,8 @@ export interface AgentModel {
 
 /** 조회 상태 — 설계 4.2 `ready / unsupported / authRequired / timeout / failed`. reason 은 PC 로그·진단용 짧은 이름(원문 아님). */
 export type AgentOptions =
-  | { state: "ready"; modes: readonly AgentMode[]; models: readonly AgentModel[] }
+  /** basis = 조회 때의 계정·제공자·정책 비교값(PC 안에서만 견준다 — 밖으로 싣지 않는다). 없으면 고른 값을 받지 않는다(설계 4.2 context). */
+  | { state: "ready"; modes: readonly AgentMode[]; models: readonly AgentModel[]; basis?: string }
   /** 빈 목록·미지원도 정상 조회다 — 권한은 그대로 고를 수 있다. */
   | { state: "unsupported"; modes: readonly AgentMode[]; reason: string }
   | { state: "authRequired" | "timeout" | "failed"; reason: string };
@@ -80,7 +81,7 @@ export type AgentLaunchVerdict =
 
 /**
  * 첫 입력 전 판독 — 같은 PTY 화면 글(줄을 \n 으로 이은 것)에서 실제 값을 읽는다. 표시 글 → 원본 ID 는 이번 조회 후보로만 잇는다(이름 목록 없음).
- * 판독 줄이 아직 없으면 undefined. 읽은 줄에서 못 읽은 칸은 비운다. 판독 수단이 입증되지 않은 Agent 는 null(그 조합은 광고하지 않는다).
+ * 판독 줄이 아직 없으면 undefined. 읽은 줄에서 못 읽은 칸은 비운다.
  */
 export type AgentActualReader = (screen: string, candidates: { modes: readonly AgentMode[]; models: readonly AgentModel[] }) => AgentActual | undefined;
 
@@ -95,9 +96,28 @@ export function screenLinesFromBottom(screen: string): string[] {
  */
 export interface AgentLaunchAdapter {
   readonly agent: AgentId;
+  /** 이 Agent 의 권한 전부(정책·도움말로 거르기 전). */
+  readonly modes: readonly AgentMode[];
   /** 후보 조회(부수효과 — 외부 프로그램). 대화·이력·설정 파일을 만들지 않는 읽기만. 기한·취소·로그는 run 이 정한다. */
   query(program: AgentProgram, run: AgentLaunchRun): Promise<AgentOptions>;
-  readonly readActual: AgentActualReader | null;
+  readonly readActual: AgentActualReader;
+  /** 첫 입력 전에 화면에서 읽히는 칸 — 여기 없는 칸을 고르면 띄우지 않고 unverified 다. */
+  readonly reads: readonly (keyof AgentActual)[];
+  /** 신뢰한 적 없는 폴더에서도 읽히는가 — 웹의 새 세션 폴더는 늘 그렇다. 아니면 권한을 광고하지 않는다(설계 4.3-5 «사람의 입력이 먼저 필요한 조합»). */
+  readonly readsBeforeTrust: boolean;
+}
+
+/**
+ * 도움말이 이 권한 인자([플래그, 값])를 «선언»하는가(순수) — 그 플래그의 줄부터 다음 옵션 줄 전까지에 값이 낱말로 있다. 인자가 없으면(기존 설정) 늘 참.
+ */
+export function helpDeclares(help: string, args: readonly string[]): boolean {
+  const [flag, value] = args;
+  if (flag === undefined || value === undefined) return args.length === 0;
+  const lines = help.split("\n");
+  const start = lines.findIndex((line) => new RegExp(`^\\s*(?:-\\w, )?${flag}(?![\\w-])`).test(line));
+  if (start < 0) return false;
+  const next = lines.findIndex((line, index) => index > start && /^\s*-/.test(line));
+  return new RegExp(`(?<![\\w-])${value}(?![\\w-])`).test(lines.slice(start, next < 0 ? undefined : next).join("\n"));
 }
 
 /**

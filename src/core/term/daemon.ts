@@ -28,6 +28,7 @@ import { outerSocketPath, type TermPaths } from "./paths";
 import { isAlive, readDaemonInfo, readHolderInfo } from "./residentInfo";
 import {
   encodeLine,
+  isAgentRequest,
   isInputRequest,
   isMailRequest,
   isWorkerRequest,
@@ -36,6 +37,7 @@ import {
   parseDaemonMessage,
   RETRY_CODE,
   stampDeadline,
+  type TermAgentRequestBody,
   type TermMailRequestBody,
   type TermRequest,
   type TermRequestBody,
@@ -560,6 +562,10 @@ class CliLink {
           this.forwardWorker(request, startedAt);
           return true;
         }
+        if (isAgentRequest(request)) {
+          this.forwardAgent(request, startedAt);
+          return true;
+        }
         break;
     }
     if (request.op === "unlock" && this.outer.holder.talk.unlock === undefined) {
@@ -620,10 +626,30 @@ class CliLink {
   }
 
   /**
+   * 기본 Agent 실행 설정(KAN-2042 순서 2) — holder 가 모르면 보내지 않고 거절한다(미실행 확정). 기한은 보낸 값과 이 연결의 응답 기한 중 빠른 쪽이다.
+   * 총괄(main)로 만드는 요청만 호출자 계보를 덮어쓴다 — 웹 총괄과 같이 계보가 증거라 못 재면 거절한다.
+   */
+  private forwardAgent(request: TermAgentRequestBody & { id: string }, startedAt: number): void {
+    if (this.outer.holder.talk[request.op] === undefined) {
+      this.reply(request, { id: request.id, ok: false, error: { code: "TERM_AGENT_UNSUPPORTED",
+        message: `${outdatedHolderText(this.outer.holder.version)} Nothing was started or changed.` } }, startedAt);
+      return;
+    }
+    const bounded = { ...request, deadline: Math.min(request.deadline, startedAt + DAEMON_RESPONSE_TIMEOUT_MS) };
+    if (bounded.op === "agent-create" && bounded.main) {
+      this.forwardWithCaller(bounded, startedAt);
+      return;
+    }
+    this.pending.set(request.id, { op: request.op, startedAt });
+    this.outer.began();
+    this.forward(encodeLine(bounded).trimEnd(), bounded);
+  }
+
+  /**
    * 호출자 계보를 덮어써 보낸다 — 우편(04)·다리 주체 등록(remote-link · 05a)·07 전용 op 가 같은 길. CLI 가 실은 caller 는 버리고, 확인하지 못하면
    * 보내지 않고 거절한다(optional 이면 caller 없이 보낸다). person 이면 소유자 확인 결과(owner)를 덧붙인다 — 못 하면 거절.
    */
-  private forwardWithCaller(request: (TermMailRequestBody | TermWorkerRequestBody | Extract<TermRequestBody, { op: "remote-link" }>) & { id: string },
+  private forwardWithCaller(request: (TermMailRequestBody | TermWorkerRequestBody | Extract<TermRequestBody, { op: "remote-link" | "agent-create" }>) & { id: string },
     startedAt: number, mode: { person?: boolean; optional?: boolean } = {}): void {
     this.pending.set(request.id, { op: request.op, startedAt });
     this.outer.began();
@@ -666,7 +692,7 @@ class CliLink {
    *   와서 RETRY 를 또 받는다(holder 가 막 끝나 이 바깥이 아직 임대 끊김을 못 본 사이 — 마지막 kill 과 new 의 경합 · CLI RETRY 상한 3).
    */
   private forward(next: string | (() => Promise<string | undefined>), request?: TermRequest): void {
-    const deadline = request !== undefined && (isInputRequest(request) || isWorkerRequest(request)) ? request.deadline : undefined;
+    const deadline = request !== undefined && (isInputRequest(request) || isWorkerRequest(request) || isAgentRequest(request)) ? request.deadline : undefined;
     this.chain = this.chain
       .then(async () => {
         const line = typeof next === "string" ? next : await next();

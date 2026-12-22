@@ -1,4 +1,5 @@
 import { MODE_MINE, screenLinesFromBottom, type AgentActualReader, type AgentLaunchAdapter, type AgentMode } from "./agentLaunchModel";
+import { webModeArgs } from "./webLaunch";
 
 /**
  * Claude Code 기본 Agent 어댑터(KAN-2042 순서 1) — ★모델 조회를 하지 않는다. 명세 경로(Agent SDK supportedModels())의 허용 인증·
@@ -7,13 +8,12 @@ import { MODE_MINE, screenLinesFromBottom, type AgentActualReader, type AgentLau
  */
 
 /**
- * 권한 — 웹이 쓰던 결재 목록을 PC 로 옮긴 것(`--permission-mode <값>`).
+ * 권한 — 인자는 웹 총괄과 같은 표({@link webModeArgs})에서.
  * ★auto 는 선택 모델의 supportsAutoMode 근거가 필요한데 모델 조회를 하지 않으므로 넣지 않는다(설계 4.1).
  */
 const CLAUDE_MODES: readonly AgentMode[] = [
-  { id: MODE_MINE, args: [] },
-  ...["manual", "plan", "acceptEdits"].map((id) => ({ id, args: ["--permission-mode", id] })),
-  { id: "bypassPermissions", args: ["--permission-mode", "bypassPermissions"], danger: true },
+  ...[MODE_MINE, "manual", "plan", "acceptEdits"].map((id) => ({ id, args: webModeArgs("claude", id) })),
+  { id: "bypassPermissions", args: webModeArgs("claude", "bypassPermissions"), danger: true },
 ];
 
 /**
@@ -34,6 +34,10 @@ export const claudeReadActual: AgentActualReader = (screen, { modes }) => {
 
 export const claudeLaunchAdapter: AgentLaunchAdapter = {
   agent: "claude-code",
+  modes: CLAUDE_MODES,
   query: async () => ({ state: "unsupported", modes: CLAUDE_MODES, reason: "sdkUnverified" }),
   readActual: claudeReadActual,
+  reads: ["mode"],
+  // 신뢰한 적 없는 폴더에서는 신뢰 창이 화면을 차지해 권한 줄이 없다(실측 2.1.354).
+  readsBeforeTrust: false,
 };
