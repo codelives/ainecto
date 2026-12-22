@@ -346,6 +346,48 @@ export const CODEX_NO_WARNINGS_1222: readonly NoticeShot[] = [80, 105].flatMap((
 }));
 
 /**
+ * 12-22 실측(Codex 0.178.0 · 추론 단계 persistent 를 high 와 같은 순서로 나란히 82장씩 녹화 · 폭 48·100) — 마지막 줄 오른쪽 맨 앞에 자홍색 `∞ Persistent` 가 붙는다. 글은 합성.
+ * 시간은 턴이 도는 동안에만 붙고(`(4s)`·`(1m 00s)`, 한 시간부터는 소스의 `(1h 00m 00s)`), 쉬는 중에는 없다. 도는 중에 글이 들면 high 의 «tab to queue message» 자리에
+ * 시간이 붙은 표시만 남는다. sight = 그 안내로 본 결과.
+ */
+export interface PersistentShot extends ProbedShot { sight: "alone" | "changed" | "absent" | "unreadable" }
+export const codexPersistent = (name: string, expected: PersistentShot["expected"], sight: PersistentShot["sight"],
+  { mark = "∞ Persistent", left = true, right = ["⚠ 2 warnings · f2 to view"], text, above = [], status = ["  model-y persistent · /work"], last }:
+  { mark?: string; left?: boolean; right?: string[]; text?: string; above?: string[]; status?: string[]; last?: string } = {}): PersistentShot => {
+  const items = [mark, ...right].join(" · ");
+  const shortcuts = left ? "  ← for agents · ? for shortcuts" : "";
+  const footer = last ?? `${shortcuts}${" ".repeat(99 - shortcuts.length - items.length)}${items.replace(mark, `${ESC}[35m${mark}${OFF}`)}`;
+  return { name: `codex persistent · ${name}`, cols: 100, rows: 24, expected, sight,
+    output: footed(100, fg(CODEX_RULE), [text === undefined ? CODEX_BLANK : `${BOLD}›${OFF} ${text}`], [...status, footer], [0, 2 + (text?.length ?? 0)], above) };
+};
+const LIST = [picked(100, "› /new           start a synthetic chat"), "  /model         choose a synthetic model"];
+const CONTEXT = "100% context left";
+const WARNED = "⚠ 2 warnings · f2 to view";
+export const CODEX_PERSISTENT_1222: readonly PersistentShot[] = [
+  codexPersistent("at rest", "blank", "absent"),
+  codexPersistent("at rest, no warnings", "blank", "absent", { right: [] }),
+  codexPersistent("at rest, status line off", "blank", "absent", { right: [CONTEXT, WARNED], status: [] }),
+  codexPersistent("at rest, notice", "draft", "alone", { left: false, text: NOTICE }),
+  codexPersistent("at rest, notice, status line off", "draft", "alone", { left: false, right: [CONTEXT, WARNED], status: [], text: NOTICE }),
+  codexPersistent("at rest, notice, no warnings", "unknown", "alone", { left: false, right: [], text: NOTICE }),
+  codexPersistent("at rest, notice and more text", "draft", "changed", { left: false, text: `${NOTICE} more` }),
+  codexPersistent("at rest, other text", "draft", "absent", { left: false, text: "hello" }),
+  codexPersistent("at rest, «1.» typed", "unknown", "unreadable", { left: false, text: "1. x" }),
+  codexPersistent("at rest, list", "unknown", "unreadable", { left: false, right: [], text: "/", above: LIST }),
+  codexPersistent("at rest, list, status line off", "unknown", "unreadable", { left: false, right: [CONTEXT], status: [], text: "/", above: LIST }),
+  codexPersistent("at rest, approval above", "unknown", "unreadable", { above: ["› 1. Yes, proceed (y)", "  2. No (esc)", ""] }),
+  codexPersistent("at rest, blank box with the typed footer (mismatch)", "unknown", "unreadable", { left: false }),
+  // 턴이 도는 중 — 빈칸은 high 처럼 빈칸이고, 글이 들면 high 처럼 판정 불가다(엔터는 턴이 끝난 뒤).
+  ...["0s", "4s", "59s", "1m 00s", "3m 05s", "59m 59s", "1h 00m 00s", "25h 02m 03s"].flatMap((time) => [
+    codexPersistent(`working ${time}`, "blank", "absent", { mark: `∞ Persistent (${time})` }),
+    codexPersistent(`working ${time}, notice`, "unknown", "unreadable", { mark: `∞ Persistent (${time})`, left: false, right: [], text: NOTICE }),
+    codexPersistent(`working ${time}, notice, warnings`, "unknown", "unreadable", { mark: `∞ Persistent (${time})`, left: false, text: NOTICE }),
+  ]),
+  codexPersistent("working, list", "unknown", "unreadable", { mark: "∞ Persistent (5s)", left: false, right: [], text: "/", above: LIST }),
+  codexPersistent("working, approval above", "unknown", "unreadable", { mark: "∞ Persistent (5s)", above: ["› 1. Yes, proceed (y)", "  2. No (esc)", ""] }),
+];
+
+/**
  * 12-22 실측(Claude 2.1.354 일반 화면 · `--name "March Review"` · 폭 80·105) — 제목이 든 윗선을 낱말마다 칠하고 띄어쓰기는 기본 글자로 건너뛴다
  * (제목 앞뒤의 한 칸도). 선·제목의 낱말·끝 선은 모두 아랫선과 같은 색이다. 전체 화면은 줄 전체를 한 색으로 칠한다.
  */

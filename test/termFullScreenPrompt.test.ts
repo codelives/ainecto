@@ -3,7 +3,7 @@ import { compute } from "../src/core/term/compute";
 import { isInputSight, trackScreenFlags } from "../src/core/term/screen";
 import {
   AUTO_MODE, CLAUDE_PROMPT, CODEX_BLANK, DESIGNATED, SUGGESTION, WORKING_MODE, WORKING_PROMPT, claudeDone, claudeIdle, claudeRule, claudeWorking,
-  CODEX_NO_WARNINGS_1222, codexIdle, codexRule, codexShortcuts, codexMax, codexUltra, MEASURED_1222, NO_STATUS_1222, NOTICE_ID, paint, PROBED, SPACED_TITLE_1222, teamRule, teammatesRule,
+  CODEX_NO_WARNINGS_1222, CODEX_PERSISTENT_1222, codexIdle, codexPersistent, codexRule, codexShortcuts, codexMax, codexUltra, MEASURED_1222, NO_STATUS_1222, NOTICE_ID, paint, PROBED, SPACED_TITLE_1222, teamRule, teammatesRule,
   THEME_HINTS_1222, type Shot,
 } from "./fixtures/fullScreenPrompts";
 import { mailPointer, pointerSight } from "../src/core/term/mailPointer";
@@ -308,6 +308,41 @@ describe("입력칸 관찰(총괄 자동 수신 «2») — 도구·빈칸·칸�
     }
     // 메뉴 표지는 `»` 도 본다(예방 — 지금 Codex 의 목록·승인 창은 모두 `›` 다).
     expect(await box("1", "›", placeholder, { 12: "» 1. Yes, proceed (y)" })).toBe("unknown");
+  });
+
+  it("12-22 실측 Codex 추론 단계 persistent — `∞ Persistent` 가 붙은 빈칸·초안·안내를 다른 단계처럼 읽는다 · 시간이 붙은 표시(턴이 도는 중)는 빈칸에서만 받아, 도는 중에 붙인 안내에는 엔터가 가지 않는다", async () => {
+    const pointer = mailPointer(3, NOTICE_ID);
+    const look = async (shot: Shot): Promise<unknown[]> => {
+      const seen = await sight(shot.cols, shot.rows, shot.output);
+      return [await inspect(shot.cols, shot.rows, shot.output), pointerSight(isInputSight(seen) ? seen : undefined, pointer)];
+    };
+    const seen: Record<string, unknown> = {};
+    for (const shot of CODEX_PERSISTENT_1222) seen[shot.name] = await look(shot);
+    expect(seen).toEqual(Object.fromEntries(CODEX_PERSISTENT_1222.map((shot) => [shot.name, [shot.expected, shot.sight]])));
+  });
+
+  it("Codex persistent 표시 — 마지막 줄 오른쪽 맨 앞의 두 모양만 받는다 · 컨펌 밖 문구·다른 시간 모양·다른 자리·본문에 찍힌 같은 줄은 빈칸을 열지 않는다", async () => {
+    const state = async (options: Parameters<typeof codexPersistent>[3]) => { const shot = codexPersistent("", "blank", "absent", options); return await inspect(shot.cols, shot.rows, shot.output); };
+    expect(await state({})).toBe("blank");
+    for (const mark of ["∞ Sleeping", "Pursuing goal", "Pursuing goal (3m 05s)", "Goal paused (/goal resume)", "∞ persistent", "∞ Persistently", "Persistent", "∞ Persistent ()", "∞ Persistent (soon)",
+      "∞ Persistent (01s)", "∞ Persistent (60s)", "∞ Persistent (1m)", "∞ Persistent (1m 5s)", "∞ Persistent (0m 05s)", "∞ Persistent (60m 00s)", "∞ Persistent (1h 00s)", "∞ Persistent (0h 01m 00s)",
+      "∞ Persistent (1h 60m 00s)", "∞ Persistent (1d 00h 00m 00s)", "∞ Persistent (5s) (5s)", "∞ Persistent · ∞ Persistent", "IDE context · ∞ Persistent", "∞ Persistent · IDE context"]) {
+      expect(await state({ mark }), mark).toBe("unknown");
+      expect(await state({ mark, left: false, text: "hello" }), mark).toBe("unknown");
+    }
+    const [warned, left] = ["⚠ 2 warnings · f2 to view", "  ← for agents · ? for shortcuts"];
+    // 다른 자리 — 경고 뒤 · 왼쪽 안내 앞 · «줄에 세우기» 안내 옆(시작 중에 글을 침) · 답을 받아쓰는 중 · 상태 줄(마지막 줄은 모르는 글).
+    for (const last of [`${left}   ${warned} · ∞ Persistent`, `  ∞ Persistent · ← for agents · ? for shortcuts   ${warned}`, `  tab to queue message   ∞ Persistent · ${warned}`, "  ← for agents   ∞ Persistent · ⚠ 2 · f2",
+      `  ← for agents · esc to interrupt   ∞ Persistent (5s) · ${warned}`, "  esc to interrupt   ∞ Persistent (5s)"]) {
+      expect(await state({ last }), last).toBe("unknown");
+      expect(await state({ last, text: "hello" }), last).toBe("unknown");
+    }
+    expect(await state({ status: ["  ∞ Persistent · ⚠ 2 warnings · f2 to view"], last: "  another item" })).toBe("unknown");
+    // 본문에 찍힌 같은 줄 — 판정은 마지막 줄만 본다.
+    const body = [codexRule(100), CODEX_BLANK, codexRule(100), "  model-y persistent · /work", `${left}   ∞ Persistent · ${warned}`, ""];
+    expect(await state({ above: body, left: false, text: "draft words" })).toBe("draft");
+    expect(await state({ above: body, mark: "∞ Sleeping" })).toBe("unknown");
+    expect(await state({ mark: "\x1b[7m∞ Persistent\x1b[0m" })).toBe("unknown");
   });
 
   it("일반 화면 — 줄바꿈된 안내의 글과 끝 커서 · 뒤에 공백·빈 줄을 더하거나 커서를 옮기면 끝이 아니다", async () => {

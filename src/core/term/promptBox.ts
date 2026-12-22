@@ -61,6 +61,11 @@ const FORMS = {
      * ★경고가 없으면 글이 든 줄에도 이것만 남아 완성 목록이 덮은 화면과 같다 — {@link codexFooter} 의 bare.
      */
     context: /^\d+% context left(?: · |$)/,
+    /**
+     * 추론 단계 persistent 의 표시 — 마지막 줄 오른쪽 맨 앞(12-22 실측 0.178.0 · Ryan 컨펌 두 모양). 시간(묶음 1 — `4s`·`3m 05s`·`1h 00m 00s`)은 턴이 도는
+     * 동안에만 붙고 쉬는 중에는 없다(녹화·소스 확인). 같은 자리의 `∞ Sleeping`·`Pursuing goal` 은 받지 않는다.
+     */
+    persistent: /^∞ Persistent( \((?:[1-9]\d*h [0-5]\dm [0-5]\d|(?:[1-9]|[1-5]\d)m [0-5]\d|[1-5]?\d)s\))?(?: · |$)/,
   },
   /** 승인·목록 거절 표지 — 화살표 뒤 번호+마침표 선택 행 · 취소·수정·확인 안내(대소문자는 이 안내에만 무시). */
   menu: {
@@ -324,8 +329,8 @@ function modeLine(text: string): boolean {
 }
 
 /**
- * Codex 하단 — 상태 줄(껐으면 없다) 뒤 화면 마지막 줄. idle = 단축키 안내(오른쪽에 남은 문맥·경고 표시가 붙을 수 있다),
- * typed = 글이 든 뒤 단축키 안내가 사라지고 경고 표시가 남은 줄(12-18 탐침 실측 전환 쌍), bare = 빈 줄이나 남은 문맥뿐인 줄(경고가 없는데 글이 들었거나 완성 목록이 뜸).
+ * Codex 하단 — 상태 줄(껐으면 없다) 뒤 화면 마지막 줄. idle = 단축키 안내(오른쪽에 persistent 표시·남은 문맥·경고 표시가 이 순서로 붙을 수 있다),
+ * typed = 글이 든 뒤 단축키 안내가 사라지고 경고 표시가 남은 줄(12-18 탐침 실측 전환 쌍), bare = 경고 없이 빈 줄이나 persistent 표시·남은 문맥뿐인 줄(경고가 없는데 글이 들었거나 완성 목록이 뜸).
  * 그 밖은 undefined.
  */
 function codexFooter(screen: StyledScreen, from: number, rows: number): "idle" | "typed" | "bare" | undefined {
@@ -337,7 +342,11 @@ function codexFooter(screen: StyledScreen, from: number, rows: number): "idle" |
   const text = (screen.lines[last] ?? "").trim();
   if (hidden(screen, last)) return undefined;
   const idle = text.startsWith(FORMS.codex.shortcuts);
-  const rest = (idle ? text.slice(FORMS.codex.shortcuts.length).trim() : text).replace(FORMS.codex.context, "");
+  const right = idle ? text.slice(FORMS.codex.shortcuts.length).trim() : text;
+  const persistent = FORMS.codex.persistent.exec(right);
+  // 도는 중에 글이 든 하단 — 다른 단계는 이 자리가 «tab to queue message» 라 판정 불가다. 똑같이 두어 붙인 안내의 엔터는 턴이 끝난 뒤에만 간다.
+  if (!idle && persistent?.[1] !== undefined) return undefined;
+  const rest = right.slice(persistent?.[0].length ?? 0).replace(FORMS.codex.context, "");
   if (!idle) return rest === "" ? "bare" : FORMS.codex.warnings.test(rest) ? "typed" : undefined;
   return rest === "" || FORMS.codex.warnings.test(rest) ? "idle" : undefined;
 }
