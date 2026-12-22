@@ -213,6 +213,8 @@ class Holder {
   private readonly held = new Map<string, { session: TermSession; settled: Promise<void> }>();
   /** 표에 올린 적 있는 세션 — 끝 처리({@link sessionEnded})가 미공개 세션을 일반 세션으로 적지 않게. */
   private readonly published = new WeakSet<TermSession>();
+  /** 끝내라고 했지만 PTY 자식이 아직 끝나지 않은 세션 — 표에는 없다. 그 안에서 온 요청을 «관리 PTY 밖»으로 보지 않게({@link opensMain}). */
+  private readonly ending = new Set<TermSession>();
   /** 끝내는 중 — 확인을 기다리는 만들기·조회를 그친다. */
   private readonly closing = new AbortController();
   /** 기본 Agent 실행 설정 — 권한 보고·조회 참조·만들기 직전 확인·화면 대조. */
@@ -405,9 +407,15 @@ class Holder {
     if (this.sessions.get(session.name) === session) this.sessions.delete(session.name);
     // ★표에서 먼저 뺀다 — 뒤따르는 PTY 끝(sessionEnded)은 current 가 아니라 두 번째 기록을 만들지 않는다.
     this.recordEnd(session, "killed");
-    session.kill();
+    this.end(session);
     this.updateManifest((entries) => entries.filter((item) => item.instance !== session.instance));
     this.notifySessions();
+  }
+
+  /** 끝내라고 한다 — 실제로 끝날 때까지 {@link ending} 에 둔다. */
+  private end(session: TermSession): void {
+    if (session.alive) this.ending.add(session);
+    session.kill();
   }
 
   /** 모든 세션을 끝낸다(끝 기록 · 매니페스트 비움) — 끝낸 이름들. */
@@ -893,7 +901,7 @@ class Holder {
   }
 
   /**
-   * 표준 새 실행(term 우편함 07 «3.1»·«6.1») — 관리 PTY 밖에서 연 사용자 세션임을 확인했을 때만 총괄 시작문을 붙인다(Claude·Codex·agy 통로).
+   * 표준 새 실행(term 우편함 07 «3.1»·«6.1») — 총괄을 열 수 있는 호출자({@link opensMain})임을 확인했을 때만 총괄 시작문을 붙인다(Claude·Codex·agy 통로).
    * 확인 불가·충돌·미지원이면 원래 명령의 plain 으로 한 번만 연다. 매니페스트에는 원래 명령만 — restore 는 역할 없는 일반 세션이다.
    * intent(총괄 웹·resume 설계 «4»·«5.1») — resume 은 같은 로컬 확인 + `claude --help` 확인(snapshotProbe), 시작 직전 연결·기한·임대를 다시 본다.
    */
@@ -917,10 +925,9 @@ class Holder {
       facts = { verified: "bridge" };
     } else {
       start = intent?.kind === "resume" ? { kind: "resume", id: intent.id } : { kind: "standard", tool: request.tool };
-      facts = { verified: request.caller !== undefined && await this.outsideSessions(request.caller) ? "local" : "none" };
+      facts = { verified: await this.opensMain(request.name, request.caller) ? "local" : "none" };
     }
-    const outside = facts.verified !== "none";
-    if (start.kind === "resume" && outside) {
+    if (start.kind === "resume" && facts.verified !== "none") {
       const snapshot = await probeSnapshotOff({ cwd: request.cwd, env: request.env, remainingMs: deadline - Date.now(), signal: connection.gone.signal });
       if (snapshot) facts.snapshot = snapshot;
     }
@@ -1023,7 +1030,25 @@ class Holder {
     if (!link.bridge.alive || this.sessions.get(link.bridge.name) !== link.bridge) throw webRefusal("the PC connection session has ended");
   }
 
-  /** 호출자 계보가 어느 관리 PTY(등록된 세션·만드는 중)와도 겹치지 않는가 — 겹치거나 판정이 애매하면 거짓(새 총괄 권한을 주지 않는다). */
+  /**
+   * 로컬 명령으로 총괄을 열 수 있는 호출자인가(Ryan 12-22 — 작업자만 막는다) — 관리 PTY 밖이거나, 가장 가까운 관리 세션이 살아 있는 사용자 세션(plain·main)이고
+   * 계보 어디에도 작업자가 없다. 확인 전·끝나는 중인 세션 안이거나 확인할 수 없으면 거짓. PC 연결(pc-bridge) 안은 웹 자격({@link assertWebCaller})으로만 연다.
+   * ★여는 자격만 본다 — 새 총괄은 holder 의 자식이고, 부른 세션과 아무 관계도 맺지 않는다.
+   */
+  private async opensMain(name: string, caller: LineageEntry[] | undefined): Promise<boolean> {
+    if (!caller) return false;
+    const around = [...this.terminals(), ...this.ending].filter((session) => caller.some((step) => step.pid === session.info().pid));
+    if (around.length === 0) return await this.outsideSessions(caller);
+    if (around.some((session) => session.role === "sub" || this.sessions.get(session.name) !== session)) return false;
+    try {
+      return (await this.mailCaller(caller)).info().kind === "user";
+    } catch (error) {
+      this.log.write({ event: "rules_caller_error", name, code: errorCode(error), message: errorMessage(error) });
+      return false;
+    }
+  }
+
+  /** 호출자 계보가 어느 관리 PTY(등록된 세션·만드는 중)와도 겹치지 않는가 — 겹치거나 판정이 애매하면 거짓. */
   private async outsideSessions(caller: LineageEntry[]): Promise<boolean> {
     // 확인을 기다리는 세션은 PTY pid 를 안다 — 그것만 띄우는 중이면 그 pid 까지 견주어 판정한다(그동안의 로컬 총괄 만들기를 낮추지 않는다).
     if (this.starting.size > this.held.size) return false;
@@ -1221,7 +1246,7 @@ class Holder {
         return { session, actual: verdict.actual };
       } finally {
         this.held.delete(entry.name);
-        if (!this.published.has(session)) session.kill();
+        if (!this.published.has(session)) this.end(session);
         settle();
       }
     });
@@ -1293,6 +1318,7 @@ class Holder {
    * 남긴다. kill 로 지운 세션은 이미 표에 없다.
    */
   private sessionEnded(session: TermSession, exitCode: number, signal: number): void {
+    this.ending.delete(session);
     if (!this.published.has(session)) {
       this.log.write({ event: "agent_unlisted_exit", name: session.name, pid: session.info().pid, exitCode, signal });
       this.stopIfIdle();

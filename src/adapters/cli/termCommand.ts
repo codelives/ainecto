@@ -25,11 +25,13 @@ import { newCommandKind, splitArgs } from "./termWorkerArgs";
 /** 도움말 — 전역 도움말이 이 줄들을 싣는다. */
 export const TERM_HELP_LINES: readonly string[] = [
   "  ainecto term new <name> [--cwd DIR] [--project UUID] [--no-rules] [-- command args…]   start a session (default: your login shell); AINECTO_TERM_SESSION=<name> inside; --project files it under that AiNecto project on the web",
-  "      `-- claude` or `-- agy` alone, typed in your own terminal, starts a coordinator that may start workers (see `term rules show --role main`);",
-  "      --no-rules, extra arguments, or starting it inside a term session keeps the tool as it is. `-- codex` starts Codex as it is (it can still be a worker)",
+  "      `-- claude` or `-- agy` alone starts a coordinator that may start workers (see `term rules show --role main`), in your own terminal or inside a session;",
+  "      --no-rules, extra arguments, or starting it inside a worker keeps the tool as it is. `-- codex` starts Codex as it is (it can still be a worker)",
   "      `-- claude --resume <conversation UUID>` (full lowercase UUID, conversation already closed) reopens it as a coordinator: Claude then rebuilds its",
   "      system prompt on every request (--system-prompt-snapshot off), so text only an earlier run added may not stay. --no-rules reopens it as it is",
-  "      (it does not remove rules Claude saved earlier). Any other resume form (-c, -r, --continue, extra arguments) opens as it is",
+  "      (it does not remove rules Claude saved earlier). Any other resume form (-c, -r, --continue, extra arguments) opens as it is.",
+  "      To turn a running session into a coordinator, run `term kill` and then this from another session or terminal — a session cannot do it to itself:",
+  "      ending it also ends the command that would start it again",
   "  ainecto term new <name> --parent <coordinatorUUID> --task <taskUUID> [--after <attemptUUID>] [--cwd DIR] -- claude|codex|agy   (inside a coordinator) start a worker;",
   "      the task comes from standard input and is typed in once with the worker rules — it is not retried; check `term mail status --attempt <attemptUUID>`",
   "  ainecto term rules show --role main|sub [--json]          the fixed coordinator or worker rules (no daemon needed)",

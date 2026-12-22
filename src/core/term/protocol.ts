@@ -223,7 +223,7 @@ export type WorkerQuery =
   | { kind: "decisions"; ownerMain?: string };
 
 /**
- * rules-new 의 선택 칸(총괄 웹·resume 설계 «5.1») — 없으면 07 그대로. resume = 사람이 관리 PTY 밖에서 지정한 Claude 대화 재개(도구 claude 만) ·
+ * rules-new 의 선택 칸(총괄 웹·resume 설계 «5.1») — 없으면 07 그대로. resume = 로컬 명령이 지정한 Claude 대화 재개(도구 claude 만) ·
  * web = 등록된 사람 다리가 낸 웹 표준 선택(도구 claude·agy · 옵션은 webLaunch 가 검증). 정확히 한 갈래, 정의한 칸만.
  */
 export type RulesIntent =

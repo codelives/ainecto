@@ -47,6 +47,8 @@ export type DaemonLogRecord =
   | { event: "session_start"; name: string; pid: number; cwd: string; shell: boolean; role?: "main" | "sub" | "plain" }
   /** 표준 새 실행(07) — 붙인 역할과 생략 사유만(시작문·경로·환경 없음). */
   | { event: "rules_new"; name: string; tool: string; role: "main" | "sub" | "plain"; reason?: string }
+  /** 부른 세션을 확인하지 못해 총괄로 열지 않았다 — 어느 단계인지(우편 호출자 판정의 사유 그대로). */
+  | { event: "rules_caller_error"; name: string; code: string; message: string }
   /** 기본 Agent 의 외부 호출(실행 파일·도움말·후보 조회 — 요청·응답 한 줄씩). opId = 그 op 의 요청 id. */
   | AgentLaunchLogRecord
   /** 고른 설정으로 만들기의 결과 — 고른 값과 실제 값(식별자)만. 띄우지 않았거나 치웠으면 그 칸·사유. */

@@ -79,7 +79,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
       data: { role: "sub", nextSeq: 2, parentInstance: lead, taskId: task, attemptId: second, stage: "running", dispatch: { state: "submitted" } } });
   }, LONG);
 
-  it("거절 — 일반 세션·남의 부모·중첩 실행·같은 작업·같은 이름은 아무것도 만들지 않는다 · 중첩 rules-new 는 plain", async () => {
+  it("거절 — 일반 세션·남의 부모·중첩 실행·같은 작업·같은 이름은 아무것도 만들지 않는다", async () => {
     const lead = await coordinator();
     await ok("term", "new", "sh1", "--", "/bin/sh");
     const listed = await sessions() as unknown as { name: string; instance: string }[];
@@ -101,12 +101,6 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
       .toMatchObject({ ok: false, code: "TERM_MAIL_WORKER_ONLY" });
     expect(await call("sh1", { op: "worker-question", to: lead, seq: 1, attemptId, body: "결정?" })).toMatchObject({ ok: false, code: "TERM_MAIL_WORKER_ONLY" });
     expect(await call("sh1", { op: "worker-status", query: { kind: "summary" } })).toMatchObject({ ok: true, data: { role: "plain", nextSeq: 1 } });
-
-    // 관리 PTY 안에서 연 표준 실행은 새 총괄 권한을 받지 않는다(원래 도구 · plain).
-    const nested = await call("sh1", { op: "rules-new", name: "inner", cwd: rig.home, tool: "claude", env: env() });
-    expect(nested).toMatchObject({ ok: true, data: { role: "plain", rules: { role: "plain", applied: false, reason: "unverified" } } });
-    await until(() => existsSync(agentFile("inner", "args")), "inner started");
-    expect(firstArgs("inner")).toEqual([]);
   }, LONG);
 
   it("보고 전 작업자가 끝나면 미확정(missing-result) 한 건 · 실제 종료 뒤 --after 로 대체 · 교체된 시도는 늦게 확인할 때 지운다", async () => {
@@ -306,18 +300,13 @@ describe.runIf(VERIFIED)("term 총괄 — 지정 Claude 재개(총괄 웹·resum
     expect(await ok("term", "new", "lead2", "--", "claude", "--resume", randomUUID())).toContain("Opened as a coordinator");
   }, LONG);
 
-  it("도움말에 선언이 없으면 unsupported · 관리 PTY 안이면 조회 없이 unverified — 둘 다 원래 재개 명령 그대로 한 번", async () => {
+  it("도움말에 선언이 없으면 unsupported — 원래 재개 명령 그대로 한 번", async () => {
     claudeHelp(["  --append-system-prompt <prompt>  Add text"]);
-    await ok("term", "new", "sh1", "--", "/bin/sh");
+    await ok("term", "new", "keep", "--", "cat");
     const plain = await outside({ op: "rules-new", name: "old", cwd: rig.home, tool: "claude", env: env(), intent: { kind: "resume", id: ID } });
     expect(plain).toMatchObject({ ok: true, data: { role: "plain", command: ["claude", "--resume", ID], rules: { role: "plain", applied: false, reason: "unsupported" } } });
     await until(() => existsSync(agentFile("old", "args")), "old started");
     expect(firstArgs("old")).toEqual(["--resume", ID]);
-    expect(helpCount()).toBe(1);
-    const nested = await call("sh1", { op: "rules-new", name: "inner", cwd: rig.home, tool: "claude", env: env(), intent: { kind: "resume", id: ID } });
-    expect(nested).toMatchObject({ ok: true, data: { role: "plain", rules: { role: "plain", applied: false, reason: "unverified" } } });
-    await until(() => existsSync(agentFile("inner", "args")), "inner started");
-    expect(firstArgs("inner")).toEqual(["--resume", ID]);
     expect(helpCount()).toBe(1);
   }, LONG);
 

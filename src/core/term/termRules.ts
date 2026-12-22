@@ -154,7 +154,7 @@ export function mainCommand(start: MainStart): string[] {
 }
 
 /**
- * 총괄 실행을 정하는 사실 — holder 안에서만 만든다. verified = 누가 확인했나: local(관리 PTY 밖의 사람 터미널) · bridge(등록된 사람 다리 · 웹) · none.
+ * 총괄 실행을 정하는 사실 — holder 안에서만 만든다. verified = 누가 확인했나: local(로컬 명령 — holder.opensMain) · bridge(등록된 사람 다리 · 웹) · none.
  * ★로컬 확인으로 웹을, 웹 확인으로 로컬 갈래를 열지 않는다. snapshot = 지정 재개 때 확인한 실행 파일과 그 `claude --help` 가 스냅샷 끄기를
  * 선언했나(snapshotProbe — 확인 못 했으면 없음). 검사한 실행 파일을 그대로 띄운다.
  */

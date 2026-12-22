@@ -232,12 +232,15 @@ ainecto term restore                              # after a reboot: start again 
   for the life of the session.
 - Inside a session, `AINECTO_TERM_SESSION` holds its name. A name does not change; renaming on the web
   changes only the name you see (`term ls` shows it as the label).
-- Coordinator: `-- claude` or `-- agy` alone, typed in your own terminal, starts a coordinator that can start
-  worker sessions (see `ainecto term rules show --role main`). `-- claude --resume <conversation-uuid>` (the full
-  lowercase UUID of a Claude conversation you already closed) reopens it as a coordinator; Claude then rebuilds
-  its system prompt on every request, so text only an earlier run added may not stay. `--no-rules`, any other
-  arguments, or starting it inside a term session keep the tool as it is. On the web, a new Claude Code or
-  Antigravity session starts as a coordinator when this PC supports it and the coordinator rules option stays on.
+- Coordinator: `-- claude` or `-- agy` alone, in your own terminal or inside a session, starts a coordinator that
+  can start worker sessions (see `ainecto term rules show --role main`). `-- claude --resume <conversation-uuid>`
+  (the full lowercase UUID of a Claude conversation you already closed) reopens it as a coordinator; Claude then
+  rebuilds its system prompt on every request, so text only an earlier run added may not stay. `--no-rules`, any
+  other arguments, or starting it inside a worker keep the tool as it is. To turn a running session into a
+  coordinator, `term kill` it and start it again with the same name, `--cwd` and `--project` from another session or
+  terminal. A session cannot do this to itself: ending it also ends the command that would start it again. On the
+  web, a new Claude Code or Antigravity session starts as a coordinator when this PC supports it and the coordinator
+  rules option stays on.
 - Mail between a coordinator and its workers (`ainecto term mail`): a worker's question, result or exit wakes the
   coordinator, and the coordinator's answer or next instruction wakes the worker. When the input box is empty and
   nothing blocks it, one line saying how many messages wait is typed and submitted; progress alone wakes nobody. What
