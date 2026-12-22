@@ -69,7 +69,7 @@ describe.runIf(VERIFIED)("기본 Agent — 권한 보고와 조회는 읽기만"
     const report = (extra: Data = {}) => client.request({ op: "agent-capabilities", cwd: rig.home, env: { ...env(), ...extra }, deadline: Date.now() + 9_000 } as never);
     expect(await report()).toEqual({
       "claude-code": { modes: ["mine"], advanced: false },
-      codex: { modes: ["mine"], advanced: true },
+      codex: { modes: ["mine", "readOnly", "workspace", "fullAccess"], advanced: true },
       antigravity: { modes: ["mine", "plan", "acceptEdits"], advanced: true },
     });
     writeFileSync(home("help-agy"), "  --mode     Set the agent execution mode (auto, plan)\n");
@@ -83,7 +83,10 @@ describe.runIf(VERIFIED)("기본 Agent — 권한 보고와 조회는 읽기만"
     const { client, query } = await connect();
     const before = manifest();
     const codex = await query("codex");
-    expect(codex).toMatchObject({ agent: "codex", state: "ready", modes: [{ id: "mine", args: [] }] });
+    expect(codex).toMatchObject({ agent: "codex", state: "ready" });
+    // 미리보기 인자에는 판독용 상태줄이 없다.
+    expect(codex.modes).toEqual([{ id: "mine", args: [] }, { id: "readOnly", args: ["-s", "read-only", "-a", "on-request"] },
+      { id: "workspace", args: ["-s", "workspace-write", "-a", "on-request"] }, { id: "fullAccess", args: ["-s", "danger-full-access", "-a", "never"], danger: true }]);
     expect(codex.models.map((model: Data) => model.id)).toEqual(["m-one", "m-two", "m-three", "m-four"]);
     expect(Object.keys(codex).sort()).toEqual(["agent", "context", "createId", "models", "modes", "state"]);
     expect((await query("codex")).context).not.toBe(codex.context);
@@ -147,6 +150,25 @@ describe.runIf(VERIFIED)("기본 Agent — 고른 설정을 확인하기 전에�
     client.close();
   }, LONG);
 
+  it("Codex 권한(Ryan 12-22) — 이번 실행에만 상태줄을 붙여 확인한다(원래 명령에는 없음) · 모델과 함께도 · 사용자 설정 권한이면 unverified · 다른 권한이면 mismatch", async () => {
+    const { client, create, chosen } = await connect();
+    const display = ["-c", 'tui.status_line=["model-with-reasoning","permissions","approval-mode","current-dir"]'];
+    const readOnly = ["-s", "read-only", "-a", "on-request"];
+    expect(await create("c1", "codex", { mode: "readOnly" })).toMatchObject({ state: "verified", actual: { mode: "readOnly" }, command: ["codex", ...readOnly] });
+    const model = ["-m", "m-one", "-c", "model_reasoning_effort=low"];
+    expect(await create("c2", "codex", await chosen("codex", "m-one", "low", "fullAccess"))).toMatchObject({ state: "verified",
+      actual: { mode: "fullAccess", model: "m-one", effort: "low" }, command: ["codex", "-s", "danger-full-access", "-a", "never", ...model] });
+    expect(await create("c3", "codex", await chosen("codex", "m-one", "low"))).toMatchObject({ state: "verified" });
+    expect(spawned().map(({ args }) => args)).toEqual([[...readOnly, ...display], ["-s", "danger-full-access", "-a", "never", ...model, ...display], model]);
+    expect(manifest()).not.toContain("status_line");
+    mode("custom");
+    expect(await create("c4", "codex", { mode: "workspace" }, 2_000)).toEqual({ state: "unverified" });
+    mode("looser");
+    expect(await create("c4", "codex", { mode: "readOnly" }, 2_000)).toEqual({ state: "mismatch", field: "mode", requested: "readOnly", actual: "fullAccess" });
+    expect(await names()).toEqual(["c1", "c2", "c3"]);
+    client.close();
+  }, LONG);
+
   it("다름·못 읽음·일찍 끝남 — 그 칸을 답하고 띄운 것만 치운다 · 이름은 바로 다시 쓸 수 있다", async () => {
     const { client, create, chosen } = await connect();
     mode("other");
@@ -159,8 +181,8 @@ describe.runIf(VERIFIED)("기본 Agent — 고른 설정을 확인하기 전에�
     expect(await create("s", "claude-code", { mode: "plan" })).toEqual({ state: "failed", reason: "exited" });
     await nothingPublic("s");
     const before = spawned().length;
-    // Codex 권한은 첫 입력 전에 읽을 곳이 없다 — 띄우지 않고 답한다.
-    expect(await create("s", "codex", { mode: "readOnly" })).toEqual({ state: "unverified", field: "mode" });
+    // Codex 의 네트워크 권한은 화면으로 가를 수 없어 알리지 않는다 — 띄우지 않고 답한다.
+    expect(await create("s", "codex", { mode: "network" })).toEqual({ state: "changed", field: "mode" });
     expect(spawned()).toHaveLength(before);
     mode("");
     expect(await create("s", "claude-code", { mode: "plan" })).toMatchObject({ state: "verified", actual: { mode: "plan" }, name: "s" });

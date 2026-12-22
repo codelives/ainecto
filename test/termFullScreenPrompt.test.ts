@@ -254,6 +254,10 @@ describe("입력칸 관찰(총괄 자동 수신 «2») — 도구·빈칸·칸�
     expect(await sight(80, 24, claudeIdle(AUTO_MODE))).toEqual({ kind: "input", tool: "claude", state: "blank", text: "", end: true });
     expect(await sight(105, 90, claudeWorking())).toMatchObject({ tool: "claude", state: "blank" });
     expect(await sight(80, 24, codexIdle(80, 24, 19, ["  model-y high · /work"], 2))).toMatchObject({ tool: "codex", state: "blank" });
+    // 권한을 확인하는 실행의 세 줄 상태줄(KAN-2042) — 입력칸 판독은 그대로다.
+    const permissions = ["  model-y high · Read Only · Ask for approval · /work/projects/", "  00000000-0000-0000-0000-000000000000/sessions/", "  00000000-0000-0000-0000-000000000000"];
+    expect(await sight(80, 24, codexIdle(80, 24, 17, permissions, 2))).toMatchObject({ tool: "codex", state: "blank" });
+    expect(await sight(80, 24, codexIdle(80, 24, 17, permissions, 2, {}, "› 한글 초안", 11))).toMatchObject({ tool: "codex", state: "draft", text: "한글 초안" });
     expect(await sight(80, 24, claudeIdle(AUTO_MODE, {}, `${CLAUDE_PROMPT}한글 초안`, 11))).toMatchObject({ state: "draft", text: "한글 초안", end: true });
     expect(await sight(80, 24, claudeIdle(AUTO_MODE, { 5: "❯ 1. Yes" }))).toBe("unknown");
   });

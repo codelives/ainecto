@@ -282,7 +282,7 @@ describe("적용 판정(순수)과 판독 수단", () => {
       read(screen(`plan · G Hydro · high`), options))).toEqual({ state: "mismatch", field: "effort", requested: "low", actual: "high" });
   });
 
-  it("Codex — 상태줄 «표시명 단계 · 폴더»를 가장 긴 표시명으로 잇는다 · 권한은 읽지 않아 명시 권한은 unverified", () => {
+  it("Codex — 상태줄 «표시명 단계 · 폴더»를 가장 긴 표시명으로 잇는다 · 권한 칸이 없으면 명시 권한은 unverified", () => {
     const options = ready(codexOptionsFrom([
       { id: "m-sol", model: "m-sol", displayName: "M-6.1-Sol", supportedReasoningEfforts: [{ reasoningEffort: "low" }] },
       { id: "m-6", model: "m-6", displayName: "M-6", supportedReasoningEfforts: [] },
@@ -301,6 +301,40 @@ describe("적용 판정(순수)과 판독 수단", () => {
     const actual = read(screen("  M-6.1-Sol low · ~/w"), options);
     expect(judgeAgentLaunch({ mode: "mine", selection: { model: "m-sol", effort: "low" } }, actual)).toEqual({ state: "verified", actual });
     expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m-sol", effort: "low" } }, actual)).toEqual({ state: "unverified", field: "mode" });
+  });
+
+  it("Codex 권한(실측 0.178.0 12-22) — 우리 상태줄의 두 칸이 아는 짝일 때만 읽는다 · 좁은 폭·긴 폴더·신뢰 창·사용자 설정 권한·시작 중은 틀린 권한으로 읽지 않는다", () => {
+    const none = { modes: [], models: [] };
+    const options = ready(codexOptionsFrom([{ id: "m-sol", model: "m-sol", displayName: "M-6.1-Sol", supportedReasoningEfforts: [{ reasoningEffort: "low" }] }], null));
+    const { readActual: read, modes } = AGENT_LAUNCH_ADAPTERS.codex;
+    expect(modes.map((mode) => mode.id)).toEqual(["mine", "readOnly", "workspace", "fullAccess"]);
+    const under = (...status: string[]) => screen("› Ask Codex to do anything", "─".repeat(80), ...status, "  ← for agents · ? for shortcuts        ⚠ 2 warnings · f2 to view");
+    // 웹 세션 폴더는 길어 80칸에서 세 줄이 된다.
+    const folder = ["/Users/someone/", "  .ainecto/projects/0a1b2c3d-4e5f-4607-8899-aabbccddeeff/sessions/", "  1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9"] as const;
+    const line = (permissions: string) => under(`  M-6.1-Sol low · ${permissions} · ${folder[0]}`, folder[1], folder[2]);
+    for (const [permissions, mode] of [["Read Only · Ask for approval", "readOnly"], ["Workspace · Ask for approval", "workspace"], ["Full Access · never", "fullAccess"]] as const) {
+      expect(read(line(permissions), none), permissions).toEqual({ mode });
+      expect(read(line(permissions), options), permissions).toEqual({ model: "m-sol", effort: "low", mode });
+    }
+    // 아는 짝이 아니다 — 네트워크를 연 권한, 자동 검토, 세분 승인, 섞인 짝, 시작 중.
+    for (const permissions of ["Custom permissions · Ask for approval", "Custom permissions · Approve for me", "Workspace · granular", "Full Access · Ask for approval",
+      "Workspace · Approve for me", "Read Only · never", "Permissions unknown · Approval mode unknown"]) {
+      expect(read(line(permissions), none), permissions).toBeUndefined();
+      expect(judgeAgentLaunch({ mode: "workspace", selection: { model: "m-sol", effort: "low" } }, read(line(permissions), options)), permissions)
+        .toEqual({ state: "unverified", field: "mode" });
+    }
+    // 폭이 좁아 칸이 넘어가거나 잘렸다(실측 52·44·36칸 모양).
+    for (const status of [["  M-6.1-Sol low · Read Only · Ask for", "  approval · /private/tmp/"], ["  M-6.1-Sol low · Full Access ·", "  never · /private/tmp/"],
+      ["  M-6.1-Sol low · Full Access · never"], ["  M-6.1-Sol low · Read Only · Ask for approv…"], ["  M-6.1-Sol low · Full Acc…"]]) {
+      expect(read(under(...status), none), status[0]).toBeUndefined();
+    }
+    // 폴더 이름이 권한처럼 생겨 다음 줄로 넘어왔다 — 선 바로 밑 줄만 권한이다.
+    const spoof = under("  M-6.1-Sol low · Read Only · Ask for approval · /w/a", "  M-6.1-Sol low · Full Access · never · b");
+    expect(read(spoof, none)).toEqual({ mode: "readOnly" });
+    expect(judgeAgentLaunch({ mode: "fullAccess", selection: { model: "m-sol", effort: "low" } }, read(spoof, options)).state).not.toBe("verified");
+    // 신뢰 창 — 상태줄이 없다.
+    expect(read(screen("  Folder access", "  /w/repo", "  Trust this folder? Codex can read, edit, and run files here, subject to your", "› 1. Trust and continue",
+      "  2. Back to Agent Command Center", "  enter continue · esc back · ⌃c quit"), none)).toBeUndefined();
   });
 
   it("Claude — 권한 줄 네 가지를 권한 id 로 · auto(목록 밖)는 칸 없음 · 줄이 없으면 undefined", async () => {

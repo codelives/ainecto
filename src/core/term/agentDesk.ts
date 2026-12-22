@@ -39,10 +39,11 @@ export type AgentRefusal =
   | Extract<AgentLaunchVerdict, { state: "unverified" | "mismatch" }>
   | { state: "unsupported" | "authRequired" | "timeout" | "failed"; reason: string };
 
-/** 만들기 직전 확인을 지난 실행 — command 는 원래 명령(매니페스트에 남는다), exe 는 조회와 PTY 가 같이 쓰는 실행 파일. */
+/** 만들기 직전 확인을 지난 실행 — command 는 원래 명령(매니페스트에 남는다), launch 는 이번에 띄우는 배열(판독용 인자까지), exe 는 조회와 PTY 가 같이 쓰는 실행 파일. */
 export interface AgentLaunch {
   exe: string;
   command: string[];
+  launch: string[];
   wanted: AgentLaunchRequest;
   adapter: AgentLaunchAdapter;
   modes: readonly AgentMode[];
@@ -135,7 +136,8 @@ export class AgentDesk {
     if (popup && options && JSON.stringify(agentLaunchArgv(program.command, popup.modes, popup.models, wanted)) !== JSON.stringify(argv)) {
       return { state: "changed", field: "model" };
     }
-    return { exe: program.path, command: argv.argv, wanted, adapter, modes, models };
+    const launch = [...argv.argv, ...(mode === MODE_MINE ? [] : adapter.display ?? [])];
+    return { exe: program.path, command: argv.argv, launch, wanted, adapter, modes, models };
   }
 
   /**

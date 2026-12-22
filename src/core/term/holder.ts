@@ -879,7 +879,7 @@ class Holder {
       }
       const entry: ManifestEntry = { name, cwd, command: launch.command, createdAt: new Date().toISOString(),
         ...(request.project !== undefined ? { project: request.project } : {}), kind: "user" };
-      const started = await this.startHeld(entry, env, request.cols, request.rows, this.newOwner(connection), { launch: launch.command, beforeSpawn: guard }, held);
+      const started = await this.startHeld(entry, env, request.cols, request.rows, this.newOwner(connection), { launch: launch.launch, beforeSpawn: guard }, held);
       if (!("session" in started)) return started;
       this.recordStarted(entry, started.session);
       return started;

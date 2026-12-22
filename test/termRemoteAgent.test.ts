@@ -21,7 +21,7 @@ const PC_ID = "6f2c1d3e-0000-4000-8000-000000000001";
 const PROJECT = "0a1b2c3d-4e5f-4607-8899-aabbccddeeff";
 const ADVERT = {
   "claude-code": { modes: ["mine"], advanced: false },
-  codex: { modes: ["mine"], advanced: true },
+  codex: { modes: ["mine", "readOnly", "workspace", "fullAccess"], advanced: true },
   antigravity: { modes: ["mine", "plan", "acceptEdits"], advanced: true },
 };
 type Data = Record<string, any>;
@@ -162,11 +162,11 @@ describe.runIf(VERIFIED)("기본 Agent 다리 — 조회와 만들기", () => {
     const other = await web.connect();
     const createId = randomUUID();
     const inProject = project ? { projectUuid: project } : {};
-    const query = await tab.agentOptions({ createId, agent: "codex", ...inProject });
+    const query = await tab.agentOptions({ createId, agent: "codex", mode: "readOnly", ...inProject });
     const options = await answered(tab, query);
     expect(options.outer).toMatchObject({ ok: true });
-    expect(options.sealed).toMatchObject({ opId: query.opId, kind: "agentOptions", ok: true, result: { agent: "codex", createId, state: "ready",
-      modes: [{ id: "mine", args: [] }] } });
+    expect(options.sealed).toMatchObject({ opId: query.opId, kind: "agentOptions", ok: true, result: { agent: "codex", createId, state: "ready" } });
+    expect(options.sealed.result.modes.map((mode: Data) => mode.id)).toEqual(ADVERT.codex.modes);
     expect(options.sealed.result.models[0]).toEqual({ id: "m-one", label: "M-ONE", choices: expect.arrayContaining([{ args: ["-m", "m-one"] },
       { effort: "low", args: ["-m", "m-one", "-c", "model_reasoning_effort=low"] }]) });
     // 답은 그 채널·그 opId·그 프로젝트로만 열린다.
@@ -176,16 +176,16 @@ describe.runIf(VERIFIED)("기본 Agent 다리 — 조회와 만들기", () => {
     // 조회만 했으면 방금 만든 빈 폴더는 치운다.
     await until(() => folders(project).length === 0, "query folder gone");
 
-    const crud = await tab.agentCreate({ opId: createId, name: "review", agent: "codex", ...inProject,
+    const crud = await tab.agentCreate({ opId: createId, name: "review", agent: "codex", mode: "readOnly", ...inProject,
       selection: { context: options.sealed.result.context, model: "m-one", effort: "low" } });
     const made = await answered(tab, crud);
     expect(made.outer).toMatchObject({ ok: true });
     expect(made.sealed).toEqual({ opId: createId, kind: "agentCreate", session: "review", instance: expect.stringMatching(/^[0-9a-f-]{36}$/), ok: true,
-      result: { state: "verified", actual: { model: "m-one", effort: "low" } } });
+      result: { state: "verified", actual: { model: "m-one", effort: "low", mode: "readOnly" } } });
     expect(folders(project)).toEqual([createId]);
     const row = (await sessions() as unknown as Data[]).find((item) => item.name === "review")!;
     expect(row).toMatchObject({ instance: made.sealed.instance, kind: "user", owner: { userId: USER_ID, subject: "person" },
-      command: ["codex", "-m", "m-one", "-c", "model_reasoning_effort=low"], ...(project ? { project } : {}) });
+      command: ["codex", "-s", "read-only", "-a", "on-request", "-m", "m-one", "-c", "model_reasoning_effort=low"], ...(project ? { project } : {}) });
     expect(String(row.cwd).endsWith(createId)).toBe(true);
     expect(log().filter((line) => line.event === "pc_notify" && line.kind === "command")).toHaveLength(1);
     await until(() => fake.listedNames().includes("review"), "listed");

@@ -306,7 +306,10 @@ const NOTICE = `[Mail] 3 messages. Run mail_exchange take ${NOTICE_ID}`;
 export interface NoticeShot extends Shot { expected: "blank" | "unknown"; sight: "alone" | "absent" | "unreadable" }
 const picked = (cols: number, text: string): string => `${ESC}[1;7m${text.padEnd(cols)}${OFF}`;
 
-export const CODEX_NO_WARNINGS_1222: readonly NoticeShot[] = [80, 105].flatMap((cols) => ([["status line", [`  ${fg("#f6e2b7")}model-y high${OFF} · /work`]], ["status line off", []]] as const).flatMap(([status, rows]) => {
+export const CODEX_NO_WARNINGS_1222: readonly NoticeShot[] = [80, 105].flatMap((cols) => ([["status line", [`  ${fg("#f6e2b7")}model-y high${OFF} · /work`]],
+  // KAN-2042 — 고른 권한을 확인하는 실행의 상태줄(12-22 실측 0.178.0). 웹 세션 폴더가 길어 세 줄로 접힌다.
+  ["permission status line", [`  ${fg("#f6e2b7")}model-y high${OFF} · Read Only · Ask for approval · /work/projects/`, "  00000000-0000-0000-0000-000000000000/sessions/", "  00000000-0000-0000-0000-000000000000"]],
+  ["status line off", []]] as const).flatMap(([status, rows]) => {
   const left = rows.length > 0 ? "" : "100% context left";
   const typed = [...rows, left === "" ? "" : codexOff(cols, false, left, left.length)];
   const idle = [...rows, left === "" ? `  ${BOLD}←${OFF} for agents · ${BOLD}?${OFF} for shortcuts` : codexOff(cols, true, left, left.length)];

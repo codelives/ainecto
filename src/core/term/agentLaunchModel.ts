@@ -101,6 +101,10 @@ export interface AgentLaunchAdapter {
   /** 후보 조회(부수효과 — 외부 프로그램). 대화·이력·설정 파일을 만들지 않는 읽기만. 기한·취소·로그는 run 이 정한다. */
   query(program: AgentProgram, run: AgentLaunchRun): Promise<AgentOptions>;
   readonly readActual: AgentActualReader;
+  /**
+   * 고른 권한을 첫 화면에 그리게 하는 인자 — 권한을 골랐을 때 이번 실행에만 덧붙인다. 원래 명령(매니페스트·restore)과 웹 미리보기에는 없다. 없으면 그 앱이 늘 그린다.
+   */
+  readonly display?: readonly string[];
   /** 첫 입력 전에 화면에서 읽히는 칸 — 여기 없는 칸을 고르면 띄우지 않고 unverified 다. */
   readonly reads: readonly (keyof AgentActual)[];
   /** 신뢰한 적 없는 폴더에서도 읽히는가 — 웹의 새 세션 폴더는 늘 그렇다. 아니면 권한을 광고하지 않는다(설계 4.3-5 «사람의 입력이 먼저 필요한 조합»). */

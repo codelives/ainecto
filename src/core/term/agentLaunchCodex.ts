@@ -14,20 +14,32 @@ import { stoppedOptions, superviseChild, type ChildIo } from "./agentLaunchRun";
 interface CodexMode extends AgentMode {
   /** 정책(allowedSandboxModes · allowedApprovalPolicies)과 대조할 값. 없으면 정책이 있을 때 확인할 수 없어 뺀다. */
   policy?: { sandbox: string; approval: string };
+  /** 이 권한일 때 {@link CODEX_DISPLAY} 상태줄에 그려지는 «권한»·«승인» 글(실측 0.178.0). 없으면 화면으로 이 권한이라고 확인할 수 없어 알리지 않는다. */
+  shown?: readonly [permissions: string, approval: string];
 }
 
 const NETWORK = ["-c", "sandbox_workspace_write.network_access=true"] as const;
 
 const CODEX_MODES: readonly CodexMode[] = [
   { id: MODE_MINE, args: [] },
-  { id: "readOnly", args: ["-s", "read-only", "-a", "on-request"], policy: { sandbox: "read-only", approval: "on-request" } },
-  { id: "workspace", args: ["-s", "workspace-write", "-a", "on-request"], policy: { sandbox: "workspace-write", approval: "on-request" } },
+  { id: "readOnly", args: ["-s", "read-only", "-a", "on-request"], policy: { sandbox: "read-only", approval: "on-request" },
+    shown: ["Read Only", "Ask for approval"] },
+  { id: "workspace", args: ["-s", "workspace-write", "-a", "on-request"], policy: { sandbox: "workspace-write", approval: "on-request" },
+    shown: ["Workspace", "Ask for approval"] },
+  // 네트워크를 연 두 권한은 «Custom permissions» 로만 그려진다 — 사용자 설정이 만든 다른 권한과 가를 수 없어 shown 이 없다.
   { id: "network", args: ["-s", "workspace-write", "-a", "on-request", ...NETWORK], notes: ["otherTerminal"],
     policy: { sandbox: "workspace-write", approval: "on-request" } },
   // AI 검토 — 승인 경로가 자동 검토(approvals_reviewer)라 정책의 승인 목록과 대조할 값이 없다.
   { id: "approveForMe", args: ["--approve-for-me", ...NETWORK], notes: ["otherTerminal", "reviewUsage"] },
-  { id: "fullAccess", args: ["-s", "danger-full-access", "-a", "never"], danger: true, policy: { sandbox: "danger-full-access", approval: "never" } },
+  { id: "fullAccess", args: ["-s", "danger-full-access", "-a", "never"], danger: true, policy: { sandbox: "danger-full-access", approval: "never" },
+    shown: ["Full Access", "never"] },
 ];
+
+/**
+ * 고른 권한을 첫 화면에서 읽으려고 이번 실행에만 붙이는 상태줄(Ryan 12-22 결정) — 사용자 config.toml 은 쓰지 않는다. 권한·승인을 폴더 앞에 둔다: 웹 세션 폴더는 길어서
+ * (100자 안팎) 80칸이면 폴더가 다음 줄로 넘어간다.
+ */
+const CODEX_DISPLAY = ["-c", 'tui.status_line=["model-with-reasoning","permissions","approval-mode","current-dir"]'] as const;
 
 /**
  * configRequirements/read 의 requirements → 허용되는 권한(순수). 요구가 없으면(null) 전부.
@@ -167,33 +179,50 @@ function start(io: ChildIo, cwd: string): { line(line: string): void; done: Prom
  * 첫 입력 전 판독(순수) — TUI 입력 칸 아래 상태줄 «<표시명> <단계> · <폴더>»(실측 0.178.0: 기본 «GPT-6.3-Astra high · ~/…» ·
  * `-m gpt-6.1-sol -c model_reasoning_effort=low` 이면 «GPT-6.1-Sol low · ~/…»). 표시명은 이번 조회의 displayName(=label)과 가장 긴 일치로 잇는다
  * (공백 든 표시명 포함 · 같은 표시명 둘이면 못 읽음). ★단계 자리의 낱말이 그 모델의 단계에 없으면 아직 읽지 않은 것이다 — 서버 설정이 오기 전
- * 0.1초쯤 실행 인자의 모델과 «default» 를 먼저 그린다(실측 0.178.0). ★권한(샌드박스·승인)은 화면·로그 어디에도 첫 입력 전에 나오지 않아 읽지 않는다.
+ * 0.1초쯤 실행 인자의 모델과 «default» 를 먼저 그린다(실측 0.178.0). 권한은 {@link CODEX_DISPLAY} 를 붙인 실행에서만 나온다({@link shownMode}) — 권한만
+ * 골랐으면 후보 모델이 없어 권한만 읽는다.
  */
 export const codexReadActual: AgentActualReader = (screen, { models }) => {
-  for (const line of screenLinesFromBottom(screen)) {
+  const lines = screenLinesFromBottom(screen);
+  for (const [index, line] of lines.entries()) {
     const text = line.trimStart();
+    const mode = shownMode(text, lines[index + 1]);
     const matches = models.filter((model) => text.startsWith(`${model.label} `));
-    if (matches.length === 0) continue;
+    if (matches.length === 0) {
+      if (mode) return { mode };
+      continue;
+    }
     const longest = Math.max(...matches.map((model) => model.label.length));
     const best = matches.filter((model) => model.label.length === longest);
     const rest = /^(?:(\S+) )?· /.exec(text.slice(longest + 1));
     if (!rest) continue;
-    if (best.length !== 1) return {};
+    if (best.length !== 1) return mode ? { mode } : {};
     const efforts = best[0]!.choices.flatMap((choice) => choice.effort ?? []);
     if (rest[1] && efforts.length > 0 && !efforts.includes(rest[1])) return undefined;
-    return { model: best[0]!.id, ...(rest[1] ? { effort: rest[1] } : {}) };
+    return { model: best[0]!.id, ...(rest[1] ? { effort: rest[1] } : {}), ...(mode ? { mode } : {}) };
   }
   return undefined;
 };
 
+/**
+ * 상태줄 «<모델 단계> · <권한> · <승인> · <폴더>» 의 권한 id(순수) — ★입력 칸 아래 선 바로 밑 줄만 본다(넘어온 폴더 줄의 글을 권한으로 읽지 않는다).
+ * 두 칸이 아는 짝과 글자까지 같고 뒤에 구분점이 있을 때만 — 좁은 폭에서 넘어가거나 잘린 칸, 아직 «Permissions unknown», 사용자 설정 권한은 읽지 못한 것이다.
+ */
+function shownMode(text: string, above: string | undefined): string | undefined {
+  if (!/^─+$/.test(above?.trim() ?? "")) return undefined;
+  const [, permissions, approval, ...rest] = `${text.trimEnd()} `.split(" · ");
+  return rest.length === 0 ? undefined : CODEX_MODES.find(({ shown }) => shown?.[0] === permissions && shown?.[1] === approval)?.id;
+}
+
 export const codexLaunchAdapter: AgentLaunchAdapter = {
   agent: "codex",
-  modes: codexModesAllowedBy(null),
+  modes: codexModesAllowedBy(null).filter(({ id }) => id === MODE_MINE || CODEX_MODES.some((mode) => mode.id === id && mode.shown)),
+  display: CODEX_DISPLAY,
   async query(program, run) {
     const result = await superviseChild(run, program.path, ["app-server"], (io) => start(io, run.cwd));
     return result.ok ? result.value : stoppedOptions(result.stopped);
   },
   readActual: codexReadActual,
-  reads: ["model", "effort"],
+  reads: ["model", "effort", "mode"],
   readsBeforeTrust: true,
 };
