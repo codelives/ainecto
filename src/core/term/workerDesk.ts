@@ -87,6 +87,10 @@ export class WorkerDesk {
   private readonly attempts = new Map<string, Attempt>();
   /** 띄운 작업자 — 실제 끝 콜백까지(kill 을 받아 표에서 빠져도 stopping 으로 남는다). */
   private readonly workers = new Map<string, TermSession>();
+  /** 결과를 보고한 작업자 → 그때까지 받은 다른 입력의 누계 — 그 뒤 사람이 입력했으면 사람이 쓰는 세션이라 저절로 닫지 않는다({@link finished}). */
+  private readonly reported = new Map<string, number>();
+  /** 이어 열 수 있는 작업자(Claude) → 띄운 요청(과제 원문 없음)과 대화 번호 — 닫힌 뒤 후속 일이 오면 같은 대화로 다시 연다({@link continueTask}). */
+  private readonly launches = new Map<string, { request: Omit<Worker, "brief" | "after">; conversation: string }>();
   /** 세션 인스턴스 → 등록된 우편 도구 자식(pid·생성 시각). 도구 호출은 이 자식에서만 받는다. */
   private readonly tools = new Map<string, Set<string>>();
 
@@ -103,8 +107,11 @@ export class WorkerDesk {
     return attempt && this.host.live(attempt.parentInstance) ? { parentInstance: attempt.parentInstance } : {};
   }
 
-  /** 작업자 생성 + 첫 제출(설계 «7.2») — 예약·등록·준비·제출을 한 요청으로. 프로세스를 만든 뒤의 전달 실패는 시도 기록으로 돌려준다. */
-  async start(request: Worker, context: DeskContext): Promise<Record<string, unknown>> {
+  /**
+   * 작업자 생성 + 첫 제출(설계 «7.2») — 예약·등록·준비·제출을 한 요청으로. 프로세스를 만든 뒤의 전달 실패는 시도 기록으로 돌려준다.
+   * resume = 닫힌 Claude 작업자의 대화 번호 — 그 대화를 이어 연다.
+   */
+  async start(request: Worker, context: DeskContext, resume?: string): Promise<Record<string, unknown>> {
     assertSessionName(request.name);
     checkWorkerBrief(request.brief);
     const main = await this.host.caller(context.caller);
@@ -126,7 +133,8 @@ export class WorkerDesk {
     { nameTaken: this.host.nameTaken(request.name), ...(previous ? { previous, previousExited: !this.workers.has(previous.workerInstance), openDecisions } : {}) }));
     this.tasks.set(request.taskId, reserved);
     this.host.claimName(request.name);
-    const plan = withMailTool(planWorkerLaunch(request.tool), request.tool, mail);
+    const conversation = request.tool === "claude" ? resume ?? randomUUID() : undefined;
+    const plan = withMailTool(planWorkerLaunch(request.tool, conversation === undefined ? undefined : { id: conversation, resume: resume !== undefined }), request.tool, mail);
     let worker: TermSession;
     try {
       worker = await this.host.spawnWorker(main, { name: request.name, cwd, tool: request.tool, launch: plan.argv, rules: plan.rules, mail: plan.mail,
@@ -144,6 +152,7 @@ export class WorkerDesk {
       this.host.releaseName(request.name);
     }
     this.workers.set(worker.instance, worker);
+    worker.keepOpen = request.keepOpen === true;
     const assigned = assignTask(this.tasks.get(request.taskId), context.requestId, { taskId: request.taskId, attemptId,
       parentInstance: request.parentInstance, workerInstance: worker.instance, tool: request.tool }, request.brief);
     if (!assigned.ok) {
@@ -152,12 +161,22 @@ export class WorkerDesk {
     }
     this.tasks.set(request.taskId, assigned.value.slot);
     this.attempts.set(attemptId, assigned.value.attempt);
-    if (request.after !== undefined) this.forgetReplaced(request.after);
+    if (previous) {
+      this.launches.delete(previous.workerInstance);
+      this.forgetReplaced(previous.attemptId);
+    }
+    if (conversation !== undefined) {
+      const { brief: _brief, after: _after, ...launched } = request;
+      this.launches.set(worker.instance, { request: launched, conversation });
+    }
     this.host.changed();
     return this.dispatched(await this.dispatch(attemptId, worker, main, context), worker);
   }
 
-  /** 살아 있는 담당자에게 재개(설계 «3.3») — 종결한 현재 시도에서 같은 작업자로 새 시도 하나와 첫 제출 한 건. */
+  /**
+   * 같은 담당자에게 재개(설계 «3.3») — 종결한 현재 시도에서 같은 작업자로 새 시도 하나와 첫 제출 한 건. 결과를 보고하고 닫힌 작업자면 이어 열 수 있을 때(Claude)
+   * 같은 이름·폴더·대화로 다시 열고(대체 --after 와 같은 길), 아니면 새 작업자를 열라고 거절한다.
+   */
   async continueTask(request: Extract<TermWorkerRequestBody, { op: "worker-continue" }>, context: DeskContext): Promise<Record<string, unknown>> {
     checkWorkerBrief(request.brief);
     const main = await this.host.caller(context.caller);
@@ -166,6 +185,13 @@ export class WorkerDesk {
     this.assertMain(main, previous.parentInstance);
     this.assertCurrent(context);
     const worker = this.host.live(previous.workerInstance);
+    if (!worker && this.workers.has(previous.workerInstance)) throw new TermError("TERM_TASK_BUSY", "That worker session is still closing; nothing was sent. Run this again.");
+    const reported = previous.stage === "settled" && previous.finding.kind === "done";
+    const closed = worker || !reported ? undefined : this.launches.get(previous.workerInstance);
+    if (closed) {
+      const reopened = await this.start({ ...closed.request, after: previous.attemptId, brief: request.brief }, context, closed.conversation);
+      return { ...reopened, previousAttemptId: previous.attemptId };
+    }
     const attemptId = randomUUID();
     buildWorkerInput({ parentInstance: previous.parentInstance, taskId: previous.taskId, attemptId }, request.brief);
     const next = take(continueTask(this.tasks.get(request.taskId), previous, { parentInstance: main.instance, attemptId, brief: request.brief,
@@ -266,6 +292,7 @@ export class WorkerDesk {
       if (!notice) throw new TermError("TERM_INTERNAL", "The result was not prepared; nothing was stored.");
       const finding = { kind: "done" as const, outcome: request.outcome, data: parseResultBody(request.body) };
       this.attempts.set(current.attemptId, take(reduceAttempt(current, { kind: "result", finding, notice })));
+      this.reported.set(sender.instance, sender.others());
     });
   }
 
@@ -342,6 +369,19 @@ export class WorkerDesk {
     return dispatch === "submitted" || dispatch === "partial" || dispatch === "unknown";
   }
 
+  /**
+   * 이 세션의 변화로 저절로 닫을 후보(autoClose) — 작업자면 자기 자신, 총괄이면 그 작업자들. 결과(done)를 보고했고 · 총괄이 그 결과를 확인(ack)한 뒤 자기 턴까지 끝냈고
+   * (후속 일을 줄 틈 — 유예 시간을 두지 않는 까닭) · 남기라고 하지 않았고 · 보고 뒤 사람이 입력하지 않았고 · 안 읽은 우편이 없다. 조용한지는 세션이 정한다.
+   */
+  finished(session: TermSession): TermSession[] {
+    if (session.role === "main" && !session.turnEnded()) return [];
+    return (session.role === "main" ? [...this.reported.keys()] : [session.instance]).flatMap((instance) => this.host.live(instance) ?? []).filter((worker) => {
+      if (worker.keepOpen || this.reported.get(worker.instance) !== worker.others() || worker.mailbox.status().pending > 0) return false;
+      const attempt = this.currentOf(worker.instance);
+      return attempt?.stage === "settled" && attempt.notice.delivery === "cleared" && this.host.live(attempt.parentInstance)?.turnEnded() === true;
+    });
+  }
+
   /** 지금 알릴 묶음 — 깨움 사유가 있을 때만, 진행까지 수신 순서로. 작업자에게는 현재 시도의 글만. */
   wakeBatch(session: TermSession): WakeCandidate[] {
     const current = session.role === "sub" ? this.currentOf(session.instance) : undefined;
@@ -405,6 +445,7 @@ export class WorkerDesk {
     const instance = session.instance;
     this.workers.delete(instance);
     this.tools.delete(instance);
+    this.reported.delete(instance);
     for (const attempt of [...this.attempts.values()]) {
       if (attempt.workerInstance !== instance || attempt.stage !== "running") continue;
       const main = this.host.live(attempt.parentInstance);
@@ -436,7 +477,9 @@ export class WorkerDesk {
       else this.tasks.delete(taskId);
     }
     for (const [attemptId, attempt] of [...this.attempts]) {
-      if (attempt.parentInstance === main) this.attempts.delete(attemptId);
+      if (attempt.parentInstance !== main) continue;
+      this.attempts.delete(attemptId);
+      this.launches.delete(attempt.workerInstance);
     }
   }
 
@@ -482,7 +525,7 @@ export class WorkerDesk {
       if (!attempt || attempt.parentInstance !== main.instance) return [];
       const worker = this.host.live(attempt.workerInstance);
       return [{ taskId, attemptId: attempt.attemptId, workerInstance: attempt.workerInstance, tool: attempt.tool, stage: attempt.stage, version: attempt.version,
-        workerState: this.workerState(attempt.workerInstance), dispatch: this.dispatchView(attempt), ...(worker ? { mailTool: this.mailTool(worker) } : {}) }];
+        workerState: this.workerState(attempt.workerInstance), dispatch: this.dispatchView(attempt), ...(worker ? { mailTool: this.mailTool(worker) } : {}), ...(worker?.keepOpen ? { keepOpen: true } : {}) }];
     });
     return { decisionCount: main.mailbox.decisions().length, deferredCount: deferred.length, tasks, deferredAttemptIds: deferred };
   }

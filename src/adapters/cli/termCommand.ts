@@ -8,7 +8,7 @@ import { FULL_TERMINAL_RESET } from "../../core/term/screen";
 import { noSession, TermError } from "../../core/term/errors";
 import { KEY_NAMES } from "../../core/term/keys";
 import { isUuid, termPaths, type TermPaths } from "../../core/term/paths";
-import { agyMainReady, delegationRefusal, outdatedHolder, outdatedHolderText, supportsRulesIntent, supportsWorkerV2 } from "../../core/term/holderTalk";
+import { agyMainReady, delegationRefusal, outdatedHolder, outdatedHolderText, relays, supportsRulesIntent, supportsWorkerV2 } from "../../core/term/holderTalk";
 import { listedSessions, type TermRequestBody } from "../../core/term/protocol";
 import { checkWorkerBrief, renderTermRules, TERM_RULES_VERSION } from "../../core/term/termRules";
 import { lookupTarget } from "../../core/term/target";
@@ -32,8 +32,10 @@ export const TERM_HELP_LINES: readonly string[] = [
   "      (it does not remove rules Claude saved earlier). Any other resume form (-c, -r, --continue, extra arguments) opens as it is.",
   "      To turn a running session into a coordinator, run `term kill` and then this from another session or terminal — a session cannot do it to itself:",
   "      ending it also ends the command that would start it again",
-  "  ainecto term new <name> --parent <coordinatorUUID> --task <taskUUID> [--after <attemptUUID>] [--cwd DIR] -- claude|codex|agy   (inside a coordinator) start a worker;",
+  "  ainecto term new <name> --parent <coordinatorUUID> --task <taskUUID> [--after <attemptUUID>] [--keep-open] [--cwd DIR] -- claude|codex|agy   (inside a coordinator) start a worker;",
   "      the task comes from standard input and is typed in once with the worker rules — it is not retried; check `term mail status --attempt <attemptUUID>`",
+  "      a worker closes on its own once it has reported, the coordinator has handled the report and nobody is using it; --keep-open keeps it open",
+  "  ainecto term keep-open <uuid|name>                        keep a worker that is already running open after it reports",
   "  ainecto term rules show --role main|sub [--json]          the fixed coordinator or worker rules (no daemon needed)",
   "  ainecto term ls [--json]                                  list sessions (name · uuid · kind …)",
   "  ainecto term send <uuid|name> [--paste] [--] <text>       type text (no Enter; --paste wraps it as a bracketed paste when the app asked for it)",
@@ -100,6 +102,16 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       const data = await onSession(paths, ref, { op: "kill", ...target });
       return print(input, data, `Killed ${target.name}.`);
     }
+    case "keep-open": {
+      const ref = singleName(splitArgs(rest, {}).positionals, "term keep-open <uuid|name>");
+      const target = await lookupTarget(paths, ref);
+      const found = await daemonCaps(paths);
+      if (found.daemon && !(found.caps && relays(found.caps, "keep-open"))) {
+        throw new TermError("TERM_BAD_REQUEST", "The running term service does not close workers on its own, so there is nothing to keep open; nothing was changed.");
+      }
+      const data = await onSession(paths, ref, { op: "keep-open", ...target });
+      return print(input, data, `${target.name} stays open after it reports. Close it with: ainecto term kill ${target.name}`);
+    }
     case "kill-server": {
       // ★끌 holder 의 uuid 를 기능 묻기로 받아 싣는다(설계 3-4) — 옛 구조 데몬(첫 전환 전)은 칸 없이 그대로.
       const found = await daemonCaps(paths);
@@ -128,7 +140,7 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       throw new CliCommandError("MOVED", "`ainecto term remote` is now part of the PC connection: run `ainecto` (it lists every term session "
         + "of this PC in AiNecto on the web). Allow terminals from the web with `ainecto remote on`.");
     default:
-      throw usage(`term new|ls|send|key|read|wait|attach|kill|kill-server|restore|mail — see ainecto --help`);
+      throw usage(`term new|ls|send|key|read|wait|attach|kill|keep-open|kill-server|restore|mail — see ainecto --help`);
   }
 }
 
@@ -144,7 +156,8 @@ function rulesShow(argv: string[], input: TermCommandInput): number {
 }
 
 async function newSession(paths: TermPaths, argv: string[], input: TermCommandInput): Promise<number> {
-  const args = splitArgs(argv, { cwd: "string", project: "string", "no-rules": "boolean", parent: "string", task: "string", after: "string" });
+  const args = splitArgs(argv, { cwd: "string", project: "string", "no-rules": "boolean", parent: "string", task: "string", after: "string",
+    "keep-open": "boolean" });
   const name = singleName(args.positionals, "term new <name> [--cwd DIR] [--project UUID] [--no-rules] [-- command args…]");
   const project = typeof args.flags.project === "string" ? projectFlag(args.flags.project) : undefined;
   const tty = input.io.stdout.isTTY ? { cols: input.io.stdout.columns, rows: input.io.stdout.rows } : {};
@@ -209,7 +222,9 @@ async function newWorker(paths: TermPaths, request: { name: string; kind: Extrac
       }
       return { op: "worker-start", holder: caps.holder, parentInstance: kind.parent, taskId: kind.task, name: request.name, tool: kind.tool, brief,
         ...(typeof request.cwd === "string" ? { cwd: resolve(request.cwd) } : {}), ...(request.project ? { project: request.project } : {}),
-        ...(kind.after !== undefined ? { after: kind.after } : {}), ...request.tty };
+        ...(kind.after !== undefined ? { after: kind.after } : {}), ...request.tty,
+        // 이 칸을 모르는 holder 는 작업자를 스스로 닫지 않는다 — 싣지 않아도 남는다.
+        ...(kind.keepOpen && caps.talk["worker-start"]?.includes("keepOpen") ? { keepOpen: true as const } : {}) };
     });
   } catch (error) {
     if (error instanceof TermError && resultUnknown(error.code)) {

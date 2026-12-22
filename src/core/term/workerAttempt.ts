@@ -114,7 +114,10 @@ export function continueTask(slot: TaskSlot | undefined, previous: Attempt,
   request: { parentInstance: string; attemptId: string; brief: string; workerAlive: boolean; openDecisions: number }): Verdict<{ slot: TaskSlot; attempt: Attempt }> {
   const refused = followUp(slot, previous, { parentInstance: request.parentInstance, attemptId: previous.attemptId, openDecisions: request.openDecisions });
   if (refused) return refused;
-  if (!request.workerAlive) return refuse("TERM_ATTEMPT_STALE", "The worker has ended; replace it with --after instead.");
+  if (!request.workerAlive) {
+    return refuse("TERM_ATTEMPT_STALE", "That worker session is closed; open a new one for this task with ainecto term new --parent <yourUUID> --task <taskUUID> "
+      + "--after <this attempt> instead.");
+  }
   const { taskId, parentInstance, workerInstance, tool } = previous;
   return { ok: true, value: { slot: { kind: "assigned", attemptId: request.attemptId },
     attempt: opening({ taskId, attemptId: request.attemptId, parentInstance, workerInstance, tool }, request.brief) } };

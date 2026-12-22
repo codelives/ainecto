@@ -60,6 +60,9 @@ export type DaemonLogRecord =
   | { event: "mail_notice"; name: string; noticeId: string; state: NoticeOutcome["state"]; code?: string }
   | { event: "mail_notice_missed"; name: string; told: boolean }
   | { event: "mail_notice_error"; name: string; message: string }
+  /** 끝난 작업자를 저절로 닫았다(autoClose) · 그 확인이 던졌다. */
+  | { event: "worker_closed"; name: string; instance: string }
+  | { event: "worker_close_error"; name: string; message: string }
   | { event: "agy_rules_error"; name: string; message: string }
   | { event: "session_exit"; name: string; pid: number; exitCode: number; signal: number; kept: boolean }
   /** 웹 목록 아이콘용 전경 읽기 실패(그 줄은 tool null — 목록은 그대로). */

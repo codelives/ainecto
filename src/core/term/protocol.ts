@@ -149,6 +149,8 @@ export type TermRequestBody =
   | { op: "set-size"; name: string; cols: number; rows: number; instance?: string }
   /** 보이는 이름 — 데몬 이름(세션 열쇠·AINECTO_TERM_SESSION)은 그대로(KAN-738 결재 «가»). 매니페스트에 남아 restore 가 되살린다. */
   | { op: "label"; name: string; label: string; instance?: string }
+  /** 끝난 작업자를 저절로 닫지 않는다 — 작업자 세션에만. */
+  | { op: "keep-open"; name: string; instance?: string }
   /** 이 연결에 세션 목록 변화(생김·끝·label)를 {@code sessions} 이벤트로 알린다 — 원격 다리가 목록을 올릴 때를 안다. */
   | { op: "watch-sessions" }
   /**
@@ -238,7 +240,7 @@ export type TermWorkerRequestBody =
   | { op: "rules-new"; holder: string; name: string; cwd: string; tool: TermAgentTool; env: Record<string, string>; cols?: number; rows?: number;
       project?: string; caller?: LineageEntry[]; deadline?: number; intent?: RulesIntent }
   | { op: "worker-start"; holder: string; parentInstance: string; taskId: string; name: string; tool: TermAgentTool; brief: string; cwd?: string;
-      project?: string; after?: string; cols?: number; rows?: number; caller?: LineageEntry[]; deadline?: number }
+      project?: string; after?: string; cols?: number; rows?: number; keepOpen?: true; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-continue"; holder: string; taskId: string; attemptId: string; brief: string; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-dispatch"; holder: string; attemptId: string; version: number; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-status"; holder: string; query: WorkerQuery; caller?: LineageEntry[]; owner?: OwnerProof; deadline?: number }
@@ -440,6 +442,8 @@ export function parseClientMessage(line: string): TermClientMessage {
       }
       return { id, op, name: stringField(record, "name"), label, ...optionalInstance(record) };
     }
+    case "keep-open":
+      return { id, op, name: stringField(record, "name"), ...optionalInstance(record) };
     case "send":
       return { id, op, name: stringField(record, "name"), text: stringField(record, "text"), paste: record.paste === true, ...optionalInstance(record),
         ...optionalDeadline(record), ...optionalCheck(record) };
@@ -850,7 +854,7 @@ function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWo
     case "worker-start":
       return { op, ...common, parentInstance: uuidField(record, "parentInstance"), taskId: uuidField(record, "taskId"), name: nonEmptyField(record, "name"),
         tool: toolField(record), brief: stringField(record, "brief"), ...optional("cwd", nonEmptyField), ...optional("project", projectField),
-        ...optional("after", uuidField), ...optional("cols", sizeField), ...optional("rows", sizeField) };
+        ...optional("after", uuidField), ...optional("cols", sizeField), ...optional("rows", sizeField), ...(record.keepOpen === true ? { keepOpen: true as const } : {}) };
     case "worker-continue":
       return { op, ...common, taskId: uuidField(record, "taskId"), attemptId: uuidField(record, "attemptId"), brief: stringField(record, "brief") };
     case "worker-dispatch":

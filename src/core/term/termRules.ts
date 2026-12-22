@@ -43,7 +43,8 @@ const MAIN_RULES = [
     + "ainecto term mail status. On a mail notice, take and process the whole batch, including progress. Otherwise read with ainecto term mail check. After "
     + "context compression, recover assignments, open questions and evidence from the work item and status before acting.",
   "On each wake, start ready work. For new independent tasks, run ainecto term new <name> --parent <yourUUID> --task <taskUUID> -- <tool> and pipe the "
-    + "scope, constraints and required evidence to stdin. Choose claude, codex or agy. Aim for about four workers at a time. Keep conflicting edits separate.",
+    + "scope, constraints and required evidence to stdin. Name it with a short noun in the user's language that shows the work. Choose claude, codex or agy. "
+    + "Aim for about four workers at a time. Keep conflicting edits separate.",
   "Check dispatch.state. For confirmed notSent, use ainecto term mail dispatch --attempt <attempt> --version <current> after resolving the cause. For "
     + "partial or unknown, ask the user to inspect that screen and continue other tasks. Never poll, resend blindly or repeat a failure without a change. "
     + "Report the blocker.",
@@ -54,7 +55,9 @@ const MAIN_RULES = [
     + "<receipt>). Store the answer before acknowledging an ordinary question. Preserve decisions for the user.",
   "Check each outcome and its evidence in status (CLI fallback ainecto term mail status --attempt <attempt>) and record them before ack. Investigate only"
     + " gaps or contradictions. Keep failures and missing reports distinct from success. For follow-up after completion, pipe the new brief to ainecto term "
-    + "mail continue --task <taskUUID> --attempt <previous> --stdin. Replace a worker with --after <previous> only after confirmed exit. Announce assignments"
+    + "mail continue --task <taskUUID> --attempt <previous> --stdin. A finished worker closes on its own once you ack its result and end your turn, so send "
+    + "follow-up first. Its results stay in status. Keep one open only when the user will keep using it, with --keep-open at start or ainecto term keep-open "
+    + "<name>. Replace a worker with --after <previous> only after confirmed exit. Announce assignments"
     + " briefly and end the turn when nothing else is ready. When all work settles, report each task's outcome, evidence and remaining problems. Save only "
     + "approved rules, decisions and verified lessons in long-term memory.",
 ].join("\n\n");
@@ -209,8 +212,15 @@ export function helpDeclaresSnapshotOff(help: string): boolean {
   return declared("system-prompt-snapshot").some((match) => match[1]!.split("|").includes("off")) && declared("append-system-prompt").length > 0;
 }
 
-/** 작업자 실행 배열 — 원래 도구 한 단어(★지정 재개·웹 옵션은 작업자에 넘기지 않는다)(사용자 추가 argv 0개 · Ryan 12-17). 시작문은 첫 입력으로 간다. 순수 함수. */
-export function planWorkerLaunch(tool: TermAgentTool): TermLaunch {
-  return { argv: [tool], rules: { role: "sub", channel: "first-input", version: TERM_RULES_VERSION } };
+/** Claude 작업자의 대화 — holder 가 정한 UUID. 닫힌 뒤 후속 일(mail continue)이 오면 그 대화를 이어 연다(resume). */
+export interface WorkerConversation {
+  id: string;
+  resume: boolean;
+}
+
+/** 작업자 실행 배열 — 원래 도구 한 단어에 제품이 정한 대화 번호만(사용자 추가 argv 0개 · Ryan 12-17). 시작문은 첫 입력으로 간다. 순수 함수. */
+export function planWorkerLaunch(tool: TermAgentTool, conversation?: WorkerConversation): TermLaunch {
+  const argv = conversation ? [tool, conversation.resume ? "--resume" : "--session-id", conversation.id] : [tool];
+  return { argv, rules: { role: "sub", channel: "first-input", version: TERM_RULES_VERSION } };
 }
 

@@ -9,6 +9,7 @@ import { TermError } from "../src/core/term/errors";
 import { buildWorkerInput } from "../src/core/term/termRules";
 import { pasteBytes } from "../src/core/term/keys";
 import { Mailbox } from "../src/core/term/mailbox";
+import { AutoClose } from "../src/core/term/autoClose";
 import { heldStep, mailPointer, type NoticeHold } from "../src/core/term/mailPointer";
 import { foregroundProcesses, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
 import { TermSession, type AgentInputHold, type SessionSink } from "../src/core/term/session";
@@ -916,6 +917,37 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
       expect(r.calls).toEqual([]);
       await r.end();
     }
+  }, 30_000);
+
+  it("저절로 닫기의 조용함(quietMark) — 쉬고 빈칸이고 아무도 안 볼 때만 · 쓰던 글·붙은 터미널·보는 화면·다른 도구의 칸·일하는 중이면 아니다", async () => {
+    const [quiet, draft, attached, seen, other, busy] = await Promise.all([boxRig("quiet"), boxRig("draft"), boxRig("attached"), boxRig("seen"), boxRig("other", "", "codex"),
+      boxRig("busy", "turn")]);
+    await draft.session.send("쓰던 글", false, ORIGIN);
+    await until(async () => (await draft.screen()).includes("쓰던 글"), "draft");
+    const sink = new RecordingSink();
+    attached.session.attach(sink, 60, 20);
+    seen.session.watch(sink);
+    await busy.type();
+    expect(busy.session.info().agentState).toBe("working");
+    expect(quiet.session.quietMark()).toBeDefined();
+    for (const r of [draft, attached, seen, other, busy]) expect(r.session.quietMark(), r.session.name).toBeUndefined();
+    seen.session.forget(sink);
+    expect(seen.session.quietMark()).toBeDefined();
+    for (const r of [quiet, draft, attached, seen, other, busy]) await r.end();
+  }, 30_000);
+
+  it("저절로 닫기 — 한 번 조용해 보여도 반영 대기 안에 다시 일하면 닫지 않는다 · 계속 조용하면 한 번 닫는다", async () => {
+    const [again, rest] = await Promise.all([boxRig("again", "turn"), boxRig("rest")]);
+    const shut: string[] = [];
+    const closer = new AutoClose({ finished: (session) => (shut.includes(session.name) ? [] : [session]), close: (session) => void shut.push(session.name), failed: (_session, message) => void shut.push(message) });
+    for (const r of [again, rest]) closer.look(r.session);
+    await again.type();
+    expect(again.session.info().agentState).toBe("working");
+    for (const r of [again, rest]) closer.look(r.session);
+    await until(() => shut.length > 0, "closed");
+    await new Promise((done) => setTimeout(done, 700));
+    expect(shut).toEqual(["rest"]);
+    for (const r of [again, rest]) await r.end();
   }, 30_000);
 
   it("Enter 보류 — 붙인 뒤 사람 입력·차단이면 held(Enter 0), 사람 글은 그대로 통과 · 안내만 다시 온전하면 Enter 만 한 번", async () => {

@@ -4,6 +4,7 @@ import { unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { ensurePrivateDir, isNodeError, writePrivateFileAtomic } from "../fs/privateFiles";
 import { controllingTerminal, endedFromOutside, resolveCommand, shellLineCommand } from "../os/launch";
+import { AutoClose } from "./autoClose";
 import { AgentDesk, isDefaultLaunch, type AgentContext, type AgentRefusal } from "./agentDesk";
 import type { AgentActual, AgentLaunchVerdict } from "./agentLaunchModel";
 import { AGENT_EXECUTABLES } from "./agentLaunchRun";
@@ -276,6 +277,15 @@ class Holder {
     settled: (session, noticeId, { state, code }) => this.log.write({ event: "mail_notice", name: session.name, noticeId, state, ...(code !== undefined ? { code } : {}) }),
     missed: (session, items) => this.log.write({ event: "mail_notice_missed", name: session.name, told: this.desk.noticeMissed(session, items[0]!.attemptId) }),
     failed: (session, message) => this.log.write({ event: "mail_notice_error", name: session.name, message }),
+  });
+  /** 끝난 작업자를 저절로 닫기 — 세션의 변화(session.onWake)에서만 본다. 닫는 길은 kill 과 같다(시도·결과는 장부에 남는다). */
+  private readonly autoClose = new AutoClose({
+    finished: (session) => (this.shuttingDown ? [] : this.desk.finished(session)),
+    close: (session) => {
+      this.log.write({ event: "worker_closed", name: session.name, instance: session.instance });
+      this.killSession(session);
+    },
+    failed: (session, message) => this.log.write({ event: "worker_close_error", name: session.name, message }),
   });
   /** agy 총괄의 임시 정의(07 «6.1») — 그 총괄이 실제로 끝나면 지운다. */
   private readonly agyRules = new Map<string, AgyRules>();
@@ -700,6 +710,12 @@ class Holder {
         this.updateManifest((entries) => entries.map((item) => item.instance === session.instance ? { ...item, label: request.label } : item));
         this.notifySessions();
         return { data: { name: request.name, instance: session.instance, label: request.label } };
+      }
+      case "keep-open": {
+        const session = this.session(connection, request.name, request.instance);
+        if (session.role !== "sub") throw new TermError("TERM_BAD_REQUEST", `${request.name} is not a worker session, so it never closes on its own; nothing was changed.`);
+        session.keepOpen = true;
+        return { data: { name: request.name, instance: session.instance, keepOpen: true } };
       }
       case "set-size": {
         const session = this.session(connection, request.name, request.instance);
@@ -1325,7 +1341,10 @@ class Holder {
     session.owner = owner;
     // 묶인 세션의 우편 건수가 바뀌면 목록 구독자(웹 다리)에 알린다 — 출력이 없어도 웹 건수가 따라간다(05c).
     if (owner !== undefined) session.onMailChange = () => this.notifySessions();
-    session.onWake = () => this.wake.look(session);
+    session.onWake = () => {
+      this.wake.look(session);
+      this.autoClose.look(session);
+    };
     this.sessions.set(entry.name, session);
     this.published.add(session);
     void this.processStart(session, session.info().pid);

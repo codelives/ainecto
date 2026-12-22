@@ -31,6 +31,8 @@ describe("termRules — 시작문 한 벌(07a)", () => {
     expect(main.split("\n\n")).toHaveLength(7);
     // 사람 검토를 기다리거나 한 건마다 턴을 끊으라는 옛 문장이 없다.
     for (const text of [sub, main]) expect(text).not.toMatch(/rework|mail review|announce the assignment in one line and end your turn/);
+    // 끝난 작업자가 저절로 닫히는 때·남기는 말·이름 짓기.
+    for (const text of ["closes on its own once you ack its result and end your turn", "--keep-open", "ainecto term keep-open <name>", "short noun"]) expect(main).toContain(text);
     for (const text of [sub, main]) {
       expect(text).not.toMatch(UUID);
       expect(text).toMatch(/^[\x20-\x7e\n]+$/);
@@ -140,6 +142,9 @@ describe("termRules — 역할별 실행 계획(07c · 설계 «6.1»)", () => {
     for (const tool of TERM_AGENT_TOOLS) {
       expect(planWorkerLaunch(tool)).toEqual({ argv: [tool], rules: { role: "sub", channel: "first-input", version: TERM_RULES_VERSION } });
     }
+    // Claude 작업자는 holder 가 정한 대화 번호로 열고, 닫힌 뒤에는 그 대화를 잇는다.
+    expect(planWorkerLaunch("claude", { id: "ID", resume: false }).argv).toEqual(["claude", "--session-id", "ID"]);
+    expect(planWorkerLaunch("claude", { id: "ID", resume: true }).argv).toEqual(["claude", "--resume", "ID"]);
   });
 });
 

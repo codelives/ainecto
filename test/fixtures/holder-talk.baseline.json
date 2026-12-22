@@ -167,7 +167,8 @@
       "cols",
       "rows",
       "caller",
-      "deadline"
+      "deadline",
+      "keepOpen"
     ],
     "worker-continue": [
       "holder",
@@ -254,6 +255,10 @@
       "main",
       "caller",
       "deadline"
+    ],
+    "keep-open": [
+      "name",
+      "instance"
     ]
   }
 }

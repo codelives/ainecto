@@ -218,7 +218,9 @@ export class TermSession {
   owner: SessionOwner | undefined;
   /** 우편함의 보이는 상태가 바뀌었다(05c) — holder 가 목록 구독자에게 알린다(웹 건수). 화면 구독자는 이 세션이 따로 깨운다. */
   onMailChange: (() => void) | undefined;
-  /** 자동 안내를 다시 볼 까닭이 생겼다(우편·화면·상태·입력·붙음·크기) — holder 가 mailWake 에 잇는다. */
+  /** 끝난 작업자를 저절로 닫지 않는다(`term new --keep-open` · `term keep-open`) — 후속 일을 받아도 그대로다. */
+  keepOpen = false;
+  /** 자동 안내를 다시 볼 까닭이 생겼다(우편·화면·상태·입력·붙음·크기) — holder 가 mailWake·autoClose 에 잇는다. */
   onWake: (() => void) | undefined;
 
   private constructor(
@@ -645,8 +647,22 @@ export class TermSession {
   }
 
   /** 받은 입력 중 자동 안내가 아닌 것의 누계. */
-  private others(): number {
+  others(): number {
     return this.queue.accepted() - this.notices;
+  }
+
+  /** 앱이 자기 턴을 끝냈나 — 묻는 중이거나 상태를 모르면 거짓. 뒤에서 도는 하위 작업은 보지 않는다. */
+  turnEnded(): boolean {
+    const state = this.status.agentState();
+    return !this.exited && (state === "idle" || state === "done") && !this.status.lost();
+  }
+
+  /**
+   * 저절로 닫아도 될 만큼 조용하면 그때의 판, 아니면 undefined(autoClose) — 앱과 그 하위(서브에이전트)가 모두 쉬고 · 빈 입력칸이 확인되고 · 기다리는 입력이 없고 ·
+   * 붙은 터미널도 화면을 보는 쪽(웹·`term wait`)도 없다. 판이 달라졌으면 그 사이 상태나 입력이 움직였다.
+   */
+  quietMark(): string | undefined {
+    return this.status.atRest() && this.watchers.size === 0 && this.noticeReady() ? `${this.status.revision()}:${this.trouble}:${this.queue.accepted()}` : undefined;
   }
 
   /** 자동 안내를 지금 붙여도 될 만한가 — {@link noticeOpen} 에 더해 이 도구의 빈 입력칸이 확인된다. */

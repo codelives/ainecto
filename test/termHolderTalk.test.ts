@@ -21,7 +21,7 @@ const SAMPLE: Record<string, unknown> = {
   tool: "claude", brief: "b", parentInstance: "00000000-0000-4000-8000-000000000006", taskId: "00000000-0000-4000-8000-000000000007",
   attemptId: "00000000-0000-4000-8000-000000000008", after: "00000000-0000-4000-8000-000000000009", mailId: "00000000-0000-4000-8000-00000000000a",
   query: { kind: "summary" }, outcome: "succeeded",
-  agent: "codex", mode: "mine", createId: "00000000-0000-4000-8000-00000000000d", main: true,
+  agent: "codex", mode: "mine", createId: "00000000-0000-4000-8000-00000000000d", main: true, keepOpen: true,
 };
 
 /** 공통 SAMPLE 로 나타낼 수 없는 칸 — op 별 유효 예시(설계 07 «9.1»). 사람 전용 op 의 owner 는 바깥이 붙이는 소유자 확인 결과다. */
@@ -110,6 +110,14 @@ describe("07 작업자 기능 판정 — 바깥 표지와 실제 holder 말이 �
     expect(holderCaps({ ...holder, agyMainV1: true })?.agyMainV1).toBe(true);
     expect(holderCaps({ ...holder, agyMainV1: "yes" })?.agyMainV1).toBeUndefined();
     expect(supportsWorkerV2({ ...full, ...outerWorkerMarks(holder) })).toBe(true);
+  });
+
+  it("worker-start.keepOpen · keep-open(끝난 작업자 저절로 닫기) — 모르는 holder·바깥에서도 07 위임은 그대로 켜진다", () => {
+    for (const side of ["talk", "outerTalk"] as const) {
+      const { "keep-open": _op, ...old } = without("worker-start", "keepOpen");
+      expect({ side, worker: supportsWorkerV2({ ...full, [side]: old }) }).toEqual({ side, worker: true });
+    }
+    expect(supportsWorkerV2({ ...full, talk: without("worker-start", "after") })).toBe(false);
   });
 
   it("rules-new.intent(총괄 웹·resume «5.1») — 양쪽 말에 있어야 새 요청 · ★한쪽에서 intent 만 빠지면 07·workerV2 은 그대로", () => {

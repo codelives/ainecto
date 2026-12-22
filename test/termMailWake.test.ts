@@ -44,6 +44,7 @@ class FakeSession {
   noticeReady = (): boolean => this.open && this.box === "";
   noticeMark = (): string => String(this.changes);
   enterCount = (): number => this.enters;
+  others = (): number => 0;
   /** 붙인 뒤 사람이 손댔다 — 시험이 바꾼다. */
   touched = false;
   noticeTouched = (): boolean => this.touched;

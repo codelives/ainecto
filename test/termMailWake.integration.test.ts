@@ -112,7 +112,8 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 �
 
   it("같은 담당자에게 후속 네 번 — 완료마다 총괄 1회, 이어 맡길 때마다 새 시도의 첫 입력 1회(횟수 제한 없음)", async () => {
     const lead = await coordinator();
-    const w1 = await hire(lead, "w1");
+    // 확인(ack)한 뒤 저절로 닫히지 않게 — 닫기는 termAutoClose.integration.test.ts 가 본다.
+    const w1 = await hire(lead, "w1", { keepOpen: true });
     let attemptId = w1.attemptId;
     for (let round = 1; round <= 5; round += 1) {
       await send("w1", done(round, attemptId, `${round}차`));

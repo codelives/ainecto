@@ -26,6 +26,23 @@ describe("term program status (OSC 7501)", () => {
     }
   });
 
+  it("쉬는 중(저절로 닫기) — 루트와 하위가 모두 idle·done 일 때만 · 보고 없음·하위 작업 중·차단·오류·상실이면 아니다", () => {
+    const rest = (...reports: string[]): boolean => {
+      const wire = boundary();
+      for (const text of reports) wire.push(text);
+      return wire.status.atRest();
+    };
+    expect(rest()).toBe(false);
+    expect(rest(report("state=idle:id=sub"))).toBe(false);
+    for (const state of ["idle", "done"]) expect(rest(report(`state=${state}`)), state).toBe(true);
+    for (const state of ["working", "blocked", "error"]) {
+      expect(rest(report(`state=${state}`)), state).toBe(false);
+      expect(rest(report("state=done"), report(`state=${state}:id=a/b`)), `하위 ${state}`).toBe(false);
+    }
+    expect(rest(report("state=done"), report("state=working:id=a"), report("state=done:id=a"))).toBe(true);
+    expect(rest(report("state=done"), "\x1bc")).toBe(false);
+  });
+
   it("상태 — 하위 blocked 는 루트 idle 이 덮지 않고, clear 로 그 하위가 지워진 뒤에야 루트로 돌아간다", () => {
     const wire = boundary();
     wire.push(report("state=blocked:kind=question:id=startup/update"));

@@ -11,6 +11,9 @@
  */
 export const RULES_NEW_07 = ["holder", "name", "cwd", "tool", "env", "cols", "rows", "project", "caller", "deadline"] as const;
 
+/** 07 의 worker-start 칸 — 지원 판정은 이 배열만 본다. 뒤에 더한 선택 칸(keepOpen)을 모르는 holder 에서도 07 위임은 그대로 켜진다. */
+const WORKER_START_07 = ["holder", "parentInstance", "taskId", "name", "tool", "brief", "cwd", "project", "after", "cols", "rows", "caller", "deadline"] as const;
+
 export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   hello: ["nonce"],
   caps: [],
@@ -34,6 +37,8 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "watch-sessions": [],
   "set-size": ["name", "cols", "rows", "instance"],
   label: ["name", "label", "instance"],
+  /** 끝난 작업자를 저절로 닫지 않기 — 이 op 가 없는 holder 는 작업자를 스스로 닫지 않는다. */
+  "keep-open": ["name", "instance"],
   /** 세션 우편함(term 우편함 04) — caller 는 바깥이 확인해 싣는 호출자 계보. 이 op 가 없는 holder 의 세션은 우편함이 없다. */
   "mail-status": ["caller"],
   "mail-send": ["to", "seq", "type", "body", "replyTo", "caller"],
@@ -54,7 +59,7 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
    * holder 는 CLI 가 기능 묻기로 본 holder uuid(다르면 거절). 바깥·holder 가 모두 알고 바깥이 workerV2 를 알릴 때만 CLI 가 쓴다({@link supportsWorkerV2}).
    */
   "rules-new": [...RULES_NEW_07, "intent"],
-  "worker-start": ["holder", "parentInstance", "taskId", "name", "tool", "brief", "cwd", "project", "after", "cols", "rows", "caller", "deadline"],
+  "worker-start": [...WORKER_START_07, "keepOpen"],
   "worker-continue": ["holder", "taskId", "attemptId", "brief", "caller", "deadline"],
   "worker-dispatch": ["holder", "attemptId", "version", "caller", "deadline"],
   "worker-status": ["holder", "query", "caller", "owner", "deadline"],
@@ -182,7 +187,7 @@ export function supportsWorkerV1(caps: OuterCaps): boolean {
 function speaksWorker(talk: Record<string, string[]> | undefined, required: readonly string[] = WORKER_REQUIRED): boolean {
   return required.every((op) => {
     const fields = talk?.[op];
-    const need: readonly string[] = op === "rules-new" ? RULES_NEW_07 : OUTER_TALK[op]!;
+    const need: readonly string[] = op === "rules-new" ? RULES_NEW_07 : op === "worker-start" ? WORKER_START_07 : OUTER_TALK[op]!;
     return Array.isArray(fields) && fields.every((field) => typeof field === "string") && need.every((field) => fields.includes(field));
   });
 }

@@ -143,6 +143,11 @@ export class ProgramStatus {
     return this.rootState();
   }
 
+  /** 루트가 쉬고(대기·끝냄) 하위도 모두 쉬는가 — 서브에이전트가 일하거나 묻는 중이거나 상태를 모르면 거짓. */
+  atRest(): boolean {
+    return !this.evidenceLost && this.records.has("") && [...this.records.values()].every((state) => state === "idle" || state === "done");
+  }
+
   /** 루트(id 없음)의 상태만 — 하위 id 는 보지 않는다. */
   rootState(): AgentState {
     return this.records.get("") ?? "unknown";

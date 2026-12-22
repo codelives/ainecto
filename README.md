@@ -249,6 +249,11 @@ ainecto term restore                              # after a reboot: start again 
   Sign-in, trust and permission prompts are left to you. Works with Claude Code and with Codex versions that have
   `--no-daemon`; Antigravity is not woken automatically yet. Sessions started before this version keep running, but
   new workers cannot be started until you close all terminal sessions and run `ainecto` again.
+- Finished workers close on their own: after a worker reports its result, the coordinator has handled it and finished
+  its turn, and the worker is idle. Its result stays in `ainecto term mail status`. A worker stays open while it is still
+  working, someone is watching it or has typed into it since the report, or mail is unread. To keep one open, start it
+  with `--keep-open` or run `ainecto term keep-open <name>`. Follow-up work for a closed Claude Code worker reopens the
+  same conversation; for Codex and Antigravity the coordinator starts a new worker.
 - Advanced settings for a new session on the web: for Codex and Antigravity you can choose the AI model, the reasoning
   level and the run permission. The choices come from the program installed on this PC. Before the session opens,
   the PC compares what the program shows on its own screen with what you chose; if it differs or can't be read, no
