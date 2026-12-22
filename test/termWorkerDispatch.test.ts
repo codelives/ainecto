@@ -1,3 +1,4 @@
+import { INPUT_REFLECT_WAIT_MS } from "../src/core/term/limits";
 import { TermError } from "../src/core/term/errors";
 import type { AgentInputHold, InputOrigin } from "../src/core/term/session";
 import { buildWorkerInput } from "../src/core/term/termRules";
@@ -23,7 +24,7 @@ interface Rig {
 }
 
 /** 준비(ready)·쓰기(write) 동작을 고른 대역 세션. write 는 hold.check → (본문) → hold.enter 순으로 부르고 그 결과를 돌려준다. */
-function rig(ready: () => Promise<{ mark: number }>, write: (hold: AgentInputHold) => Promise<void> = async (hold) => {
+function rig(ready: (remaining: number) => Promise<{ mark: number }>, write: (hold: AgentInputHold) => Promise<void> = async (hold) => {
   hold.check();
   hold.written();
   hold.enter?.();
@@ -33,7 +34,7 @@ function rig(ready: () => Promise<{ mark: number }>, write: (hold: AgentInputHol
   return {
     lines,
     target: {
-      awaitAgentReady: () => ready(),
+      awaitAgentReady: (remaining) => ready(remaining),
       submitWorkerInput: async (line: string, _origin: InputOrigin, _mark: number, hold: AgentInputHold) => {
         lines.push(line);
         await write(hold);
@@ -63,6 +64,16 @@ describe("dispatchAttempt — 시도당 첫 제출 한 건", () => {
     const done = await run(r);
     expect(r.lines).toEqual([]);
     expect(done).toMatchObject({ version: 2, dispatch: { state: "notSent", code: "TERM_INPUT_CANCELLED", brief: "빈 경로를 재현하라" } });
+  });
+
+  it("준비 대기는 보낸 쪽의 기한보다 먼저 끝난다 — 상태를 알리지 않는 도구(신뢰 창의 Codex)에서 «응답 없음»이 아니라 notSent 가 돌아온다", async () => {
+    let waited = Number.NaN;
+    await run(rig(async (remaining) => {
+      waited = remaining;
+      return { mark: 0 };
+    }));
+    expect(waited).toBeLessThanOrEqual(5_000 - INPUT_REFLECT_WAIT_MS);
+    expect(waited).toBeGreaterThan(4_000);
   });
 
   it("본문 직전 가드가 거절하면(총괄 종료·임대 바뀜) notSent · 본문 뒤 Enter 를 못 쓰면 partial · 쓰기 예외면 unknown", async () => {

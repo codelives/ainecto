@@ -7,7 +7,7 @@ import {
   type StdioOptions,
 } from "node:child_process";
 import { statSync } from "node:fs";
-import { readdir, readFile, readlink } from "node:fs/promises";
+import { readdir, readFile, readlink, rename } from "node:fs/promises";
 import type { Socket } from "node:net";
 import { userInfo } from "node:os";
 import { posix, win32 } from "node:path";
@@ -401,6 +401,57 @@ export async function controllingTerminal(pid: number, timeoutMs: number, platfo
       if (error || tty === "") resolve({ ok: false, reason: `ps failed for pid ${pid} (${error?.code ?? error?.signal ?? "no row"})` });
       else resolve(tty === "??" ? { ok: true } : { ok: true, terminal: tty });
     });
+  });
+}
+
+/** `lsof -F pcn` 출력(프로세스마다 `p<pid>`·`c<이름>`·`n<작업 폴더>` 줄) → 줄. 순수 함수. */
+export function parseLsofCwds(text: string): { pid: number; name: string; cwd: string }[] {
+  const rows: { pid: number; name: string; cwd: string }[] = [];
+  let pid = 0;
+  let name = "";
+  for (const line of text.split("\n")) {
+    if (line.startsWith("p")) pid = Number(line.slice(1));
+    else if (line.startsWith("c")) name = line.slice(1);
+    else if (line.startsWith("n")) rows.push({ pid, name, cwd: line.slice(1) });
+  }
+  return rows;
+}
+
+/**
+ * 그 폴더(실제 경로) 안에서 도는 프로세스 — `이름 (pid N)` 글로. 폴더를 지우기 전에 본다(term/workerWorktree). 확인하지 못하면 사유. 명령행 인자는 읽지 않는다.
+ *   macOS : `lsof -d cwd`(이 사용자의 프로세스) — UTF-8 로캘로 부른다. C 로캘은 한글 경로를 `\xNN` 으로 바꿔 못 알아본다(2026-12-23 실측).
+ *   Linux : `/proc/<pid>/cwd` — 남의 프로세스는 읽을 수 없어 건너뛴다.
+ *   Windows: 프로세스의 작업 폴더를 묻는 조회가 없다. 쓰는 중인 폴더는 이름을 바꿀 수 없으므로 바꿨다가 되돌려 본다(누구인지는 모른다).
+ */
+export async function processesInFolder(folder: string, timeoutMs: number, platform: NodeJS.Platform = process.platform):
+  Promise<{ ok: true; users: string[] } | { ok: false; reason: string }> {
+  if (platform === "win32") {
+    const aside = `${folder}.ainecto-check`;
+    try {
+      await rename(folder, aside);
+    } catch (error) {
+      return ["EBUSY", "EPERM", "EACCES"].some((code) => isNodeError(error, code)) ? { ok: true, users: ["a program that Windows does not name"] }
+        : { ok: false, reason: errorText(error) };
+    }
+    await rename(aside, folder);
+    return { ok: true, users: [] };
+  }
+  const inside = (cwd: string): boolean => cwd === folder || cwd.startsWith(`${folder}/`);
+  if (platform === "linux") {
+    const users: string[] = [];
+    for (const pid of (await readdir("/proc")).filter((entry) => /^\d+$/.test(entry))) {
+      const cwd = await readlink(`/proc/${pid}/cwd`).catch(() => undefined);
+      if (cwd !== undefined && inside(cwd)) users.push(`${(await readFile(`/proc/${pid}/comm`, "utf8").catch(() => "?")).trim()} (pid ${pid})`);
+    }
+    return { ok: true, users };
+  }
+  if (platform !== "darwin") return { ok: false, reason: `the programs using a folder cannot be checked on ${platform}` };
+  return await new Promise((resolve) => {
+    execFile("/usr/sbin/lsof", ["-a", "-u", String(userInfo().uid), "-d", "cwd", "-F", "pcn"],
+      { env: { ...process.env, LC_ALL: "en_US.UTF-8" }, timeout: timeoutMs, maxBuffer: Number.POSITIVE_INFINITY, cwd: "/" }, (error, stdout) => {
+        resolve(error ? { ok: false, reason: `lsof failed (${error.code ?? error.signal ?? "?"}${error.killed ? ", timed out" : ""})` }
+          : { ok: true, users: parseLsofCwds(String(stdout)).filter((row) => inside(row.cwd)).map((row) => `${row.name} (pid ${row.pid})`) });
+      });
   });
 }
 

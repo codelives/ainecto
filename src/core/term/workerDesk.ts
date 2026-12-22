@@ -169,7 +169,8 @@ export class WorkerDesk {
     this.workers.set(worker.instance, worker);
     worker.keepOpen = request.keepOpen === true;
     const assigned = assignTask(this.tasks.get(request.taskId), context.requestId, { taskId: request.taskId, attemptId,
-      parentInstance: request.parentInstance, workerInstance: worker.instance, tool: request.tool }, request.brief);
+      parentInstance: request.parentInstance, workerInstance: worker.instance, tool: request.tool,
+      ...(request.branch !== undefined ? { worktree: { folder: cwd, branch: request.branch } } : {}) }, request.brief);
     if (!assigned.ok) {
       this.host.discard(worker);
       throw refused(assigned);
@@ -530,7 +531,7 @@ export class WorkerDesk {
   /** 생성·재개·재전달의 답 — 작업자 주소·시도·판본·전달 상태(과제 원문 없음). */
   private dispatched(attempt: Attempt, worker: TermSession): Record<string, unknown> {
     return { name: worker.name, instance: worker.instance, parentInstance: attempt.parentInstance, taskId: attempt.taskId, attemptId: attempt.attemptId,
-      tool: attempt.tool, stage: attempt.stage, version: attempt.version, dispatch: this.dispatchView(attempt),
+      tool: attempt.tool, worktree: attempt.worktree, stage: attempt.stage, version: attempt.version, dispatch: this.dispatchView(attempt),
       rules: planWorkerLaunch(attempt.tool).rules, mailTool: this.mailTool(worker) };
   }
 
@@ -542,7 +543,7 @@ export class WorkerDesk {
   /** 시도 한 건의 근거·반영 상태(설계 «3.2» status --attempt) — 수령표·과제 원문은 없다. */
   private attemptView(attempt: Attempt): Record<string, unknown> {
     return {
-      taskId: attempt.taskId, attemptId: attempt.attemptId, workerInstance: attempt.workerInstance, tool: attempt.tool, stage: attempt.stage,
+      taskId: attempt.taskId, attemptId: attempt.attemptId, workerInstance: attempt.workerInstance, tool: attempt.tool, worktree: attempt.worktree, stage: attempt.stage,
       version: attempt.version, workerState: this.workerState(attempt.workerInstance), dispatch: this.dispatchView(attempt),
       ...(attempt.stage === "settled" ? { delivery: attempt.notice.delivery, ...(attempt.finding.kind === "done"
         ? { outcome: attempt.finding.outcome, data: attempt.finding.data } : { reason: attempt.finding.reason }) } : {}),
@@ -558,7 +559,7 @@ export class WorkerDesk {
       const attempt = slot.kind === "assigned" ? this.attempts.get(slot.attemptId) : undefined;
       if (!attempt || attempt.parentInstance !== main.instance) return [];
       const worker = this.host.live(attempt.workerInstance);
-      return [{ taskId, attemptId: attempt.attemptId, workerInstance: attempt.workerInstance, tool: attempt.tool, stage: attempt.stage, version: attempt.version,
+      return [{ taskId, attemptId: attempt.attemptId, workerInstance: attempt.workerInstance, tool: attempt.tool, worktree: attempt.worktree, stage: attempt.stage, version: attempt.version,
         workerState: this.workerState(attempt.workerInstance), dispatch: this.dispatchView(attempt), ...(worker ? { mailTool: this.mailTool(worker) } : {}), ...(worker?.keepOpen ? { keepOpen: true } : {}) }];
     });
     return { decisionCount: main.mailbox.decisions().length, deferredCount: deferred.length, tasks, deferredAttemptIds: deferred };

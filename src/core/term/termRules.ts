@@ -44,8 +44,11 @@ const MAIN_RULES = [
     + "context compression, recover assignments, open questions and evidence from the work item and status before acting.",
   "On each wake, start ready work. For new independent tasks, run ainecto term new <name> --parent <yourUUID> --task <taskUUID> -- <tool> and pipe the "
     + "scope, constraints and required evidence to stdin. Name it with a short noun in the user's language that shows the work. Choose claude, codex or agy. "
-    + "Add --model (and --effort) only if the user named one. Aim for about four workers at a time. Keep conflicting edits separate.",
-  "Check dispatch.state. For confirmed notSent, use ainecto term mail dispatch --attempt <attempt> --version <current> after resolving the cause. For "
+    + "Add --model (and --effort) only if the user named one. Aim for about four workers at a time. Keep conflicting edits separate. "
+    + "When workers would edit the same repository at once, or the user asks, add --worktree to give each its own folder and branch. It starts from the current "
+    + "commit without uncommitted changes (--base-branch <ref> picks another). Never make worktrees yourself.",
+  "Check dispatch.state. For confirmed notSent, use ainecto term mail dispatch --attempt <attempt> --version <current> after resolving the cause. "
+    + "The tool may be asking something on its screen, such as whether to trust the folder; ask the user to answer it there. For "
     + "partial or unknown, ask the user to inspect that screen and continue other tasks. Never poll, resend blindly or repeat a failure without a change. "
     + "Report the blocker.",
   "Answer questions from the assignment and user instructions. Otherwise ask the user and tell only the affected worker what is pending. Use status for "
@@ -58,7 +61,8 @@ const MAIN_RULES = [
     + " gaps or contradictions. Keep failures and missing reports distinct from success. For follow-up after completion, pipe the new brief to ainecto term "
     + "mail continue --task <taskUUID> --attempt <previous> --stdin. A finished worker closes on its own once you ack its result and end your turn, so send "
     + "follow-up first. Its results stay in status. Keep one open only when the user will keep using it, with --keep-open at start or ainecto term keep-open "
-    + "<name>. Replace a worker with --after <previous> only after confirmed exit. Announce assignments"
+    + "<name>. A --worktree worker stays open and its folder stays. Remove it with ainecto term worktree rm <folder> only when the user asks. "
+    + "Replace a worker with --after <previous> only after confirmed exit. Announce assignments"
     + " briefly and end the turn when nothing else is ready. When all work settles, report each task's outcome, evidence and remaining problems. Save only "
     + "approved rules, decisions and verified lessons in long-term memory.",
 ].join("\n\n");

@@ -1,4 +1,5 @@
 import { agentInputResult } from "./agentPaste";
+import { INPUT_REFLECT_WAIT_MS } from "./limits";
 import type { AgentInputHold, InputOrigin } from "./session";
 import { buildWorkerInput } from "./termRules";
 import { reduceAttempt, type Attempt } from "./workerAttempt";
@@ -60,7 +61,9 @@ export async function dispatchAttempt(request: DispatchRequest): Promise<Attempt
   let ready: { mark: number };
   try {
     line = buildWorkerInput({ parentInstance: opened.parentInstance, taskId: opened.taskId, attemptId: opened.attemptId }, brief);
-    ready = await session.awaitAgentReady(request.deadline - Date.now(), request.signal);
+    // 본문과 Enter 사이의 반영 대기만큼은 남긴다 — 그보다 늦은 준비는 어차피 기한 안에 못 넣고, 기한 끝까지 기다리면 보낸 쪽이 먼저 «응답 없음»으로 끝나
+    // 미실행(notSent)을 받지 못한다(실측 12-23: 신뢰 창에서 상태를 알리지 않는 Codex).
+    ready = await session.awaitAgentReady(request.deadline - INPUT_REFLECT_WAIT_MS - Date.now(), request.signal);
     request.guard();
   } catch (error) {
     return settle(store, opened, error);

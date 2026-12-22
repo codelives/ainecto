@@ -24,6 +24,8 @@ export interface Assignment {
   parentInstance: string;
   workerInstance: string;
   tool: TermAgentTool;
+  /** 이 작업자에게 새로 만든 작업 폴더와 가지(workerWorktree) — 그렇게 열었을 때만. */
+  worktree?: { folder: string; branch: string };
   version: number;
 }
 
@@ -118,9 +120,9 @@ export function continueTask(slot: TaskSlot | undefined, previous: Attempt,
     return refuse("TERM_ATTEMPT_STALE", "That worker session is closed; open a new one for this task with ainecto term new --parent <yourUUID> --task <taskUUID> "
       + "--after <this attempt> instead.");
   }
-  const { taskId, parentInstance, workerInstance, tool } = previous;
+  const { taskId, parentInstance, workerInstance, tool, worktree } = previous;
   return { ok: true, value: { slot: { kind: "assigned", attemptId: request.attemptId },
-    attempt: opening({ taskId, attemptId: request.attemptId, parentInstance, workerInstance, tool }, request.brief) } };
+    attempt: opening({ taskId, attemptId: request.attemptId, parentInstance, workerInstance, tool, ...(worktree ? { worktree } : {}) }, request.brief) } };
 }
 
 /** 총괄 수명 끝(설계 «7.4») — 예약은 지우고, 살아 있는 작업자의 담당만 orphan 으로 남긴다(승격·후임 연결 없음). */

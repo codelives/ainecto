@@ -245,7 +245,7 @@ export type TermWorkerRequestBody =
   | { op: "rules-new"; holder: string; name: string; cwd: string; tool: TermAgentTool; env: Record<string, string>; cols?: number; rows?: number;
       project?: string; caller?: LineageEntry[]; deadline?: number; intent?: RulesIntent }
   | { op: "worker-start"; holder: string; parentInstance: string; taskId: string; name: string; tool: TermAgentTool; brief: string; cwd?: string;
-      project?: string; after?: string; cols?: number; rows?: number; keepOpen?: true; model?: string; effort?: string; caller?: LineageEntry[]; deadline?: number }
+      project?: string; after?: string; cols?: number; rows?: number; keepOpen?: true; model?: string; effort?: string; branch?: string; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-continue"; holder: string; taskId: string; attemptId: string; brief: string; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-dispatch"; holder: string; attemptId: string; version: number; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-status"; holder: string; query: WorkerQuery; caller?: LineageEntry[]; owner?: OwnerProof; deadline?: number }
@@ -877,10 +877,12 @@ function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWo
     }
     case "worker-start":
       if (record.effort !== undefined && record.model === undefined) throw new TermProtocolError(`"effort" needs "model".`);
+      // branch = CLI 가 이 작업자에게 새로 만든 폴더(cwd)의 가지(workerWorktree) — 폴더 없이 오지 않는다.
+      if (record.branch !== undefined && record.cwd === undefined) throw new TermProtocolError(`"branch" needs "cwd".`);
       return { op, ...common, parentInstance: uuidField(record, "parentInstance"), taskId: uuidField(record, "taskId"), name: nonEmptyField(record, "name"),
         tool: toolField(record), brief: stringField(record, "brief"), ...optional("cwd", nonEmptyField), ...optional("project", projectField),
         ...optional("after", uuidField), ...optional("cols", sizeField), ...optional("rows", sizeField), ...(record.keepOpen === true ? { keepOpen: true as const } : {}),
-        ...optional("model", nonEmptyField), ...optional("effort", nonEmptyField) };
+        ...optional("model", nonEmptyField), ...optional("effort", nonEmptyField), ...optional("branch", nonEmptyField) };
     case "worker-continue":
       return { op, ...common, taskId: uuidField(record, "taskId"), attemptId: uuidField(record, "attemptId"), brief: stringField(record, "brief") };
     case "worker-dispatch":

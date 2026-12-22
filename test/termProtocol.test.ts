@@ -138,6 +138,8 @@ describe("07 작업자 요청 — 판별 유니온 · 모르는 칸·틀린 UUID
     expect(parse(start)).toEqual(start);
     const caller = [{ pid: 301, started: "10422" }];
     expect(parse({ ...start, cwd: "/work", after: A, cols: 80, rows: 24, caller })).toMatchObject({ cwd: "/work", after: A, cols: 80, rows: 24, caller });
+    expect(parse({ ...start, cwd: "/work", branch: "작업" })).toMatchObject({ cwd: "/work", branch: "작업" });
+    expect(() => parse({ ...start, branch: "작업" }), "새 폴더(cwd) 없는 가지").toThrow(TermProtocolError);
   });
 
   it("worker-start — 모르는 칸(check·parts·command·env·role)·도구 밖·대문자 UUID·빈 과제는 거절", () => {

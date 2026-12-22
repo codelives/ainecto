@@ -7,14 +7,16 @@ import { DETACH_HINT, DetachKeyScanner } from "../../core/term/detachKey";
 import { FULL_TERMINAL_RESET } from "../../core/term/screen";
 import { noSession, TermError } from "../../core/term/errors";
 import { KEY_NAMES } from "../../core/term/keys";
-import { isUuid, termPaths, type TermPaths } from "../../core/term/paths";
+import { appHome, isUuid, termPaths, type TermPaths } from "../../core/term/paths";
 import {
-  agyMainReady, delegationRefusal, keepOpenBlocked, keepOpenRoute, outdatedHolder, outdatedHolderText, supportsRulesIntent, supportsWorkerV2,
+  agyMainReady, delegationRefusal, keepOpenBlocked, keepOpenRoute, outdatedHolder, outdatedHolderText, supportsRulesIntent, supportsWorkerV2, type OuterCaps,
 } from "../../core/term/holderTalk";
 import { listedSessions, type TermRequestBody } from "../../core/term/protocol";
 import { checkWorkerBrief, renderTermRules, TERM_RULES_VERSION } from "../../core/term/termRules";
 import { lookupTarget } from "../../core/term/target";
 import { waitForMatch } from "../../core/term/wait";
+import { createWorktree, removeWorktree } from "../../core/term/workerWorktree";
+import { onStopSignals } from "../../core/async/stopSignals";
 import { renderSuccess } from "../../core/output/render";
 import { renderTable } from "../../core/output/table";
 import { envNameKey } from "../../core/os/launch";
@@ -35,11 +37,16 @@ export const TERM_HELP_LINES: readonly string[] = [
   "      (it does not remove rules Claude saved earlier). Any other resume form (-c, -r, --continue, extra arguments) opens as it is.",
   "      To turn a running session into a coordinator, run `term kill` and then this from another session or terminal — a session cannot do it to itself:",
   "      ending it also ends the command that would start it again",
-  "  ainecto term new <name> --parent <coordinatorUUID> --task <taskUUID> [--after <attemptUUID>] [--model ID [--effort LEVEL]] [--keep-open] [--cwd DIR] -- claude|codex|agy   (inside a coordinator) start a worker;",
+  "  ainecto term new <name> --parent <coordinatorUUID> --task <taskUUID> [--after <attemptUUID>] [--model ID [--effort LEVEL]] [--keep-open] [--cwd DIR] [--worktree [--base-branch REF]] -- claude|codex|agy   (inside a coordinator) start a worker;",
   "      the task comes from standard input and is typed in once with the worker rules — it is not retried; check `term mail status --attempt <attemptUUID>`",
   "      --model and --effort choose the worker's AI model and reasoning level; without them the tool uses its own settings. For Codex and Antigravity a value",
   "      this PC does not offer is refused before anything starts, with the list to choose from",
   "      a worker closes on its own once it has reported, the coordinator has handled the report and nobody is using it; --keep-open keeps it open",
+  "      --worktree makes a new git worktree and branch, both named after the session, and starts the worker there. It starts from the current commit of --cwd",
+  "      (default: the coordinator's folder) or from --base-branch; uncommitted changes stay where they are. Only gitignored paths listed one per line in a",
+  "      .worktreeinclude file are copied. The worker stays open after it reports, and the folder is never removed on its own",
+  "  ainecto term worktree rm <folder>                         remove a folder that --worktree made, and its branch. Nothing is removed while it has uncommitted changes,",
+  "      commits that are in no other branch, tag or remote, or an open session or running program; other gitignored files in it are removed with it",
   "  ainecto term keep-open <uuid|name>                        keep a worker that is already running open after it reports",
   "  ainecto term rules show --role main|sub [--json]          the fixed coordinator or worker rules (no daemon needed)",
   "  ainecto term ls [--json]                                  list sessions (name · uuid · kind …)",
@@ -120,6 +127,13 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       const data = await onSession(paths, ref, { op: "keep-open", ...target });
       return print(input, data, `${target.name} stays open after it reports. Close it with: ainecto term kill ${target.name}`);
     }
+    case "worktree": {
+      const { positionals } = splitArgs(rest, {});
+      if (positionals[0] !== "rm" || !positionals[1] || positionals.length > 2) throw usage("term worktree rm <folder>");
+      const listed = await termRequest(paths, { op: "ls" }, { start: false, scope: LOCAL_SCOPE });
+      const removed = await removeWorktree(resolve(positionals[1]), listed.daemon ? listedSessions(listed.data) : []);
+      return print(input, removed, `Removed ${removed.folder}${removed.branchDeleted ? ` and its branch ${removed.branch}` : `; the branch ${removed.branch} was not removed`}.`);
+    }
     case "kill-server": {
       // ★끌 holder 의 uuid 를 기능 묻기로 받아 싣는다(설계 3-4) — 옛 구조 데몬(첫 전환 전)은 칸 없이 그대로.
       const found = await daemonCaps(paths);
@@ -158,7 +172,7 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       throw new CliCommandError("MOVED", "`ainecto term remote` is now part of the PC connection: run `ainecto` (it lists every term session "
         + "of this PC in AiNecto on the web). Allow terminals from the web with `ainecto remote on`.");
     default:
-      throw usage(`term new|ls|send|key|read|wait|attach|kill|keep-open|kill-server|restore|notify|mail — see ainecto --help`);
+      throw usage(`term new|ls|send|key|read|wait|attach|kill|keep-open|worktree|kill-server|restore|notify|mail — see ainecto --help`);
   }
 }
 
@@ -175,7 +189,7 @@ function rulesShow(argv: string[], input: TermCommandInput): number {
 
 async function newSession(paths: TermPaths, argv: string[], input: TermCommandInput): Promise<number> {
   const args = splitArgs(argv, { cwd: "string", project: "string", "no-rules": "boolean", parent: "string", task: "string", after: "string",
-    "keep-open": "boolean", model: "string", effort: "string" });
+    "keep-open": "boolean", worktree: "boolean", "base-branch": "string", model: "string", effort: "string" });
   const name = singleName(args.positionals, "term new <name> [--cwd DIR] [--project UUID] [--no-rules] [-- command args…]");
   const project = typeof args.flags.project === "string" ? projectFlag(args.flags.project) : undefined;
   const tty = input.io.stdout.isTTY ? { cols: input.io.stdout.columns, rows: input.io.stdout.rows } : {};
@@ -232,37 +246,68 @@ async function newWorker(paths: TermPaths, request: { name: string; kind: Extrac
   const brief = await readStdin(input.io.stdin, true);
   checkWorkerBrief(brief);
   const { kind } = request;
+  const noHolder = (): TermError => new TermError("TERM_MAIL_NOT_IN_SESSION", "No term holder is running, so this command is not inside a coordinator session.");
+  const supported = (caps: OuterCaps | undefined): { caps: OuterCaps; keep: ReturnType<typeof keepOpenRoute> | undefined } => {
+    // 모델·가지 칸을 모르는 서비스에 보내면 다른 뜻(기본 모델 · 기록 없는 폴더)으로 열린다 — 보내지 않는다.
+    const fields = [...(kind.model !== undefined ? ["model"] : []), ...(kind.worktree ? ["branch"] : [])];
+    if (!caps || !supportsWorkerV2(caps) || !fields.every((field) => [caps.talk, caps.outerTalk].every((talk) => talk?.["worker-start"]?.includes(field)))) {
+      throw new TermError("TERM_MAIL_UNSUPPORTED", delegationRefusal(caps, "was started", CLI_VERSION));
+    }
+    const keep = kind.keepOpen ? keepOpenRoute(caps) : undefined;
+    if (keep === "blocked") throw new TermError("TERM_MAIL_UNSUPPORTED", keepOpenBlocked(caps, "was started"));
+    return { caps, keep };
+  };
+  let cwd = typeof request.cwd === "string" ? resolve(request.cwd) : undefined;
+  let worktree: Awaited<ReturnType<typeof createWorktree>> | undefined;
+  if (kind.worktree) {
+    // 폴더를 만들기 «전에» 서비스가 가지 칸을 아는지 본다. 바탕은 --cwd, 없으면 총괄 세션의 폴더(작업자의 기본 폴더와 같은 곳)다.
+    const found = await daemonCaps(paths);
+    if (!found.daemon) throw noHolder();
+    supported(found.caps);
+    if (cwd === undefined) {
+      const listed = await termRequest(paths, { op: "ls" }, { start: false, scope: LOCAL_SCOPE });
+      cwd = (listed.daemon ? listedSessions(listed.data) : []).find((session) => session.instance === kind.parent)?.cwd;
+      if (cwd === undefined) throw new TermError("TERM_MAIN_REQUIRED", `No live coordinator session has the address ${kind.parent}; nothing was started.`);
+    }
+    const stop = new AbortController();
+    const off = onStopSignals(() => stop.abort());
+    try {
+      worktree = await createWorktree({ name: request.name, from: cwd, home: appHome(), ...kind.worktree }, stop.signal);
+    } finally {
+      off();
+    }
+    cwd = worktree.made.folder;
+  }
   let result: Awaited<ReturnType<typeof termRequestAfterCaps>>;
   try {
-    result = await termRequestAfterCaps(paths, { start: false }, (caps) => {
-      if (!caps || !supportsWorkerV2(caps)) {
-        throw new TermError("TERM_MAIL_UNSUPPORTED", delegationRefusal(caps, "was started", CLI_VERSION));
-      }
-      // 모델 칸을 모르는 서비스에 보내면 다른 뜻(기본 모델)으로 열린다 — 보내지 않는다.
-      if (kind.model !== undefined && ![caps.talk, caps.outerTalk].every((talk) => talk?.["worker-start"]?.includes("model"))) {
-        throw new TermError("TERM_MAIL_UNSUPPORTED", delegationRefusal(caps, "was started", CLI_VERSION));
-      }
-      const keep = kind.keepOpen ? keepOpenRoute(caps) : undefined;
-      if (keep === "blocked") throw new TermError("TERM_MAIL_UNSUPPORTED", keepOpenBlocked(caps, "was started"));
+    result = await termRequestAfterCaps(paths, { start: false }, (found) => {
+      const { caps, keep } = supported(found);
       return { op: "worker-start", holder: caps.holder, parentInstance: kind.parent, taskId: kind.task, name: request.name, tool: kind.tool, brief,
-        ...(typeof request.cwd === "string" ? { cwd: resolve(request.cwd) } : {}), ...(request.project ? { project: request.project } : {}),
+        ...(cwd !== undefined ? { cwd } : {}), ...(worktree ? { branch: worktree.made.branch } : {}), ...(request.project ? { project: request.project } : {}),
         ...(kind.after !== undefined ? { after: kind.after } : {}), ...request.tty,
         ...(kind.model !== undefined ? { model: kind.model } : {}), ...(kind.effort !== undefined ? { effort: kind.effort } : {}),
         ...(keep === "send" ? { keepOpen: true as const } : {}) };
     });
+    if (!result.daemon) throw noHolder();
   } catch (error) {
     if (error instanceof TermError && resultUnknown(error.code)) {
-      throw new TermError(error.code, `${error.message} The worker may or may not have started — do not run this again; check \`ainecto term mail status\` for task ${kind.task}.`);
+      throw new TermError(error.code, `${error.message} The worker may or may not have started — do not run this again; check \`ainecto term mail status\` for task ${kind.task}.`
+        + (worktree ? ` Its new folder ${worktree.made.folder} was kept.` : ""));
     }
-    throw error;
+    // 작업자가 만들어지지 않았다 — 방금 만든 폴더와 가지를 되돌린다.
+    const left = await worktree?.undo();
+    throw left && error instanceof TermError ? new TermError(error.code, `${error.message}${left}`) : error;
   }
-  if (!result.daemon) throw new TermError("TERM_MAIL_NOT_IN_SESSION", "No term holder is running, so this command is not inside a coordinator session.");
-  const data = result.data as { instance?: string; attemptId?: string; dispatch?: { state?: string; code?: string } };
+  const data = { ...(result.data as { instance?: string; attemptId?: string; version?: number; dispatch?: { state?: string; code?: string } }), ...(worktree ? { worktree: worktree.made } : {}) };
   const state = data.dispatch?.state;
+  const folder = worktree ? `\nFolder: ${worktree.made.folder} (new branch ${worktree.made.branch})${worktree.made.skipped.map((item) =>
+    `\nNot copied from .worktreeinclude: ${item.path} (${item.reason})`).join("")}` : "";
   return print(input, data, state === "submitted"
-    ? `Started ${request.name} (${data.instance}) for task ${kind.task}; the task was typed in (attempt ${data.attemptId}).`
+    ? `Started ${request.name} (${data.instance}) for task ${kind.task}; the task was typed in (attempt ${data.attemptId}).${folder}`
     : `Started ${request.name} (${data.instance}) for task ${kind.task}, but the task was not delivered (${state}${data.dispatch?.code ? `: ${data.dispatch.code}` : ""}). `
-      + `Attempt ${data.attemptId} keeps the worker; see \`ainecto term mail status --attempt ${data.attemptId}\`.`);
+      + `Attempt ${data.attemptId} keeps the worker; see \`ainecto term mail status --attempt ${data.attemptId}\`.${state === "notSent"
+        ? ` Nothing was typed. ${kind.tool} may be asking something on its screen first, such as whether to trust the folder: the user answers it in that session, `
+          + `and then run \`ainecto term mail dispatch --attempt ${data.attemptId} --version ${data.version}\`.` : ""}${folder}`);
 }
 
 /** --project — AiNecto 프로젝트 UUID(웹 주소의 projects/<uuid>). 대문자도 받아 소문자로(데몬은 소문자만 받는다 — protocol.ts projectField). */
