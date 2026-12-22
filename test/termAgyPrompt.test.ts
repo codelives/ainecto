@@ -76,6 +76,34 @@ describe("agy 입력란 — 합성 화면", () => {
     expect((await look(box(["> "], ["esc to cancel"], 2, ["x"], "\x1b[?1049h"))).input).toMatchObject({ state: "blank", turn: "working" });
   });
 
+  /** 입력란 자리를 대신 차지하는 창(모양은 오르카 v1.4.312 의 agy 1.5.x 녹화) — 위에는 앞선 입력의 선과 `>` 줄이 남아 있다. */
+  const WINDOWS: Record<string, string[]> = {
+    permission: ["Command", RULE, "Requesting permission for:", "   curl -sI https://example.com", "Run this command?", "> 1. Yes, run command", "  2. No, cancel",
+      "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel                    accept-edits · Model · high"],
+    // 명령 글에 입력란처럼 생긴 줄이 들어 있어도 속지 않는다.
+    spoofed: ["Command", RULE, "Requesting permission for:", "   printf '", RULE, "> ", RULE, "Run this command?", "> 1. Yes, run command", "  2. No, cancel",
+      "  ↑/↓ Navigate · tab Amend", "esc to cancel"],
+    question: ["Question", RULE, "Question 1/1: Which one?", "> 1. Option A (Recommended)", "  2. Option B", "  ↑/↓ Navigate · enter Select · esc Skip", "esc to cancel"],
+    trust: ["Accessing workspace:", "", "/w", "", "Do you trust the contents of this project?", "", "> Yes, I trust this folder", "  No, exit", "",
+      "  ↑/↓ Navigate · enter Confirm", "auto · Model · high"],
+    survey: ["How's the CLI experience so far? Help us improve:", "[1] Good  [2] Fine  [3] Bad  [0] Skip", "? for shortcuts"],
+  };
+
+  it("권한·질문·신뢰·설문 창 — 커서가 화면 어디에 있어도 빈칸이 아니다 · 작업 중인 입력란은 빈칸이다(같은 `esc to cancel`)", async () => {
+    const before = [RULE, "> Run it", "● Ran (ls)"];
+    for (const [name, rows] of Object.entries(WINDOWS)) {
+      const lines = [...before, ...rows];
+      for (let row = 1; row <= lines.length; row += 1) {
+        for (const col of [1, 3]) {
+          const { sight } = await look(`${lines.join("\r\n")}\x1b[${row};${col}H`);
+          expect(sight?.state, `${name} ${row}:${col}`).not.toBe("blank");
+        }
+      }
+    }
+    const busy = await look(box([">"], ["esc to cancel                    auto · Model · high"], 2, [...before, "⠋ Thinking..."]));
+    expect(busy.input).toMatchObject({ kind: "input", tool: "agy", state: "blank", turn: "working" });
+  });
+
   it("쓰지 않는다 — 소식·신뢰·로그인·선택 창이 보임 · 하단 안내 없음·모르는 하단 · 숨은 커서", async () => {
     for (const above of ["┃ esc to dismiss", "Do you trust the contents of this project?", "⣷  Signing in...", "  ↑/↓ Navigate · enter Select · tab Complete"]) {
       expect((await look(box(["> "], ["? for shortcuts"], 2, [above, ""]))).sight, above).toBeUndefined();

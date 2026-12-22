@@ -12,7 +12,7 @@ import { Mailbox } from "../src/core/term/mailbox";
 import { AutoClose } from "../src/core/term/autoClose";
 import { heldStep, mailPointer, type NoticeHold } from "../src/core/term/mailPointer";
 import { foregroundProcesses, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
-import { TermSession, type AgentInputHold, type SessionSink } from "../src/core/term/session";
+import { TermSession, type AgentInputHold, type SessionSink, type SessionSpec } from "../src/core/term/session";
 import { AUTO_MODE, PROBED, claudeIdle, paint } from "./fixtures/fullScreenPrompts";
 import { askShot } from "./fixtures/askPrompts";
 import { compute, type ComputeView } from "../src/core/term/compute";
@@ -865,17 +865,17 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
   const NOTICE = "0f088a0f-44e8-4ded-9287-39c063c919be";
 
   /** 입력칸을 그리는 가짜 도구 하나. mode = 변형(fakeTermAgent 머리말), tool = 세션이 띄웠다고 적힌 도구. got = 받은 바이트. */
-  async function boxRig(name: string, mode = "", tool = "claude", args: readonly string[] = []) {
+  async function boxRig(name: string, mode = "", tool = "claude", args: readonly string[] = [], mail?: SessionSpec["mail"]) {
     const home = await mkdtemp(join(await realpath(tmpdir()), `term-notice-${name}-`));
     const setMode = (value: string): Promise<void> => writeFile(join(home, `agent-${name}.mode`), value);
     await setMode(mode);
     const session = await TermSession.start({ name, cwd: home, command: [tool], launch: [process.execPath, AGENT, ...args], env: { ...ENV, HOME: home },
-      createdAt: new Date().toISOString(), cols: 60, rows: 20 }, () => undefined);
+      createdAt: new Date().toISOString(), cols: tool === "agy" ? 100 : 60, rows: 20, ...(mail ? { mail } : {}) }, () => undefined);
     const calls: string[] = [];
     const hold: NoticeHold = { check: () => undefined, typed: () => void calls.push("typed"), pressing: () => void calls.push("pressing") };
-    const pointer = mailPointer(2, NOTICE);
+    const pointer = mailPointer(2, NOTICE, tool === "agy");
     const screen = async (): Promise<string> => (await session.read({ scrollback: false })).join("\n");
-    await until(async () => session.info().agentState === "idle" && /[❯›»]/.test(await screen()), "box");
+    await until(async () => session.info().agentState === "idle" && /[❯›»]|^> /m.test(await screen()), "box");
     return { session, screen, hold, calls, pointer, setMode, paste: pasteBytes(pointer.line, true),
       got: async (): Promise<string> => await readFile(join(home, `agent-${name}.in`), "utf8").catch(() => ""),
       type: () => session.typeNotice(pointer, ORIGIN, hold), press: () => session.pressNotice(pointer, ORIGIN, hold),
@@ -982,6 +982,20 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
     expect(await r.session.commandsDone()).toBe(true);
     expect([await bare.session.commandsDone(), await agy.session.commandsDone()]).toEqual([false, false]);
     for (const each of [r, bare, agy]) await each.end();
+  }, 30_000);
+
+  it("agy — 빈칸에 붙이고 Enter 한 번(접혀도) · 작업 중(`esc to cancel`)인 칸도 빈칸으로 읽되 차례는 끝나지 않았다", async () => {
+    const [r, busy] = await Promise.all([boxRig("calm", "", "agy", ["--no-server"]), boxRig("busy", "turn", "agy", ["--no-server"])]);
+    expect(r.session.noticeReady()).toBe(true);
+    expect(await r.type()).toEqual({ state: "submitted" });
+    expect(await r.got()).toBe(`${r.paste}\r`);
+    expect(await busy.type()).toEqual({ state: "submitted" });
+    await until(async () => busy.session.info().agentState === "working" && (await busy.screen()).includes("esc to cancel"), "agy busy");
+    expect([busy.session.noticeReady(), busy.session.turnEnded()]).toEqual([true, false]);
+    await busy.setMode("");
+    await until(() => busy.session.turnEnded(), "agy idle again");
+    expect(busy.session.noticeReady()).toBe(true);
+    for (const each of [r, busy]) await each.end();
   }, 30_000);
 
   it("Enter 보류 — 붙인 뒤 사람 입력·차단이면 held(Enter 0), 사람 글은 그대로 통과 · 안내만 다시 온전하면 Enter 만 한 번", async () => {

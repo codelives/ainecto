@@ -34,10 +34,10 @@ describe.runIf(VERIFIED)("작업자의 모델 지정", () => {
     expect(cli).toMatchObject({ code: 0, out: { data: { name: "c1", dispatch: { state: "submitted" } } } });
     expect(args("c1").slice(-4)).toEqual(["-m", "m-one", "-c", "model_reasoning_effort=high"]);
     expect(await start("a1", { tool: "agy", model: "g-hydro-high", effort: "low" })).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
-    expect(args("a1")).toEqual(["--model", "g-hydro-low"]);
+    expect(args("a1")).toEqual(["--no-server", "--model", "g-hydro-low"]);
     // 단계마다 원본 ID 가 따로다 — 그 ID 를 그대로 적어도 된다.
     expect(await start("a2", { tool: "agy", model: "g-hydro-low" })).toMatchObject({ ok: true });
-    expect(args("a2")).toEqual(["--model", "g-hydro-low"]);
+    expect(args("a2")).toEqual(["--no-server", "--model", "g-hydro-low"]);
 
     const before = (await sessions()).map((row) => row.name).sort();
     const model = await start("x1", { tool: "codex", model: "m-none" });

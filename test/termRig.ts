@@ -327,9 +327,11 @@ export async function call(session: string, body: object): Promise<Reply> {
   return JSON.parse(readFileSync(out, "utf8")) as Reply;
 }
 
-/** 그 세션이 받은 자동 안내(붙여넣기 한 번 + Enter 한 번)가 nth 건이 될 때까지 — 마지막 안내 번호. */
+/** 그 세션이 받은 자동 안내(붙여넣기 한 번 + Enter 한 번 · agy 는 CLI 로 읽으라는 줄)가 nth 건이 될 때까지 — 마지막 안내 번호. */
 export async function noticed(session: string, nth = 1): Promise<string> {
-  const ids = (): string[] => [...typed(session).matchAll(/\x1b\[200~\[Mail\] \d+ messages\. Run mail_exchange take ([0-9a-f-]{36})\x1b\[201~\r/g)].map((found) => found[1]!);
+  const ids = (): string[] => [...typed(session)
+    .matchAll(/\x1b\[200~\[Mail\] \d+ messages(?:\. Run mail_exchange take ([0-9a-f-]{36})| \(notice ([0-9a-f-]{36})\)\. Run ainecto term mail check)\x1b\[201~\r/g)]
+    .map((found) => (found[1] ?? found[2])!);
   await until(() => ids().length >= nth, `mail notice ${nth} in ${session}`);
   expect(ids()).toHaveLength(nth);
   return ids().at(-1)!;

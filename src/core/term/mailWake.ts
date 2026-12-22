@@ -80,12 +80,13 @@ export class MailWake {
   private start(session: TermSession, slot: Slot): Promise<void> | undefined {
     const items = this.host.batch(session);
     if (items.length === 0 || !this.host.receives(session) || !session.noticeReady()) return undefined;
+    if (!rested(session)) return undefined;
     const mark = session.noticeMark();
     const origin = this.host.origin();
     if (slot.refused === mark || !origin) return undefined;
     const noticeId = session.mailbox.claimNotice(items);
     if (noticeId === undefined) return undefined;
-    const pointer = mailPointer(session.mailbox.noticeRefs(noticeId).length, noticeId);
+    const pointer = mailPointer(session.mailbox.noticeRefs(noticeId).length, noticeId, readsByCli(session));
     return session.typeNotice(pointer, origin, this.hold(session, pointer, items)).then((outcome) => this.settle(session, slot, { pointer, items }, outcome, mark));
   }
 
@@ -104,7 +105,7 @@ export class MailWake {
     }
     const mark = session.noticeMark();
     const origin = this.host.origin();
-    if (!session.noticeOpen() || !this.host.receives(session) || slot.refused === mark || !origin) return undefined;
+    if (!rested(session) || !session.noticeOpen() || !this.host.receives(session) || slot.refused === mark || !origin) return undefined;
     return session.pressNotice(pointer, origin, this.hold(session, pointer, items, true)).then((outcome) => this.settle(session, slot, held, outcome, mark));
   }
 
@@ -114,6 +115,7 @@ export class MailWake {
     return {
       check: () => {
         if (!this.host.receives(session)) throw new TermError("TERM_MAIL_NOT_ACCEPTED", "the session can no longer receive this mail");
+        if (!rested(session)) throw new TermError("TERM_SUBMIT_CHANGED", "the app started working again; the notice waits for its turn to end");
         if (!typed && !this.host.wakes(session, valid(items, mailbox.noticeRefs(pointer.noticeId)))) {
           throw new TermError("TERM_MAIL_GONE", "the mail was handled before the notice was typed");
         }
@@ -149,6 +151,17 @@ export class MailWake {
     mailbox.markNotice(noticeId, outcome.state);
     if (outcome.state !== "submitted") this.host.missed(session, held.items);
   }
+}
+
+/** 우편 도구 없이 CLI 로 읽는 세션인가(agy — mailLaunch). */
+function readsByCli(session: TermSession): boolean {
+  const { mail } = session.spec;
+  return mail !== undefined && "cli" in mail;
+}
+
+/** 지금 써도 되는 차례인가 — agy 에는 쉴 때만 쓴다(오르카 antigravity-mail-readiness 와 같다). Claude·Codex 는 작업 중에도 쓴다. */
+function rested(session: TermSession): boolean {
+  return !readsByCli(session) || session.turnEnded();
 }
 
 /** 안내가 고정한 건 중 아직 유효한 것. */

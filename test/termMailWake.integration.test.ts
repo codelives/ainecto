@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  agentFile, attachInPty, call, coordinator, daemonPids, holderPids, LONG, noticed, ok, pastes, personCli, rig, sessions, sleep, tool, typed, until,
+  agentFile, attachInPty, call, coordinator, daemonPids, holderPids, inside, LONG, noticed, ok, pastes, personCli, rig, sessions, sleep, tool, typed, until,
   useAgentRig, useTermRig, VERIFIED,
 } from "./termRig";
 
@@ -57,6 +57,41 @@ async function drain(session: string, noticeId: string, handle?: (mail: any) => 
     expect(await tool(session, { action: "ack", receipt: taken.mail.receipt })).toMatchObject({ status: "acked" });
   }
 }
+
+describe.runIf(VERIFIED)("우편 자동 깨우기 — agy(도구 없이 CLI 로 읽는다)", () => {
+  /** 그 세션이 안내대로 CLI 로 한 건 읽고 확인한다. */
+  const readOne = async (session: string): Promise<any> => {
+    const mail = (await inside(session, ["term", "mail", "check"])).out.data;
+    expect((await inside(session, ["term", "mail", "ack", mail.receipt])).out.data).toMatchObject({ status: "acked", remaining: 0 });
+    return mail;
+  };
+
+  it("작업자 — 총괄의 글에 깨어나고, 읽고 확인하면 다음 글에 다시 깨어난다 · 작업 중이면 끝난 뒤에", async () => {
+    const lead = await coordinator();
+    const w = await hire(lead, "w", { tool: "agy" });
+    await send("lead", { seq: 1, type: "report", attemptId: w.attemptId, body: "표지-하나" });
+    await noticed("w");
+    expect(typed("w")).not.toContain("표지-하나");
+    expect(await readOne("w")).toMatchObject({ data: { body: "표지-하나" } });
+    mode("w", "turn");
+    await send("lead", { seq: 2, type: "report", attemptId: w.attemptId, body: "표지-둘" });
+    await noticed("w", 2);
+    // 둘째 안내로 시작한 차례가 끝나지 않은 동안 온 글은 기다린다.
+    await send("lead", { seq: 3, type: "report", attemptId: w.attemptId, body: "표지-셋" });
+    await sleep(QUIET_MS);
+    expect(notices("w")).toHaveLength(2);
+    mode("w", "");
+    await noticed("w", 3);
+  }, LONG);
+
+  it("총괄 — 작업자의 결과에 깨어난다", async () => {
+    const lead = await coordinator("agy");
+    const w = await hire(lead, "w");
+    await send("w", done(1, w.attemptId, "표지-결과"));
+    await noticed("lead");
+    expect(await readOne("lead")).toMatchObject({ kind: "done", data: { result: "표지-결과" } });
+  }, LONG);
+});
 
 describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 바퀴", () => {
   it("진행만으로는 0회 → 질문과 함께 한 묶음 · 사람 판단이 열린 동안 다른 일이 끝나고 · 무보고 종료는 --after 로 대체 · 안내에는 본문이 없다", async () => {

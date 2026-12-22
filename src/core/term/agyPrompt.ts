@@ -5,7 +5,7 @@ import { inputText, type InputBox, type InputSight, type StyledScreen } from "./
  * Antigravity(agy) 입력란 판독(총괄 자동 수신 설계 «4») — 두 `─` 경계선 사이의 ASCII `>` · 커서 · 실제 글과 이어진 줄 · 하단을 함께 본다. 일반·대체 화면이 같은 함수를 쓴다.
  * 양식은 Orca(MIT · THIRD_PARTY_NOTICES.md)의 antigravity-composer.ts 를 참고해 우리 화면 관찰({@link StyledScreen}) 위에 다시 썼다. 고정 화면 15개로 확인한다.
  * 하단의 `? for shortcuts` = 대기, `esc to cancel` = 작업 중. 둘 다 없거나(초안을 치면 사라진다) 모르는 줄이 끼면 빈칸이라 하지 않는다.
- * ★판독만 있다 — 자동 입력은 세션별 도구 격리와 실물 확인 전까지 켜지 않는다(mailLaunch 의 agy 사유).
+ * 자동 안내(mailWake)와 저절로 닫기(autoClose)가 이 판독을 쓴다 — 판정 불가면 쓰지도 닫지도 않는다.
  */
 const RULE = /^─{8,}(?: ctx (?:<?\d{1,3}(?:\.\d+)?%|\d+(?:\.\d+)?[kKmM]?\/\d+(?:\.\d+)?[kKmM]?) ─+)?$/;
 const CARET = /^>(?:\s|$)/;

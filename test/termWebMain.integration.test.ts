@@ -75,8 +75,8 @@ describe.runIf(VERIFIED)("term 총괄 — 웹 표준 실행(총괄 웹·resume �
     expect(run.results[2]).toMatchObject({ ok: true, data: { name: "agent", role: "main", owner: A, command: ["agy", "--mode", "accept-edits"] } });
     await until(() => existsSync(join(rig.home, "agent-agent.args")), "agy started");
     const agy = firstArgs("agent") as string[];
-    expect(agy.slice(0, 3)).toEqual(["--mode", "accept-edits", "--add-dir"]);
-    expect(agy[4]).toBe("--agent");
+    expect(agy.slice(0, 4)).toEqual(["--no-server", "--mode", "accept-edits", "--add-dir"]);
+    expect(agy[5]).toBe("--agent");
     expect(JSON.stringify(await sessions())).not.toContain("append-system-prompt");
   }, LONG);
 

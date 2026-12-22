@@ -35,7 +35,7 @@ export interface DeskHost {
   /** 확보한 이름으로 작업자를 띄워 표에 등록한다(매니페스트에는 넣지 않는다). beforeSpawn 은 PTY 모듈을 불러온 뒤 띄우기 직전. */
   spawnWorker(main: TermSession, spec: { name: string; cwd: string; tool: TermAgentTool; launch: string[]; rules: TermRulesInfo; mail: MailSetup; project?: string;
     cols?: number; rows?: number }, beforeSpawn: () => void): Promise<TermSession>;
-  /** 이 도구에 우편 도구를 붙일 재료(서버 이름·이 holder 의 실행 배열 · Codex 는 도움말 확인) — 남은 기한 안에서. */
+  /** 이 도구에 우편 도구를 붙일 재료(서버 이름·이 holder 의 실행 배열 · Codex·agy 는 도움말 확인) — 남은 기한 안에서. */
   mailFacts(tool: TermAgentTool, at: { cwd: string; env: Record<string, string> }, context: Pick<DeskContext, "deadline" | "signal">): Promise<MailLaunchFacts>;
   /** 묶인 세션이면 지금 등록된 PC 연결이 같은 소유자의 것인가(묶이지 않은 세션은 늘 참) — 자동 수신과 도구 수령 전에 본다. */
   linked(session: TermSession): boolean;
@@ -353,10 +353,11 @@ export class WorkerDesk {
     }
   }
 
-  /** 우편 도구의 준비 — ready(등록됨) · starting(붙였지만 아직 등록 전) · manual(사유와 함께 CLI 로 확인). */
+  /** 자동 수신의 준비 — ready(도구가 등록됨 · CLI 로 읽는 agy 는 늘) · starting(붙였지만 아직 등록 전) · manual(사유와 함께 CLI 로 확인). */
   mailTool(session: TermSession): { state: "ready" | "starting" } | { state: "manual"; reason: MailSkip } {
     const { mail } = session.spec;
     if (!mail || "skip" in mail) return { state: "manual", reason: mail?.skip ?? "plain" };
+    if ("cli" in mail) return { state: "ready" };
     // 등록한 자식이 끝났으면(도구가 서버를 다시 띄우는 중) 새 자식이 등록할 때까지 준비된 것이 아니다.
     const children = [...(this.tools.get(session.instance) ?? [])];
     return { state: children.some((key) => processAlive(Number(key.split(" ")[0]))) ? "ready" : "starting" };

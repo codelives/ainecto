@@ -2,7 +2,7 @@ import { MAIL_TOOL } from "./mailLaunch";
 import type { InputSight } from "./screen";
 
 /**
- * 자동 안내 한 줄(총괄 자동 수신 설계 «2») — 입력칸에는 건수와 안내 번호만 넣는다. 이름·본문·경로·수령표는 넣지 않는다.
+ * 자동 안내 한 줄(총괄 자동 수신 설계 «2») — 입력칸에는 건수와 안내 번호, 읽는 법만 넣는다. 이름·본문·경로·수령표는 넣지 않는다.
  * 붙이기 → Enter 보류 또는 실행 → 제출 확인을 가르는 판정(순수 함수). 실제 쓰기는 TermSession.typeNotice·pressNotice 두 곳.
  */
 export interface Pointer {
@@ -16,8 +16,9 @@ export interface Pointer {
   others: number;
 }
 
-export function mailPointer(count: number, noticeId: string): Pointer {
-  return { line: `[Mail] ${count} messages. Run ${MAIL_TOOL} take ${noticeId}`, noticeId, enters: 0, shown: false, others: 0 };
+/** cli = 우편 도구가 없는 세션(agy) — 번호를 받는 명령이 없어 안내 번호는 표시로만 싣는다. */
+export function mailPointer(count: number, noticeId: string, cli = false): Pointer {
+  return { line: cli ? `[Mail] ${count} messages (notice ${noticeId}). Run ainecto term mail check` : `[Mail] ${count} messages. Run ${MAIL_TOOL} take ${noticeId}`, noticeId, enters: 0, shown: false, others: 0 };
 }
 
 /** 넣기 결과 — not-sent: 0바이트 · held: 붙였고 Enter 는 아직 · submitted: Enter 뒤 입력칸을 떠남 · leftover: Enter 뒤에도 남음 · unknown: 확인 불가. */

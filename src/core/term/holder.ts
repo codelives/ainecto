@@ -45,7 +45,7 @@ import { MailWake } from "./mailWake";
 import { NotifyDesk } from "./notifyDesk";
 import { newMailServer, withMailTool, type MailLaunchFacts } from "./mailLaunch";
 import { mainCommand, planMainLaunch, type MainFacts, type MainStart, type TermAgentTool, type TermRulesInfo } from "./termRules";
-import { probeCodexNoDaemon, probeSnapshotOff } from "./snapshotProbe";
+import { probeAgyNoServer, probeCodexNoDaemon, probeSnapshotOff } from "./snapshotProbe";
 import { isWebMainTool, webCommand } from "./webLaunch";
 import { WorkerDesk, type DeskContext } from "./workerDesk";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
@@ -1044,10 +1044,12 @@ class Holder {
     return { ...started, rules };
   }
 
-  /** 우편 도구를 붙일 재료 — 이 실행만의 서버 이름과 이 holder 가 도는 번들. Codex 만 도움말을 확인한다. */
+  /** 우편 도구를 붙일 재료 — 이 실행만의 서버 이름과 이 holder 가 도는 번들. Codex·agy 는 도움말을 확인한다. */
   private async mailFacts(tool: TermAgentTool, at: { cwd: string; env: Record<string, string> }, context: { deadline: number; signal: AbortSignal }): Promise<MailLaunchFacts> {
-    const codex = tool === "codex" ? await probeCodexNoDaemon({ cwd: at.cwd, env: at.env, remainingMs: context.deadline - Date.now(), signal: context.signal }) : undefined;
-    return { server: newMailServer(), command: runningCommand(), ...(codex ? { codex } : {}) };
+    const options = { cwd: at.cwd, env: at.env, remainingMs: context.deadline - Date.now(), signal: context.signal };
+    const codex = tool === "codex" ? await probeCodexNoDaemon(options) : undefined;
+    const agy = tool === "agy" ? await probeAgyNoServer(options) : undefined;
+    return { server: newMailServer(), command: runningCommand(), ...(codex ? { codex } : {}), ...(agy ? { agy } : {}) };
   }
 
   /**

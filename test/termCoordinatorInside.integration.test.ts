@@ -84,8 +84,8 @@ describe.runIf(VERIFIED)("세션 안에서 여는 총괄", () => {
     expect(agy).toMatchObject({ code: 0, out: { data: { role: "main", command: ["agy"], rules: APPLIED } } });
     await started("agent");
     const args = firstArgs("agent") as string[];
-    expect([args[0], args[2]]).toEqual(["--add-dir", "--agent"]);
-    expect(args).toHaveLength(4);
+    expect([args[0], args[1], args[3]]).toEqual(["--no-server", "--add-dir", "--agent"]);
+    expect(args).toHaveLength(5);
   }, LONG);
 
   it("실제 쓰임 — 일반 세션 A 에서 B 를 끝내고 같은 이름·폴더·프로젝트로 지정 재개하면 B 가 총괄로 이어진다", async () => {

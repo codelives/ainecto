@@ -31,9 +31,9 @@ class FakeSession {
   beforeType: () => void = () => undefined;
   afterEnter: () => void = () => undefined;
   onWake: () => void = () => undefined;
-  readonly spec: { cwd: string; env: Record<string, string>; mail: { server: string } | { skip: "agy" } };
+  readonly spec: { cwd: string; env: Record<string, string>; mail: { server: string } | { cli: true } | { skip: "agy" } };
 
-  constructor(readonly name: string, readonly role: "main" | "sub", mail: { server: string } | { skip: "agy" } = { server: SERVER }) {
+  constructor(readonly name: string, readonly role: "main" | "sub", mail: { server: string } | { cli: true } | { skip: "agy" } = { server: SERVER }) {
     this.spec = { cwd: "/w", env: {}, mail };
     this.mailbox = new Mailbox(this.instance, true, () => this.onWake());
   }
@@ -45,6 +45,9 @@ class FakeSession {
   noticeMark = (): string => String(this.changes);
   enterCount = (): number => this.enters;
   others = (): number => 0;
+  /** 앱이 작업 중이다 — 시험이 바꾼다. */
+  working = false;
+  turnEnded = (): boolean => !this.working;
   /** 붙인 뒤 사람이 손댔다 — 시험이 바꾼다. */
   touched = false;
   noticeTouched = (): boolean => this.touched;
@@ -94,7 +97,7 @@ class FakeSession {
   submitWorkerInput = async (): Promise<void> => undefined;
 }
 
-async function rig(options: { mail?: { skip: "agy" }; tool?: "claude" | "agy" } = {}) {
+async function rig(options: { mail?: { cli: true } | { skip: "agy" }; tool?: "claude" | "agy" } = {}) {
   const sessions = new Map<string, FakeSession>();
   const real = (session: FakeSession): TermSession => session as unknown as TermSession;
   let caller: FakeSession;
@@ -254,7 +257,62 @@ describe("우편 자동 깨우기 — 깨움 사유와 묶음", () => {
     expect(r.drain(b.worker, b.worker.pasted[0]!)).toEqual(["네"]);
   });
 
-  it("쓰지 않는다 — agy(지원 안 함)·도구 등록 전·다른 계정의 연결(P0)·임대 없음 · 조건이 돌아오면 그때 한 번", async () => {
+  it("agy — 도구 등록 없이 깨우고, 안내는 CLI 로 읽으라고 한다 · check·ack 로 처리하면 안내도 끝나고 다음 글에 다시 깨운다", async () => {
+    const r = await rig({ mail: { cli: true } });
+    const a = await r.hire("a", "agy", false);
+    await r.letter(r.main, a.worker, a.attemptId, "report", "하나");
+    await r.settle();
+    await r.letter(r.main, a.worker, a.attemptId, "report", "둘");
+    await r.settle();
+    expect(a.worker.pasted).toEqual([1, 2].map(() => expect.stringMatching(/^\[Mail\] 1 messages \(notice [0-9a-f-]{36}\)\. Run ainecto term mail check$/)));
+    expect(r.desk.flowView(r.real(a.worker))).toMatchObject({ tool: "ready", stored: 0, notified: 2 });
+    for (const body of ["하나", "둘"]) {
+      const mail = a.worker.mailbox.check();
+      if (!("receipt" in mail)) throw new Error("no mail");
+      expect(mail.data).toMatchObject({ body });
+      expect(a.worker.mailbox.ack(mail.receipt)).toMatchObject({ status: "acked" });
+    }
+    expect(a.worker.mailbox.noticeViews()).toEqual([]);
+    a.worker.working = true;
+    await r.letter(r.main, a.worker, a.attemptId, "report", "셋");
+    await r.settle();
+    expect(a.worker.pasted, "작업 중이면 칸이 비어도 기다린다").toHaveLength(2);
+    a.worker.working = false;
+    a.worker.onWake();
+    await r.settle();
+    expect(a.worker.pasted).toHaveLength(3);
+  });
+
+  it("agy — 붙인 뒤 다시 일하기 시작하면 Enter 를 미루고, 쉬면 이어 누른다 · 붙이기 직전이면 0바이트로 물러났다가 다시 한 번", async () => {
+    const r = await rig({ mail: { cli: true } });
+    const [a, b] = [await r.hire("a", "agy", false), await r.hire("b", "agy", false)];
+    a.worker.mode = "held";
+    // 확인을 지나 붙인 바로 뒤에 앱이 일하기 시작한다.
+    a.worker.beforeType = () => queueMicrotask(() => void (a.worker.working = true));
+    await r.letter(r.main, a.worker, a.attemptId, "report", "하나");
+    await r.settle();
+    a.worker.mode = "";
+    a.worker.onWake();
+    await r.settle();
+    expect([a.worker.pasted.length, a.worker.enters]).toEqual([1, 0]);
+    a.worker.working = false;
+    a.worker.onWake();
+    await r.settle();
+    expect([a.worker.pasted.length, a.worker.enters]).toEqual([1, 1]);
+
+    b.worker.beforeType = () => void (b.worker.working = true);
+    await r.letter(r.main, b.worker, b.attemptId, "report", "둘");
+    await r.settle();
+    expect(b.worker.pasted).toEqual([]);
+    b.worker.beforeType = () => undefined;
+    b.worker.working = false;
+    b.worker.changes += 1;
+    b.worker.onWake();
+    await r.settle();
+    expect(b.worker.pasted).toHaveLength(1);
+  });
+
+  it("쓰지 않는다 — agy(--no-server 를 모름)·도구 등록 전·다른 계정의 연결(P0)·임대 없음 · 조건이 돌아오면 그때 한 번", async () => {
     const agy = await rig({ mail: { skip: "agy" } });
     const x = await agy.hire("x", "agy", false);
     await agy.letter(agy.main, x.worker, x.attemptId, "report", "지시");

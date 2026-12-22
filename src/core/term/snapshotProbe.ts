@@ -1,6 +1,6 @@
 import { AGENT_STOP_WAIT_MS } from "../agent/limits";
 import { killTree, resolveCommand, spawnCapture } from "../os/launch";
-import { helpDeclaresNoDaemon, type CodexSupport } from "./mailLaunch";
+import { helpDeclaresNoDaemon, helpDeclaresNoServer, type AgySupport, type CodexSupport } from "./mailLaunch";
 import { helpDeclaresSnapshotOff, type TermAgentTool } from "./termRules";
 
 /**
@@ -25,6 +25,12 @@ export async function probeCodexNoDaemon(options: ProbeOptions): Promise<CodexSu
   return probe && { exe: probe.exe, noDaemon: helpDeclaresNoDaemon(probe.help) };
 }
 
+/** agy 를 CLI 우편으로 깨울 수 있나 — 같은 실행 파일의 `agy --help` 가 `--no-server` 를 선언하는가. 미확인이면 undefined. */
+export async function probeAgyNoServer(options: ProbeOptions): Promise<AgySupport | undefined> {
+  const probe = await probeHelp("agy", options);
+  return probe && { exe: probe.exe, noServer: helpDeclaresNoServer(probe.help) };
+}
+
 interface ProbeOptions {
   cwd: string;
   env: Record<string, string>;
@@ -32,12 +38,13 @@ interface ProbeOptions {
   signal: AbortSignal;
 }
 
-/** 그 도구의 `--help` 를 세션과 같은 cwd·env 에서 한 번 — 정상 종료면 실행 파일과 출력, 그 밖(없음·띄우기 실패·0 아닌 종료·기한·취소)은 undefined. */
+/** 그 도구의 `--help` 를 세션과 같은 cwd·env 에서 한 번 — 정상 종료면 실행 파일과 출력(agy 는 도움말을 표준 오류로 낸다), 그 밖(없음·띄우기 실패·0 아닌 종료·기한·취소)은 undefined. */
 function probeHelp(tool: TermAgentTool, options: ProbeOptions): Promise<{ exe: string; help: string } | undefined> {
   const exe = resolveCommand(tool, options.env);
   if (exe === undefined || options.remainingMs <= 0 || options.signal.aborted) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     let stdout = "";
+    let stderr = "";
     let settled = false;
     let child: ReturnType<typeof spawnCapture>;
     const finish = (result: { exe: string; help: string } | undefined): void => {
@@ -59,8 +66,8 @@ function probeHelp(tool: TermAgentTool, options: ProbeOptions): Promise<{ exe: s
     }
     options.signal.addEventListener("abort", stop, { once: true });
     child.stdout.on("data", (chunk) => { stdout += String(chunk); });
-    child.stderr.resume();
+    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
     child.on("error", () => finish(undefined));
-    child.on("close", (code) => finish(code === 0 ? { exe, help: stdout } : undefined));
+    child.on("close", (code) => finish(code === 0 ? { exe, help: `${stdout}\n${stderr}` } : undefined));
   });
 }

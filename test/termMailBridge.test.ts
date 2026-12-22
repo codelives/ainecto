@@ -2,7 +2,7 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { TermError } from "../src/core/term/errors";
 import { runMailBridge, toolAction } from "../src/core/term/mailBridge";
-import { helpDeclaresNoDaemon, withMailTool } from "../src/core/term/mailLaunch";
+import { helpDeclaresNoDaemon, helpDeclaresNoServer, withMailTool } from "../src/core/term/mailLaunch";
 import { parseMailFlowAction, type MailFlowAction } from "../src/core/term/protocol";
 import { planWorkerLaunch } from "../src/core/term/termRules";
 
@@ -33,16 +33,26 @@ describe("mailLaunch — 이 실행만의 서버 하나", () => {
     ]);
   });
 
+  it("agy — 도구는 없이 확인한 실행 파일에 --no-server 한 번, 고른 옵션은 그대로 · CLI 로 깨운다", () => {
+    const agy = { exe: "/opt/bin/agy", noServer: true };
+    expect(withMailTool(planWorkerLaunch("agy", undefined, ["--model", "m-high"]), "agy", { ...facts, agy }))
+      .toMatchObject({ argv: ["/opt/bin/agy", "--no-server", "--model", "m-high"], mail: { cli: true } });
+  });
+
   it("붙이지 않는다 — 도움말에 없음·미확인 Codex 와 agy 는 원래 실행 배열과 사유", () => {
     expect(withMailTool(planWorkerLaunch("codex"), "codex", facts)).toMatchObject({ argv: ["codex"], mail: { skip: "unverified" } });
     expect(withMailTool(planWorkerLaunch("codex"), "codex", { ...facts, codex: { exe: "/x/codex", noDaemon: false } }))
       .toMatchObject({ argv: ["codex"], mail: { skip: "unsupported" } });
     expect(withMailTool(planWorkerLaunch("agy"), "agy", facts)).toMatchObject({ argv: ["agy"], mail: { skip: "agy" } });
+    expect(withMailTool(planWorkerLaunch("agy"), "agy", { ...facts, agy: { exe: "/x/agy", noServer: false } })).toMatchObject({ argv: ["agy"], mail: { skip: "agy" } });
   });
 
   it("도움말 — 줄 머리의 선언만 센다", () => {
     expect(helpDeclaresNoDaemon("Options:\n      --no-daemon\n          Run without the shared background server")).toBe(true);
     expect(helpDeclaresNoDaemon("      --remote\n          cannot be combined with --no-daemon\n")).toBe(false);
+    // 1.6.2 의 모양 — 옵션과 설명이 한 줄이다.
+    expect(helpDeclaresNoServer("Usage of agy:\n  --no-server                     Run with an embedded language server instead\n  --output-format  x")).toBe(true);
+    expect(helpDeclaresNoServer("Usage of agy:\n  --server                        Attach to a running server (see --no-server)\n")).toBe(false);
   });
 });
 

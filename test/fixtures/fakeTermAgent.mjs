@@ -3,7 +3,8 @@
 // 입력칸 하나를 그린다(아래). 붙여넣기(ESC[200~ … ESC[201~) 뒤 Enter 면 working → idle 을 알린다. 붙여넣기 밖에서 친 한 줄(끝 CR)은 /bin/sh -c 로 자식에서 실행한다 —
 // 세션 안 계보에서 07 요청을 보내는 자리(총괄·작업자의 명령). 승인창·모델은 없다.
 // 우편 도구(총괄 자동 수신) — 실행 인자의 MCP 서버(Claude --mcp-config · Codex -c mcp_servers.*)를 도구처럼 자식으로 띄워 두고,
-// 친 줄이 `@mcp <결과 파일> <인자 파일>` 이면 그 서버의 mail_exchange 를 한 번 불러 결과를 파일에 쓴다. `--help` 에는 --no-daemon 을 선언한다.
+// 친 줄이 `@mcp <결과 파일> <인자 파일>` 이면 그 서버의 mail_exchange 를 한 번 불러 결과를 파일에 쓴다. `--help` 에는 --no-daemon(표준 출력)과 agy 의 --no-server(표준 오류)를 선언한다.
+// 실행 인자에 `--no-server` 가 있으면 agy 다 — 우편 도구 없이 agy 모양의 입력칸을 그린다.
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -13,12 +14,21 @@ import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
 if (args[0] === "--help") {
   process.stdout.write("      --no-daemon\n          Run without the shared background server\n");
+  process.stderr.write("Usage of agy:\n  --no-server                     Run with an embedded language server instead of attaching to or starting a shared server\n");
   process.exit(0);
 }
 const name = process.env.AINECTO_TERM_SESSION ?? "unknown";
 const file = (suffix) => join(homedir(), `agent-${name}.${suffix}`);
 appendFileSync(file("args"), `${JSON.stringify(args)}\n`);
-const report = (state) => process.stdout.write(`\x1b]7501;state=${state}\x07`);
+const agy = args.includes("--no-server");
+let busy = false;
+const report = (state) => {
+  process.stdout.write(`\x1b]7501;state=${state}\x07`);
+  // agy 의 하단은 상태를 따라간다 — 다른 도구는 그대로(다시 그리지 않는다).
+  if (!agy || /:id=/.test(state) || busy === (state === "working")) return;
+  busy = state === "working";
+  draw();
+};
 
 /** 실행 인자에 실린 MCP 서버 하나 — 없으면 undefined. */
 function mcpServer() {
@@ -57,10 +67,11 @@ if (server) {
  * shell: 제출 뒤 루트는 done 이지만 이 낱말이 지워질 때까지 뒤에서 명령 하나가 돈다(실측 Codex 0.178.0 — 새 세션으로 띄우고, 상태 보고 없이, 끝나면 화면만 다시 그린다).
  * full: 대체 화면에 경고 0개 Codex 처럼 그린다(상태 줄 · 마지막 줄은 빈칸이면 단축키 안내, 글이 들면 빈 줄) · list: full 에서 글이 들면 위 선 바로 위에 완성 목록을 그린다.
  * 칸 속 줄바꿈은 다음 줄로(두 칸 들여) 그린다.
+ * agy 는 `> ` 와 하단(빈칸이면 대기 `? for shortcuts` · 작업 중 `esc to cancel` · 글이 들면 사라진다). tray: 하단 위에 뒤에서 도는 작업 목록 한 줄을 그린다.
  */
 const LAG_MS = 2000;
 // Codex 는 추론 단계 ultra 에서만 화살표의 글자가 다르다(실측 0.178.0 — max 는 `›` 에 색만 입힌다).
-const mark = !args.some((arg) => arg.startsWith("mcp_servers.")) ? "❯" : args.includes("model_reasoning_effort=ultra") ? "\x1b[1;38;2;186;130;255m»\x1b[0m" : "›";
+const mark = agy ? ">" : !args.some((arg) => arg.startsWith("mcp_servers.")) ? "❯" : args.includes("model_reasoning_effort=ultra") ? "\x1b[1;38;2;186;130;255m»\x1b[0m" : "›";
 let typed = "";
 let pasted = false;
 const mode = () => {
@@ -82,7 +93,10 @@ function draw() {
   const rule = "─".repeat(cols);
   const body = rows.map((row, index) => `${index === 0 ? `${mark} ` : "  "}${row}`);
   const top = has("full") ? (process.stdout.rows ?? 24) - rows.length - 3 : 1;
-  const footer = has("full") ? ["  model-y · /work", typed === "" ? "  ← for agents · ? for shortcuts" : ""] : [];
+  const tray = has("tray") ? ["● [14:12:56] npm run dev running", rule] : [];
+  const hint = typed !== "" ? "" : busy ? "esc to cancel" : "? for shortcuts";
+  const footer = agy ? [...tray, `${hint.padEnd(Math.max(0, cols - 25))}auto · Model · high`]
+    : has("full") ? ["  model-y · /work", typed === "" ? "  ← for agents · ? for shortcuts" : ""] : [];
   const above = has("full") ? `\x1b[?1049h\x1b[H\x1b[2J${has("list") && typed !== "" ? `\x1b[${top - 1};1H  /new   start a chat` : ""}\x1b[${top};1H` : "\x1b[H\x1b[2J";
   const frame = `${above}${[rule, ...body, rule, ...footer].join("\r\n")}\x1b[${top + rows.length};${rows.at(-1).length + 3}H`;
   if (has("lag")) setTimeout(() => process.stdout.write(frame), LAG_MS);
@@ -129,7 +143,7 @@ process.stdin.on("data", (chunk) => {
     return;
   }
   // 자동 안내와 사람이 덧붙인 글이 한 줄로 들어오면 에이전트처럼 둘 다 받는다 — 안내 뒤 남은 글이 명령이다.
-  const rest = typed.replace(/\[Mail\] \d+ messages\. Run mail_exchange take [0-9a-f-]{36}/, "");
+  const rest = typed.replace(/\[Mail\] \d+ messages(?:\. Run mail_exchange take [0-9a-f-]{36}| \(notice [0-9a-f-]{36}\)\. Run ainecto term mail check)/, "");
   const [line, paste] = rest !== typed && rest !== "" ? [rest, false] : [typed, pasted];
   typed = "";
   pasted = false;
