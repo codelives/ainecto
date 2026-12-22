@@ -57,7 +57,8 @@ if (server) {
  * 칸 속 줄바꿈은 다음 줄로(두 칸 들여) 그린다.
  */
 const LAG_MS = 2000;
-const mark = args.some((arg) => arg.startsWith("mcp_servers.")) ? "›" : "❯";
+// Codex 는 추론 단계 ultra 에서만 화살표가 다르다(실측 0.178.0).
+const mark = !args.some((arg) => arg.startsWith("mcp_servers.")) ? "❯" : args.includes("model_reasoning_effort=ultra") ? "\x1b[1;38;2;186;130;255m»\x1b[0m" : "›";
 let typed = "";
 let pasted = false;
 const mode = () => {

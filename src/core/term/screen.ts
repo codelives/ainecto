@@ -186,11 +186,11 @@ export function inputText(screen: StyledScreen, box: InputBox): { text: string; 
 /**
  * 지원하는 앱의 프롬프트 글자 → 그 앱이 빈 입력칸에 스스로 그리는 글(자리 안내·추천 문구)의 속성. ★색은 이 표 한 곳에만 둔다(일반·전체 화면 공용).
  * Claude Code(12-22 실측 2.1.354) = 밝은 테마 256색 240(24비트 색 터미널에서는 같은 색이 #5f5f5f) · 어두운 테마 셋 흐림(SGR 2) · `light-ansi` 8번 색.
- * 사람이 친 글은 여섯 테마 모두 이 속성으로 그려지지 않는다. Codex = 흐림(실측: _workspace/design/ainecto-term-realtime-notify-20261217.md 실측 10).
+ * 사람이 친 글은 여섯 테마 모두 이 속성으로 그려지지 않는다. Codex = 흐림(실측: _workspace/design/ainecto-term-realtime-notify-20261217.md 실측 10) — «»»는 추론 단계 ultra 의 화살표(12-22 실측 0.178.0).
  * 다른 글자·속성은 지원하지 않는다(판정 불가 또는 초안).
  */
 const PROMPT_HINTS: ReadonlyMap<string, readonly CellStyle[]> = new Map<string, readonly CellStyle[]>([
-  ["❯", [{ fg: 240 }, { fg: "#5f5f5f" }, { dim: true }, { fg: 8 }]], ["›", [{ dim: true }]],
+  ["❯", [{ fg: 240 }, { fg: "#5f5f5f" }, { dim: true }, { fg: 8 }]], ["›", [{ dim: true }]], ["»", [{ dim: true }]],
 ]);
 const RULE_LINE = /^─+$/;
 /** 대화 제목이 든 윗선 «──… 제목 ─». */

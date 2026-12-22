@@ -238,6 +238,16 @@ export const compute: ComputeModule = {
       status: { kind: "status", tool: "codex", lines: ["  M low · /w", "", "  ← for agents"] },
     },
     {
+      // 추론 단계 ultra 의 Codex — 화살표만 «»»(색)이고 입력칸·상태줄은 같다.
+      name: "full-screen prompt box (Codex ultra arrow)",
+      cols: 40,
+      rows: 6,
+      output: `\x1b[?1049h\x1b[2;1H${"─".repeat(40)}\r\n\x1b[1;38;2;186;130;255m»\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\r\n${"─".repeat(40)}\r\n  M ultra · /w\r\n  ← for agents · ? for shortcuts\x1b[3;3H`,
+      inspect: "blank",
+      input: { kind: "input", tool: "codex", state: "blank", text: "", end: true },
+      status: { kind: "status", tool: "codex", lines: ["  M ultra · /w", "  ← for agents · ? for shortcuts"] },
+    },
+    {
       // 승인 선택지가 위에 겹치면 뒤에 정상 입력란이 남아 있어도 판정 불가(P0).
       name: "full-screen prompt box under a menu",
       cols: 40,

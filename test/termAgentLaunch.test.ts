@@ -12,7 +12,7 @@ import { agyOptionsFrom } from "../src/core/term/agentLaunchAgy";
 import { codexModesAllowedBy, codexOptionsFrom } from "../src/core/term/agentLaunchCodex";
 import { compute } from "../src/core/term/compute";
 import { isStatusSight, trackScreenFlags } from "../src/core/term/screen";
-import { claudeIdle, CODEX_BLANK, codexRule, paint } from "./fixtures/fullScreenPrompts";
+import { claudeIdle, CODEX_BLANK, codexRule, codexUltra, paint } from "./fixtures/fullScreenPrompts";
 
 /**
  * KAN-2042 순서 1 — 기본 Agent 어댑터(Codex → agy → Claude). 명령 대역(fixtures/fakeAgentLaunch.mjs)이 진짜 자식 프로세스로 돈다.
@@ -353,6 +353,22 @@ describe("적용 판정(순수)과 판독 수단", () => {
     const actual = await read(codexScreen(["  M-6.1-Sol low · ~/w"]), options);
     expect(judgeAgentLaunch({ mode: "mine", selection: { model: "m-sol", effort: "low" } }, actual)).toEqual({ state: "verified", actual });
     expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m-sol", effort: "low" } }, actual)).toEqual({ state: "unverified", field: "mode" });
+  });
+
+  it("Codex 추론 단계 ultra(검토3 P0) — 입력칸 화살표가 «»»여도 상태줄을 읽어 고른 값을 확인한다(전체 화면·좁은 폭·일반 화면) · 본문의 같은 글은 여전히 아니다", async () => {
+    const options = ready(codexOptionsFrom([{ id: "m-sol", model: "m-sol", displayName: "M-6.1-Sol", supportedReasoningEfforts: [{ reasoningEffort: "high" }, { reasoningEffort: "ultra" }] }], null));
+    const read = readOn("codex");
+    const ultra = (...screen: Parameters<typeof codexScreen>) => { const shot = codexScreen(...screen); return { ...shot, output: codexUltra(shot.output) }; };
+    const actual = { model: "m-sol", effort: "ultra", mode: "readOnly" };
+    const line = "  M-6.1-Sol ultra · Read Only · Ask for approval · /w";
+    expect(await read(ultra([line]), options)).toEqual(actual);
+    expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m-sol", effort: "ultra" } }, await read(ultra([line]), options))).toEqual({ state: "verified", actual });
+    expect(await read(ultra(["  M-6.1-Sol ultra · Read Only · Ask for", "  approval · /w"], { cols: 48, footer: "  ← for agents        ⚠ 2 warnings · f2 to view" }), options))
+      .toEqual({ model: "m-sol", effort: "ultra" });
+    // 일반 화면(`--no-alt-screen`)의 Codex 도 같은 화살표를 그린다(12-22 실측).
+    const inline = ["  >_ OpenAI Codex", "", codexRule(80), codexUltra(CODEX_BLANK), codexRule(80), line, "  ← for agents · ? for shortcuts"];
+    expect(await read({ cols: 80, rows: 24, output: `${inline.join("\r\n")}\x1b[4;3H` }, options)).toEqual(actual);
+    expect(await read(ultra([], { body: ["─".repeat(80), line] }), options)).toBeUndefined();
   });
 
   it("Codex 권한(실측 0.178.0 12-22) — 우리 상태줄의 두 칸이 아는 짝일 때만 읽는다 · 좁은 폭·긴 폴더·신뢰 창·사용자 설정 권한·시작 중은 틀린 권한으로 읽지 않는다", async () => {

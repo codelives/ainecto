@@ -864,7 +864,7 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
   const NOTICE = "0f088a0f-44e8-4ded-9287-39c063c919be";
 
   /** 입력칸을 그리는 가짜 도구 하나. mode = 변형(fakeTermAgent 머리말), tool = 세션이 띄웠다고 적힌 도구. got = 받은 바이트. */
-  async function boxRig(name: string, mode = "", tool = "claude", args: string[] = []) {
+  async function boxRig(name: string, mode = "", tool = "claude", args: readonly string[] = []) {
     const home = await mkdtemp(join(await realpath(tmpdir()), `term-notice-${name}-`));
     const setMode = (value: string): Promise<void> => writeFile(join(home, `agent-${name}.mode`), value);
     await setMode(mode);
@@ -874,7 +874,7 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
     const hold: NoticeHold = { check: () => undefined, typed: () => void calls.push("typed"), pressing: () => void calls.push("pressing") };
     const pointer = mailPointer(2, NOTICE);
     const screen = async (): Promise<string> => (await session.read({ scrollback: false })).join("\n");
-    await until(async () => session.info().agentState === "idle" && /[❯›]/.test(await screen()), "box");
+    await until(async () => session.info().agentState === "idle" && /[❯›»]/.test(await screen()), "box");
     return { session, screen, hold, calls, pointer, setMode, paste: pasteBytes(pointer.line, true),
       got: async (): Promise<string> => await readFile(join(home, `agent-${name}.in`), "utf8").catch(() => ""),
       type: () => session.typeNotice(pointer, ORIGIN, hold), press: () => session.pressNotice(pointer, ORIGIN, hold),
@@ -1008,8 +1008,8 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
   }, 30_000);
 
   it("초안에 붙여 넣은 터미널 화면(재검토 P0 3) — 초안 속 선과 프롬프트를 입력칸으로 보지 않는다: 안내·후속 과제 0바이트", async () => {
-    for (const [tool, mark] of [["claude", "❯"], ["codex", "›"]] as const) {
-      const r = await boxRig(`pasted-${tool}`, "", tool, tool === "codex" ? ["mcp_servers.x"] : []);
+    for (const [tool, mark, ...args] of [["claude", "❯"], ["codex", "›", "mcp_servers.x"], ["codex", "»", "mcp_servers.x", "model_reasoning_effort=ultra"]] as const) {
+      const r = await boxRig(`pasted-${tool}${args.length}`, "", tool, args);
       const give = async (line: string) => {
         try {
           const ready = await r.session.awaitAgentReady(5_000, new AbortController().signal);
@@ -1032,8 +1032,8 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
     }
   }, 30_000);
 
-  it("경고 0개 Codex 전체 화면 — 붙인 안내만 있으면 Enter 한 번 · 목록이 떠 있으면 Enter 0 · 보류된 안내를 Ctrl+U 로 지우면 release", async () => {
-    const codex = ["mcp_servers.x"];
+  it.each([["high", []], ["ultra(화살표 «»»)", ["model_reasoning_effort=ultra"]]] as const)("경고 0개 Codex 전체 화면 · %s — 붙인 안내만 있으면 Enter 한 번 · 목록이 떠 있으면 Enter 0 · 보류된 안내를 Ctrl+U 로 지우면 release", async (_, effort) => {
+    const codex = ["mcp_servers.x", ...effort];
     const [ok, list, erased] = await Promise.all([boxRig("bare", "full", "codex", codex), boxRig("bare-list", "full list", "codex", codex),
       boxRig("bare-erased", "full ask", "codex", codex)]);
     expect(await ok.type()).toEqual({ state: "submitted" });

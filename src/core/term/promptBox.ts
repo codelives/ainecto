@@ -46,8 +46,11 @@ const FORMS = {
     },
   },
   codex: {
-    /** 화살표 + 공백. */
-    prompt: "› ",
+    /**
+     * 화살표 + 공백 → 색을 입혀 그리는가. 추론 단계 ultra 만 «»»에 색을 입힌다(12-22 실측 0.178.0 · high 와 같은 순서로 나란히 녹화) — 자리 안내·친 글·하단·
+     * 완성 목록·승인 창은 다른 단계와 같고, 목록·승인 창의 선택 표시는 ultra 에서도 `›` 다.
+     */
+    prompts: { "› ": false, "» ": true } as Readonly<Record<string, boolean>>,
     placeholder: "Ask Codex to do anything",
     shortcuts: "← for agents · ? for shortcuts",
     /** 경고 표시 — 한 개면 단수(12-18 탐침 실측 «⚠ 1 warning · f2 to view»). */
@@ -152,7 +155,7 @@ export function fullScreenFrame(screen: PromptScreen, cols: number, rows: number
   while (bottom < rows && !borderish(bottom)) bottom += 1;
   if (top < 0 || bottom >= rows || !fullRule(bottom)) return undefined;
   const first = line(top + 1);
-  const tool: Tool | undefined = first.startsWith(FORMS.claude.prompt) ? "claude" : first.startsWith(FORMS.codex.prompt) ? "codex" : undefined;
+  const tool: Tool | undefined = first.startsWith(FORMS.claude.prompt) ? "claude" : codexPrompt(first) !== undefined ? "codex" : undefined;
   if (tool === undefined) return undefined;
   const rule = uniformStyle(screen, bottom, 0, cols);
   if (rule === MIXED) return undefined;
@@ -259,13 +262,21 @@ function isMenu(text: string): boolean {
   return FORMS.menu.choice.test(text) || FORMS.menu.notices.some((notice) => lower.includes(notice));
 }
 
-/** 그 도구의 빈 입력 한 줄인가 — Claude 는 화살표+NBSP 뿐이거나 그 뒤가 모두 앱이 그린 추천·안내 글({@link hintOnly}), Codex 는 화살표+공백 뿐 또는 굵은 화살표 + 기본 공백 + 흐린 안내 문구 전체. */
+function codexPrompt(text: string): string | undefined {
+  return Object.keys(FORMS.codex.prompts).find((prompt) => text.startsWith(prompt));
+}
+
+/** 그 도구의 빈 입력 한 줄인가 — Claude 는 화살표+NBSP 뿐이거나 그 뒤가 모두 앱이 그린 추천·안내 글({@link hintOnly}), Codex 는 화살표+공백 뿐 또는 굵은 화살표(색은 ultra 만 · 값은 보지 않는다) + 기본 공백 + 흐린 안내 문구 전체. */
 function blankShape(screen: StyledScreen, row: number, tool: Tool): boolean {
   const text = screen.lines[row] ?? "";
   if (tool === "claude") return text === FORMS.claude.prompt || hintOnly(screen, row, FORMS.claude.prompt.length);
-  if (text === FORMS.codex.prompt) return true;
-  if (text !== `${FORMS.codex.prompt}${FORMS.codex.placeholder}`) return false;
-  return isDeepStrictEqual(uniformStyle(screen, row, 0, 1), { bold: true })
+  const prompt = codexPrompt(text);
+  if (prompt === undefined) return false;
+  if (text === prompt) return true;
+  const arrow = uniformStyle(screen, row, 0, 1);
+  if (text !== `${prompt}${FORMS.codex.placeholder}` || arrow === undefined || arrow === MIXED) return false;
+  const { fg, ...ink } = arrow;
+  return isDeepStrictEqual(ink, { bold: true }) && (fg === undefined || FORMS.codex.prompts[prompt] === true)
     && uniformStyle(screen, row, 1, 2) === undefined
     && isDeepStrictEqual(uniformStyle(screen, row, 2, text.length), { dim: true });
 }

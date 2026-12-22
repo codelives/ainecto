@@ -30,7 +30,7 @@ function draw(line, body = []) {
     process.stdout.write(`\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J${[...dialog, RIGHT("", line)].join("\r\n")}`);
     return;
   }
-  const box = { claude: [rule(), "❯\u00a0", rule(), line], codex: [rule(), "› ", rule(), ...(line ? [line] : []), "  ← for agents · ? for shortcuts"],
+  const box = { claude: [rule(), "❯\u00a0", rule(), line], codex: [rule(), config("model_reasoning_effort") === "ultra" ? "\x1b[1;38;2;186;130;255m»\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m" : "› ", rule(), ...(line ? [line] : []), "  ← for agents · ? for shortcuts"],
     agy: [rule(), "> \x1b[2mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[0m", rule(), RIGHT("? for shortcuts", line.length + 16 > process.stdout.columns ? "" : line)] }[tool];
   // Codex 의 하단은 화면 마지막 줄이다.
   const from = tool === "codex" ? process.stdout.rows - box.length + 1 - Math.max(0, Math.ceil(line.length / process.stdout.columns) - 1) : top.length + 1;

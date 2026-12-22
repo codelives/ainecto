@@ -169,6 +169,15 @@ describe.runIf(VERIFIED)("기본 Agent — 고른 설정을 확인하기 전에�
     client.close();
   }, LONG);
 
+  it("Codex 추론 단계 ultra(검토3 P0) — 입력칸 화살표가 «»»로 바뀌어도 고른 값을 확인해 연다 · 권한과 함께도", async () => {
+    const { client, create, chosen } = await connect();
+    const actual = { model: "m-two", effort: "ultra" };
+    expect(await create("u1", "codex", await chosen("codex", "m-two", "ultra"), 3_000)).toMatchObject({ state: "verified", actual });
+    expect(await create("u2", "codex", await chosen("codex", "m-two", "ultra", "readOnly"), 3_000)).toMatchObject({ state: "verified", actual: { ...actual, mode: "readOnly" } });
+    expect(await names()).toEqual(["u1", "u2"]);
+    client.close();
+  }, LONG);
+
   it("Codex — 본문의 글은 상태줄이 아니다(검토1 P0 2): 본문에 고른 권한과 같은 줄이 있어도 입력칸에 딸린 진짜 상태줄로만 판정해 다르면 치운다", async () => {
     const { client, create } = await connect();
     mode("body");

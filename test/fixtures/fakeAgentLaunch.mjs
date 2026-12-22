@@ -36,7 +36,7 @@ if (args[0] === "models") {
   const model = (id, efforts, extra = {}) => ({ id, model: id, displayName: id.toUpperCase(), hidden: false, isDefault: false,
     defaultReasoningEffort: "medium", supportedReasoningEfforts: effort(...efforts), ...extra });
   const PAGES = {
-    "": { data: [model("m-one", ["low", "medium", "high", "persistent"]), model("m-two", ["low", "high"])], nextCursor: "c1" },
+    "": { data: [model("m-one", ["low", "medium", "high", "persistent"]), model("m-two", ["low", "high", "ultra"])], nextCursor: "c1" },
     c1: { data: [model("m-three", ["medium"])], nextCursor: "c2" },
     c2: { data: [model("m-four", [])], nextCursor: null },
   };

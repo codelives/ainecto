@@ -138,6 +138,7 @@ describe("term prompt box (우편함 02 ‘초안’)", () => {
     expect(await judge([`❯ ${DIM}Try "fix lint errors"${OFF}`], 3)).toBe("blank");
     expect(await judge([`❯ \x1b[90mTry "fix lint errors"${OFF}`], 3)).toBe("blank");
     expect(await judge([`› ${DIM}Ask Codex to do anything${OFF}`], 3)).toBe("blank");
+    expect(await judge([`» ${DIM}Ask Codex to do anything${OFF}`], 3)).toBe("blank");
   });
 
   it("초안 — 기본색 글·커서가 옮겨 간 회색 글·공백·여러 줄·흐린 화살표·붙여넣기 표지·다른 앱의 안내 색", async () => {
@@ -151,10 +152,12 @@ describe("term prompt box (우편함 02 ‘초안’)", () => {
     expect(await judge([`❯ ${DIM}hello${OFF} world`], 3)).toBe("draft");
     expect(await judge([`❯ ${DIM}hello ${GRAY}world${OFF}`], 3)).toBe("draft");
     expect(await judge([`› ${GRAY}Ask Codex to do anything${OFF}`], 3)).toBe("draft");
+    expect(await judge([`» ${GRAY}Ask Codex to do anything${OFF}`], 3)).toBe("draft");
+    expect(await judge(["» Ask Codex to do anything"], 3)).toBe("draft");
   });
 
   it("화면 폭을 채우지 않거나 들여 그린 선·프롬프트는 경계가 아니다(재검토 P0 3) — 초안에 붙여 넣은 화면", async () => {
-    for (const mark of ["❯", "›"]) {
+    for (const mark of ["❯", "›", "»"]) {
       expect(await judge([`${mark} DRAFT`, "  ────────", `  ${mark} `], 5, "\x1b[5;5H")).toBe("draft");
       expect(await judge([`  ${mark} `], 5)).toBe("unknown");
     }
