@@ -125,6 +125,11 @@ export interface InputSight {
   state: "blank" | "draft";
   text: string;
   end: boolean;
+  /**
+   * 하단만으로는 입력칸인지 모른다 — 경고가 없는 Codex 는 글이 들면 마지막 줄이 비어 완성 목록 때와 같다(12-22 실측). 목록이 안 보일 때만 싣는다.
+   * ★붙인 안내가 원문 그대로 있는지에만 쓴다(mailPointer.pointerSight) — 다른 글이면 판독 불가다.
+   */
+  bare?: true;
 }
 
 /** 계산 모듈이 돌려준 값이 입력칸 관찰인가 — 옛 모듈은 문자열만 돌려준다. */
@@ -179,6 +184,13 @@ const TITLED_RULE = /^─+ .*\S ─+$/;
  * 기본 글자의 공백과, 지운 글 자리를 덮은 줄 끝의 공백은 넘긴다(글을 치면 안내 글 자체가 사라진다). 사람이 친 글은 기본 색이라 한 글자만 섞여도 아니다. 커서가 시작점인지는 부르는 쪽이 본다.
  */
 export function hintOnly(screen: StyledScreen, row: number, start: number): boolean {
+  const style = inkStyle(screen, row, start);
+  return style !== undefined && style !== MIXED
+    && (PROMPT_HINTS.get((screen.lines[row] ?? "").charAt(0)) ?? []).some((hint) => isDeepStrictEqual(hint, style));
+}
+
+/** start 부터 줄 끝까지 글자의 속성이 한 가지면 그 속성 — 앱이 칠하지 않고 건너뛴 기본 글자의 공백은 넘긴다(첫 칸은 아니다). 모두 기본 글자면 undefined, 섞였으면 MIXED. */
+function inkStyle(screen: StyledScreen, row: number, start: number): CellStyle | undefined | typeof MIXED {
   const text = screen.lines[row] ?? "";
   const runs = screen.runs[row] ?? [];
   let style: CellStyle | undefined;
@@ -187,21 +199,22 @@ export function hintOnly(screen: StyledScreen, row: number, start: number): bool
     if (runs[index + 1]! <= start) continue;
     const from = Math.max(runs[index]!, start);
     const seen = screen.styles[runs[index + 2]!];
-    if (style === undefined ? from !== start : !/^ *$/.test(text.slice(at, from)) || !isDeepStrictEqual(seen, style)) return false;
+    if (style === undefined ? from !== start : !/^ *$/.test(text.slice(at, from)) || !isDeepStrictEqual(seen, style)) return MIXED;
     style = seen;
     at = runs[index + 1]!;
   }
-  return style !== undefined && /^ *$/.test(text.slice(at)) && (PROMPT_HINTS.get(text.charAt(0)) ?? []).some((hint) => isDeepStrictEqual(hint, style));
+  return style === undefined || /^ *$/.test(text.slice(at)) ? style : MIXED;
 }
 
 /**
- * Claude 입력칸의 제목이 든 윗선인가 — 첫 칸의 `─` 에서 화면 오른쪽 끝 칸의 `─` 까지, 줄 전체가 아래 선과 같은 속성 하나(12-22 실측).
+ * Claude 입력칸의 제목이 든 윗선인가 — 첫 칸의 `─` 에서 화면 오른쪽 끝 칸의 `─` 까지, 줄 전체가 아래 선과 같은 속성 하나(12-22 실측 —
+ * 일반 화면은 낱말마다 칠하고 띄어쓰기를 기본 글자로 건너뛴다).
  * 가운데 색이 다른 선(↑ 로 부른 이전 입력의 «History n/n»)과 앱이 들여 그린 초안 속 선은 아니다.
  */
 export function titledRule(screen: PromptScreen, row: number, bottom: number): boolean {
   const text = screen.lines[row] ?? "";
   if (!TITLED_RULE.test(text) || screen.toEdge[row] !== true) return false;
-  const style = uniformStyle(screen, row, 0, text.length);
+  const style = inkStyle(screen, row, 0);
   return style !== MIXED && isDeepStrictEqual(style, uniformStyle(screen, bottom, 0, (screen.lines[bottom] ?? "").length));
 }
 

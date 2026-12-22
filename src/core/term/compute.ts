@@ -110,7 +110,8 @@ function inspectPrompt(view: ComputeView, detail?: "ask" | "input"): PromptState
   if (detail === "input") {
     const box = alternate(view) ? fullScreenBox(screen, view.terminal.cols, view.terminal.rows) : promptBox(screen, view.terminal.cols);
     if (!box) return agyInput(screen) ?? "unknown";
-    return { kind: "input", tool: box.tool, state: box.state, ...(box.state === "blank" ? { text: "", end: true } : inputText(screen, box)) };
+    return { kind: "input", tool: box.tool, state: box.state, ...(box.state === "blank" ? { text: "", end: true } : inputText(screen, box)),
+      ...("bare" in box ? { bare: true } : {}) };
   }
   if (!alternate(view)) return promptState(screen, view.terminal.cols, false);
   return detail === "ask"

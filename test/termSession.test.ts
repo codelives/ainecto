@@ -1032,6 +1032,25 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
     }
   }, 30_000);
 
+  it("경고 0개 Codex 전체 화면 — 붙인 안내만 있으면 Enter 한 번 · 목록이 떠 있으면 Enter 0 · 보류된 안내를 Ctrl+U 로 지우면 release", async () => {
+    const codex = ["mcp_servers.x"];
+    const [ok, list, erased] = await Promise.all([boxRig("bare", "full", "codex", codex), boxRig("bare-list", "full list", "codex", codex),
+      boxRig("bare-erased", "full ask", "codex", codex)]);
+    expect(await ok.type()).toEqual({ state: "submitted" });
+    expect(await ok.got()).toBe(`${ok.paste}\r`);
+    expect(await list.type()).toMatchObject({ state: "held" });
+    expect(list.session.pointerSight(list.pointer)).toBe("unreadable");
+    expect(await list.got()).toBe(list.paste);
+    expect(await erased.type()).toMatchObject({ state: "held" });
+    const step = () => heldStep(erased.session.pointerSight(erased.pointer), erased.pointer, erased.session.enterCount(), erased.session.noticeTouched(erased.pointer));
+    expect(step()).toBe("press");
+    await erased.session.send("\x15", false, ORIGIN);
+    await until(async () => !(await erased.screen()).includes("[Mail]"), "gone");
+    expect(step()).toBe("release");
+    expect(await erased.got()).toBe(`${erased.paste}\x15`);
+    for (const r of [ok, list, erased]) await r.end();
+  }, 30_000);
+
   it("보류 중 사라짐 — 지웠으면 release(아무도 Enter 를 쓰지 않음), 사람이 Enter 로 보냈으면 unknown · Enter 뒤에도 남으면 leftover(다시 누르지 않음)", async () => {
     const [erased, sent, stuck] = await Promise.all([boxRig("erased", "ask"), boxRig("sent", "ask"), boxRig("stuck", "stuck")]);
     const step = async (r: typeof erased) => heldStep(r.session.pointerSight(r.pointer), r.pointer, r.session.enterCount(), r.session.noticeTouched(r.pointer));

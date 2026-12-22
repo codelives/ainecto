@@ -1,10 +1,12 @@
 import headless from "@xterm/headless";
 import { compute } from "../src/core/term/compute";
-import { trackScreenFlags } from "../src/core/term/screen";
+import { isInputSight, trackScreenFlags } from "../src/core/term/screen";
 import {
   AUTO_MODE, CLAUDE_PROMPT, CODEX_BLANK, DESIGNATED, SUGGESTION, WORKING_MODE, WORKING_PROMPT, claudeDone, claudeIdle, claudeRule, claudeWorking,
-  codexIdle, codexRule, codexShortcuts, MEASURED_1222, NO_STATUS_1222, paint, PROBED, teamRule, teammatesRule, THEME_HINTS_1222,
+  CODEX_NO_WARNINGS_1222, codexIdle, codexRule, codexShortcuts, MEASURED_1222, NO_STATUS_1222, NOTICE_ID, paint, PROBED, SPACED_TITLE_1222, teamRule, teammatesRule,
+  THEME_HINTS_1222,
 } from "./fixtures/fullScreenPrompts";
+import { mailPointer, pointerSight } from "../src/core/term/mailPointer";
 import { ASK_PROBED, askShot, type AskShot } from "./fixtures/askPrompts";
 
 /** 고정본 한 장을 그려 새 판독(inspectPrompt)과 옛 판독(prompt)을 함께 돌려준다. */
@@ -103,6 +105,12 @@ describe("전체 화면 입력란 판독(0.21.1 웹 보내기 03)", () => {
     expect(seen).toEqual(Object.fromEntries([...NO_STATUS_1222, ...THEME_HINTS_1222].map((shot) => [shot.name, shot.expected])));
     // 하단까지 온전한 가장 짧은 화면 — 아래 선 바로 밑이 모드 줄.
     expect(await claude(paint(80, 24, { 20: claudeRule(80), 21: CLAUDE_PROMPT, 22: claudeRule(80), 23: AUTO_MODE }, [21, 2]))).toBe("blank");
+  });
+
+  it("12-22 실측 — 일반 화면의 제목이 든 윗선은 낱말 사이가 기본 글자여도 경계 · 끝까지 닿지 않거나 다른 색 글자가 섞이면 판정 불가 · 이전 입력·붙여 넣은 선은 그대로 막힘", async () => {
+    const seen: Record<string, string> = {};
+    for (const shot of SPACED_TITLE_1222) seen[shot.name] = await inspect(shot.cols, shot.rows, shot.output);
+    expect(seen).toEqual(Object.fromEntries(SPACED_TITLE_1222.map((shot) => [shot.name, shot.expected])));
   });
 
   it("12-19 실측(Claude 2.1.353) 모드 줄 8종 · 모르는 항목도 빈칸(앞부분만 본다) · 모드 없음·모르는 모드·모드만 홀로·순환 안내 뒤 다른 글은 판정 불가", async () => {
@@ -248,6 +256,16 @@ describe("입력칸 관찰(총괄 자동 수신 «2») — 도구·빈칸·칸�
     expect(await sight(80, 24, codexIdle(80, 24, 19, ["  model-y high · /work"], 2))).toMatchObject({ tool: "codex", state: "blank" });
     expect(await sight(80, 24, claudeIdle(AUTO_MODE, {}, `${CLAUDE_PROMPT}한글 초안`, 11))).toMatchObject({ state: "draft", text: "한글 초안", end: true });
     expect(await sight(80, 24, claudeIdle(AUTO_MODE, { 5: "❯ 1. Yes" }))).toBe("unknown");
+  });
+
+  it("12-22 실측 Codex 경고 0개 — 빈 하단·남은 문맥뿐인 하단은 붙인 안내만 온전히 있을 때 알아본다 · 목록·다른 글·옮긴 커서는 판독 불가 · 일반 판정은 그대로", async () => {
+    const pointer = mailPointer(3, NOTICE_ID);
+    const seen: Record<string, unknown> = {};
+    for (const shot of CODEX_NO_WARNINGS_1222) {
+      const look = await sight(shot.cols, shot.rows, shot.output);
+      seen[shot.name] = [await inspect(shot.cols, shot.rows, shot.output), pointerSight(isInputSight(look) ? look : undefined, pointer)];
+    }
+    expect(seen).toEqual(Object.fromEntries(CODEX_NO_WARNINGS_1222.map((shot) => [shot.name, [shot.expected, shot.sight]])));
   });
 
   it("일반 화면 — 줄바꿈된 안내의 글과 끝 커서 · 뒤에 공백·빈 줄을 더하거나 커서를 옮기면 끝이 아니다", async () => {

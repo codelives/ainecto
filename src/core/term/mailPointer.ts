@@ -36,6 +36,7 @@ export type PointerSight = "alone" | "changed" | "absent" | "unreadable";
 export function pointerSight(sight: InputSight | undefined, pointer: Pointer): PointerSight {
   if (!sight) return "unreadable";
   if (sight.end && wrapped(sight.text.split("\n"), pointer.line, 0)) return "alone";
+  if (sight.bare) return "unreadable";
   return sight.text.replace(/\s+/g, "").includes(pointer.noticeId) ? "changed" : "absent";
 }
 

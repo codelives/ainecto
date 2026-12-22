@@ -53,6 +53,7 @@ if (server) {
  * 입력칸 — 두 가로줄 사이 `❯ `(Codex 는 `› `)와 친 글, 커서는 글 끝. 화면 폭에서 접고 이어진 줄은 두 칸 들인다. Ctrl-U 는 칸을 비우고 백스페이스는 한 글자 지운다.
  * 변형은 $HOME/agent-<세션>.mode 의 낱말들(그때그때 읽는다) — stuck: 붙인 줄의 Enter 를 무시 · ask: 붙이면 0.9초 동안 blocked · working: 제출 뒤 working 에 머묾 ·
  * lag: 받은 입력을 2초 늦게 그린다(그 순간의 칸 그대로 — 화면 반영이 늦은 앱) · quiet: 칸이 바뀌지 않는 키에는 아무것도 출력하지 않는다.
+ * full: 대체 화면에 경고 0개 Codex 처럼 그린다(상태 줄 · 마지막 줄은 빈칸이면 단축키 안내, 글이 들면 빈 줄) · list: full 에서 글이 들면 위 선 바로 위에 완성 목록을 그린다.
  * 칸 속 줄바꿈은 다음 줄로(두 칸 들여) 그린다.
  */
 const LAG_MS = 2000;
@@ -77,7 +78,10 @@ function draw() {
   }
   const rule = "─".repeat(cols);
   const body = rows.map((row, index) => `${index === 0 ? `${mark} ` : "  "}${row}`);
-  const frame = `\x1b[H\x1b[2J${[rule, ...body, rule].join("\r\n")}\x1b[${rows.length + 1};${rows.at(-1).length + 3}H`;
+  const top = has("full") ? (process.stdout.rows ?? 24) - rows.length - 3 : 1;
+  const footer = has("full") ? ["  model-y · /work", typed === "" ? "  ← for agents · ? for shortcuts" : ""] : [];
+  const above = has("full") ? `\x1b[?1049h\x1b[H\x1b[2J${has("list") && typed !== "" ? `\x1b[${top - 1};1H  /new   start a chat` : ""}\x1b[${top};1H` : "\x1b[H\x1b[2J";
+  const frame = `${above}${[rule, ...body, rule, ...footer].join("\r\n")}\x1b[${top + rows.length};${rows.at(-1).length + 3}H`;
   if (has("lag")) setTimeout(() => process.stdout.write(frame), LAG_MS);
   else process.stdout.write(frame);
 }

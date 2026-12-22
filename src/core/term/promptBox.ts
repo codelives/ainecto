@@ -54,7 +54,7 @@ const FORMS = {
     warnings: /^⚠ \d+ warnings? · f2 to view$/,
     /**
      * 상태 줄을 끄면(`tui.status_line = []`) 마지막 줄 오른쪽, 경고 앞에 붙는 남은 문맥(12-22 실측 Codex 0.178.0).
-     * ★이것만 남은 줄은 완성 목록이 덮은 화면이다 — 글이 든 줄은 뒤에 경고가 있을 때만 알아본다.
+     * ★경고가 없으면 글이 든 줄에도 이것만 남아 완성 목록이 덮은 화면과 같다 — {@link codexFooter} 의 bare.
      */
     context: /^\d+% context left(?: · |$)/,
   },
@@ -112,11 +112,15 @@ export function fullScreenPromptState(screen: PromptScreen, cols: number, rows: 
     const sight = askOne(screen, cols, rows);
     if (sight !== undefined) return sight;
   }
-  return fullScreenBox(screen, cols, rows)?.state ?? "unknown";
+  const box = fullScreenBox(screen, cols, rows);
+  return box === undefined || box.bare ? "unknown" : box.state;
 }
 
-/** 대체 화면의 입력란 — {@link fullScreenPromptState} 의 판정과 그 칸의 자리·도구. 판정 불가면 undefined. */
-export function fullScreenBox(screen: PromptScreen, cols: number, rows: number): (InputBox & { state: "blank" | "draft"; tool: Tool }) | undefined {
+/**
+ * 대체 화면의 입력란 — {@link fullScreenPromptState} 의 판정과 그 칸의 자리·도구. 판정 불가면 undefined.
+ * bare = 하단만으로는 입력란인지 모르는 Codex 화면({@link InputSight.bare}) — 일반 판정은 이것을 판정 불가로 본다.
+ */
+export function fullScreenBox(screen: PromptScreen, cols: number, rows: number): (InputBox & { state: "blank" | "draft"; tool: Tool; bare?: true }) | undefined {
   const { lines, cursor } = screen;
   const line = (row: number): string => lines[row] ?? "";
   if (cursor === undefined || cursor.row < 0 || cursor.row >= rows) return undefined;
@@ -146,8 +150,14 @@ export function fullScreenBox(screen: PromptScreen, cols: number, rows: number):
   if (footer === undefined) return undefined;
   const blank = bottom === top + 2 && cursor.row === top + 1 && cursor.col === 2 && blankShape(screen, top + 1, tool);
   // 글이 든 뒤의 하단(Codex 단축키 안내가 사라짐)인데 입력란이 비어 보이면 서로 어긋난다.
-  if (footer === "typed" && blank) return undefined;
-  return { top, bottom, start: 2, tool, state: blank ? "blank" : "draft" };
+  if (footer !== "idle" && blank) return undefined;
+  if (footer === "bare" && listAbove(screen, top)) return undefined;
+  return { top, bottom, start: 2, tool, state: blank ? "blank" : "draft", ...(footer === "bare" ? { bare: true as const } : {}) };
+}
+
+/** Codex 완성 목록(`/`·`@`·`$`)이 떠 있을 수 있나 — 목록은 위 선 바로 위에 붙어 그려지고, 없으면 그 줄은 늘 비어 있다(12-22 실측 0.178.0). */
+function listAbove(screen: StyledScreen, top: number): boolean {
+  return top === 0 || (screen.lines[top - 1] ?? "").trim() !== "";
 }
 
 /**
@@ -291,9 +301,10 @@ function modeLine(text: string): boolean {
 
 /**
  * Codex 하단 — 상태 줄(껐으면 없다) 뒤 화면 마지막 줄. idle = 단축키 안내(오른쪽에 남은 문맥·경고 표시가 붙을 수 있다),
- * typed = 글이 든 뒤 단축키 안내가 사라지고 경고 표시가 남은 줄(12-18 탐침 실측 전환 쌍). 그 밖(완성 목록 때의 빈 줄·남은 문맥뿐인 줄 등)은 undefined.
+ * typed = 글이 든 뒤 단축키 안내가 사라지고 경고 표시가 남은 줄(12-18 탐침 실측 전환 쌍), bare = 빈 줄이나 남은 문맥뿐인 줄(경고가 없는데 글이 들었거나 완성 목록이 뜸).
+ * 그 밖은 undefined.
  */
-function codexFooter(screen: StyledScreen, from: number, rows: number): "idle" | "typed" | undefined {
+function codexFooter(screen: StyledScreen, from: number, rows: number): "idle" | "typed" | "bare" | undefined {
   const last = rows - 1;
   if (last < from) return undefined;
   for (let row = from; row < last; row += 1) {
@@ -303,7 +314,7 @@ function codexFooter(screen: StyledScreen, from: number, rows: number): "idle" |
   if (hidden(screen, last)) return undefined;
   const idle = text.startsWith(FORMS.codex.shortcuts);
   const rest = (idle ? text.slice(FORMS.codex.shortcuts.length).trim() : text).replace(FORMS.codex.context, "");
-  if (!idle) return FORMS.codex.warnings.test(rest) ? "typed" : undefined;
+  if (!idle) return rest === "" ? "bare" : FORMS.codex.warnings.test(rest) ? "typed" : undefined;
   return rest === "" || FORMS.codex.warnings.test(rest) ? "idle" : undefined;
 }
 

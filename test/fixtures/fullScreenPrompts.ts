@@ -295,3 +295,69 @@ export const THEME_HINTS_1222: readonly ProbedShot[] = THEMES.flatMap(({ theme, 
   output: footed(cols, line, [`${CLAUDE_PROMPT}${["Try", '"synthetic', 'hint"'].map((word) => `${hint}${word}${OFF}`).join(" ")}`], [`  ${AUTO_MODE}`])
     .replace(`${ESC}[?1049h`, ""),
 })));
+
+/**
+ * 12-22 실측(Codex 0.178.0 · 경고 0개 · 폭 80·105 · 상태 줄 켬/끔) — 붙인 안내를 확인하는 화면. 글·목록 항목은 합성, 칸·색·구간·커서는 실측대로.
+ * 경고가 없으면 글이 든 뒤 마지막 줄이 비고(상태 줄 끔이면 «100% context left»만) 이것은 완성 목록이 떠 있을 때와 같은 줄이다. 가르는 것은 입력칸 바로 위 줄 —
+ * 목록은 위 선에 붙어 있고, 목록이 없으면 늘 빈 줄이다. sight = 그 안내로 본 결과(일반 판정은 blank 하나를 빼고 모두 판정 불가다).
+ */
+export const NOTICE_ID = "0f088a0f-44e8-4ded-9287-39c063c919be";
+const NOTICE = `[Mail] 3 messages. Run mail_exchange take ${NOTICE_ID}`;
+export interface NoticeShot extends Shot { expected: "blank" | "unknown"; sight: "alone" | "absent" | "unreadable" }
+const picked = (cols: number, text: string): string => `${ESC}[1;7m${text.padEnd(cols)}${OFF}`;
+
+export const CODEX_NO_WARNINGS_1222: readonly NoticeShot[] = [80, 105].flatMap((cols) => ([["status line", [`  ${fg("#f6e2b7")}model-y high${OFF} · /work`]], ["status line off", []]] as const).flatMap(([status, rows]) => {
+  const left = rows.length > 0 ? "" : "100% context left";
+  const typed = [...rows, left === "" ? "" : codexOff(cols, false, left, left.length)];
+  const idle = [...rows, left === "" ? `  ${BOLD}←${OFF} for agents · ${BOLD}?${OFF} for shortcuts` : codexOff(cols, true, left, left.length)];
+  // 80칸에서는 앱이 식별자의 줄표에서 접는다.
+  const box = (text: string): string[] => (cols === 80 ? [`${BOLD}›${OFF} ${text.slice(0, 66)}`, `  ${text.slice(66)}`] : [`${BOLD}›${OFF} ${text}`]);
+  const end = (text: string): [number, number] => (cols === 80 ? [1, 2 + text.length - 66] : [0, 2 + text.length]);
+  const slash = [picked(cols, "› /new           start a synthetic chat"), `  /model         ${DIM}choose a synthetic model${OFF}`];
+  const mention = ["  a", "", picked(cols, "› Sample plugin        Synthetic description        Plugin"), "↓", `  ${BOLD}enter/tab${OFF}${DIM} insert · ${OFF}${BOLD}esc${OFF}${DIM} close${OFF}`];
+  const shot = (name: string, sight: NoticeShot["sight"], input: string[], cursor: [number, number], footer: string[] = typed, above: string[] = []): NoticeShot =>
+    ({ name: `codex ${cols} · no warnings · ${status} · ${name}`, cols, rows: 24, sight, expected: sight === "absent" ? "blank" : "unknown", output: footed(cols, fg(CODEX_RULE), input, footer, cursor, above) });
+  return [
+    shot("notice", "alone", box(NOTICE), end(NOTICE)),
+    shot("notice below the environment row", "alone", box(NOTICE), end(NOTICE), typed, ["  Local  ⌃x b cycle", ""]),
+    shot("cleared", "absent", [CODEX_BLANK], [0, 2], idle),
+    shot("notice, cursor at the start", "unreadable", box(NOTICE), [0, 2]),
+    shot("notice and one more space", "unreadable", box(NOTICE), [end(NOTICE)[0], end(NOTICE)[1] + 1]),
+    shot("notice and more text", "unreadable", box(`${NOTICE} 덧붙임`), [end(NOTICE)[0], end(NOTICE)[1] + 7]),
+    shot("notice and @, list open", "unreadable", box(`${NOTICE} @a`), end(`${NOTICE} @a`), typed, mention),
+    shot("notice, list still open", "unreadable", box(NOTICE), end(NOTICE), typed, slash),
+    shot("notice under an approval", "unreadable", box(NOTICE), end(NOTICE), typed, ["› 1. Yes, proceed (y)", "  2. No (esc)", ""]),
+    shot("other text", "unreadable", [`${BOLD}›${OFF} hello`], [0, 7]),
+    shot("/ list", "unreadable", [`${BOLD}›${OFF} /`], [0, 3], typed, slash),
+    shot("@ list", "unreadable", [`${BOLD}›${OFF} @a`], [0, 4], typed, mention),
+    shot("blank box with the typed footer (mismatch)", "unreadable", [CODEX_BLANK], [0, 2]),
+    shot("notice, unknown last row", "unreadable", box(NOTICE), end(NOTICE), [...rows, "  tab to queue message"]),
+  ];
+}));
+
+/**
+ * 12-22 실측(Claude 2.1.354 일반 화면 · `--name "March Review"` · 폭 80·105) — 제목이 든 윗선을 낱말마다 칠하고 띄어쓰기는 기본 글자로 건너뛴다
+ * (제목 앞뒤의 한 칸도). 선·제목의 낱말·끝 선은 모두 아랫선과 같은 색이다. 전체 화면은 줄 전체를 한 색으로 칠한다.
+ */
+export const SPACED_TITLE_1222: readonly ProbedShot[] = THEMES.flatMap(({ theme, rule: line, hint }) => ([80, 105] as const).flatMap((cols) => {
+  const other = `${ESC}[35m`;
+  const words = (parts: string[], width: number, colors: string[] = [], short = 0): string =>
+    [`${line}${"─".repeat(cols - width - 3 - short)}${OFF}`, ...parts.map((part, index) => `${colors[index] ?? line}${part}${OFF}`), `${line}─${OFF}`].join(" ");
+  const shot = (name: string, expected: ProbedShot["expected"], top: string, input = [CLAUDE_PROMPT]): ProbedShot => ({
+    name: `normal ${cols} ${theme} spaced title · ${name}`, cols, rows: 24, expected,
+    output: footed(cols, line, input, [`  ${AUTO_MODE}`]).replace(`${ESC}[?1049h`, "").replace(`${line}${"─".repeat(cols)}${OFF}`, top) });
+  const title = words(["March", "Review"], 12);
+  return [
+    shot("blank", "blank", title),
+    shot("one word", "blank", words(["March"], 5)),
+    shot("wide characters", "blank", words(["분기", "정리"], 9)),
+    shot("start hint", "blank", title, [`${CLAUDE_PROMPT}${["Try", '"synthetic', 'hint"'].map((word) => `${hint}${word}${OFF}`).join(" ")}`]),
+    shot("typed text, cursor moved to the start", "draft", title, [`${CLAUDE_PROMPT}hello world`]),
+    shot("short of the edge", "unknown", words(["March", "Review"], 12, [], 1)),
+    shot("one word in another color", "unknown", words(["March", "Review"], 12, [line, other])),
+    shot("one word in the default color", "unknown", words(["March", "Review"], 12, [line, ""])),
+    shot("recalled input (history border)", "unknown", `${line}───${OFF} ${hint}History${OFF} ${hint}37/37${OFF} ${line}${"─".repeat(cols - 18)}${OFF}`),
+    shot("pasted titled border and prompt inside the draft", "draft", title, [`${CLAUDE_PROMPT}DRAFT`, `  ${"─".repeat(20)} March Review ─`, `  ${CLAUDE_PROMPT}`]),
+    shot("a pasted border in the default color", "unknown", `${"─".repeat(cols - 15)} March Review ─`),
+  ];
+}));
