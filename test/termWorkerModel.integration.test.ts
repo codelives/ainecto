@@ -63,9 +63,10 @@ describe.runIf(VERIFIED)("작업자의 모델 지정", () => {
     expect(await start("plain", { tool: "claude" })).toMatchObject({ ok: true });
     expect(args("plain")).not.toContain("--model");
 
-    expect(await tool("w", { action: "send", seq: 1, type: "done", attemptId, outcome: "succeeded", result: "끝", evidence: "근거" })).toMatchObject({ status: "stored" });
+    expect(await tool("w", { action: "send", seq: 1, type: "done", attemptId, outcome: "succeeded", result: "끝", evidence: "근거" }, true)).toMatchObject({ status: "stored" });
     const mail = await call("lead", { op: "mail-check" });
     await call("lead", { op: "mail-ack", receipt: mail.ok ? mail.data.receipt : "" });
+    await until(async () => !(await sessions()).some((row) => row.name === "w"), "w closed");
     await until(async () => (await call("lead", { op: "worker-continue", taskId, attemptId, brief: "이어서" })).ok, "reopened");
     const runs = readFileSync(agentFile("w", "args"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
     const chosen = ["--model", "claude-opus-5-6", "--effort", "high"];
