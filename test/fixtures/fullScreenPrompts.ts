@@ -209,7 +209,6 @@ export const MEASURED_1222: readonly ProbedShot[] = [true, false].flatMap((full)
     shot("typed word before gray text", "draft", [`${CLAUDE_PROMPT}typed ${hint}gray${OFF}`]),
     shot("typed word between gray words", "draft", [`${CLAUDE_PROMPT}${hint}gray${OFF} typed ${hint}gray${OFF}`]),
     shot("gray text over two rows", "draft", [`${CLAUDE_PROMPT}${hint}gray one${OFF}`, `  ${hint}gray two${OFF}`]),
-    shot("dim hint (dark themes, not supported)", "draft", [`${CLAUDE_PROMPT}${DIM}Try "synthetic hint"${OFF}`]),
     shot("titled border", "blank", [CLAUDE_PROMPT], title),
     shot("titled border with a suggestion", "blank", [`${CLAUDE_PROMPT}${hint}합성 추천${OFF}`], title),
     shot("titled border with typed text", "draft", [`${CLAUDE_PROMPT}hello world`], title),
@@ -221,3 +220,78 @@ export const MEASURED_1222: readonly ProbedShot[] = [true, false].flatMap((full)
     shot("pasted titled border and prompt inside the draft", "draft", [`${CLAUDE_PROMPT}DRAFT`, `  ${"─".repeat(20)} 합성 제목 ─`, `  ${CLAUDE_PROMPT}`]),
   ];
 }));
+
+/**
+ * 12-22 실측(Claude 2.1.354 · Codex 0.178.0) — 상태 줄이 없거나 빈 화면과 테마 여섯. 글은 합성, 칸·색·구간·커서는 실측대로.
+ * Claude 는 상태 줄 설정이 없으면 아래 선 바로 밑이 모드 줄이고, 상태 줄이 아무것도 내지 않으면 그 사이가 빈 줄이다. 추천 문구·첫 안내는 어두운 테마 셋에서 흐림,
+ * `light-ansi` 에서 8번 색이다. 사람이 친 글(낱말·한글·명령·`@`·주소·붙여 넣은 표지·↑ 로 부른 글)은 여섯 테마 모두 흐림·8번 색이 아니다.
+ * Codex 는 상태 줄을 끄면 아래 선 바로 밑이 마지막 줄이고 그 오른쪽에 남은 문맥이 붙는다 — 글을 치면 «문맥 · 경고», 완성 목록이 덮으면 «문맥»만 남는다.
+ */
+const THEMES = [
+  { theme: "dark", rule: fg("#888888"), hint: DIM },
+  { theme: "dark-daltonized", rule: fg("#888888"), hint: DIM },
+  { theme: "dark-ansi", rule: `${ESC}[37m`, hint: DIM },
+  { theme: "light-ansi", rule: `${ESC}[37m`, hint: `${ESC}[90m` },
+  { theme: "light", rule: fg(CLAUDE_RULE), hint: fg(SUGGEST) },
+] as const;
+/** 아래 선 밑의 줄들(footer)이 화면 끝까지인 전체 화면 — 입력 줄들 · 위쪽 목록 줄(위 선에서 위로 센 거리) · 커서. */
+const footed = (cols: number, line: string, input: string[], footer: string[], cursor: [number, number] = [0, 2], above: string[] = []): string => {
+  const bottom = 23 - footer.length;
+  const top = bottom - input.length - 1;
+  const border = `${line}${"─".repeat(cols)}${OFF}`;
+  const lines: Record<number, string> = { 1: "Synthetic banner", [top]: border, [bottom]: border };
+  above.forEach((text, index) => { lines[top - above.length + index] = text; });
+  input.forEach((text, index) => { lines[top + 1 + index] = text; });
+  footer.forEach((text, index) => { lines[bottom + 1 + index] = text; });
+  return paint(cols, 24, lines, [top + 1 + cursor[0], cursor[1]]);
+};
+const CODEX_OFF_WARN = `100% context left · ${fg("#c4a767")}⚠ 2 warnings${OFF} · ${BOLD}f2${OFF} to view`;
+const codexOff = (cols: number, shortcuts: boolean, right: string, width: number): string => {
+  const left = shortcuts ? `  ${BOLD}←${OFF} for agents · ${BOLD}?${OFF} for shortcuts` : "";
+  return `${left}${" ".repeat(cols - (shortcuts ? 32 : 0) - width - 1)}${right}`;
+};
+
+export const NO_STATUS_1222: readonly ProbedShot[] = [80, 105].flatMap((cols) => [
+  ...THEMES.flatMap(({ theme, rule: line, hint }) => ([["no status line", []], ["empty status line", [""]]] as const).flatMap(([status, rows]) => {
+    const dim = fg("#a8a8a8");
+    const mode = `  ${fg("#ffc107")}⏵⏵ auto mode on${OFF}${dim} (shift+tab to cycle)`;
+    const idle = [...rows, `${mode} · ← 1 agent${OFF}`];
+    const typing = [...rows, `${mode}${OFF}`];
+    const shot = (name: string, expected: ProbedShot["expected"], output: string): ProbedShot => ({ name: `claude ${cols} ${theme} · ${status} · ${name}`, cols, rows: 24, expected, output });
+    return [
+      shot("blank", "blank", footed(cols, line, [CLAUDE_PROMPT], idle)),
+      shot("start hint", "blank", footed(cols, line, [`${CLAUDE_PROMPT}${hint}Try "synthetic hint…"${OFF}`], idle)),
+      shot("hint, cursor moved", "draft", footed(cols, line, [`${CLAUDE_PROMPT}${hint}synthetic hint${OFF}`], idle, [0, 5])),
+      shot("hint color over two rows", "draft", footed(cols, line, [`${CLAUDE_PROMPT}${hint}one${OFF}`, `  ${hint}two${OFF}`], idle)),
+      shot("typed, cursor at the start", "draft", footed(cols, line, [`${CLAUDE_PROMPT}초안 글입니다`], typing)),
+      shot("typed before hint color", "draft", footed(cols, line, [`${CLAUDE_PROMPT}typed ${hint}hint${OFF}`], typing)),
+      shot("typed rows, cursor at the start", "draft", footed(cols, line, [`${CLAUDE_PROMPT}one`, "  two"], typing)),
+      shot("/ list", "unknown", footed(cols, line, [`${CLAUDE_PROMPT}/`], typing, [0, 3],
+        [`  ${fg("#b1b9f9")}❯ /sample-skill                   Synthetic description${OFF}`, `    ${dim}/other-skill                    Another description${OFF}`])),
+      shot("@ list, resources only", "unknown", footed(cols, line, [`${CLAUDE_PROMPT}@a`], typing, [0, 4],
+        [`    ${dim}◇ sample:file://one/   Synthetic resource${OFF}`, `    ${dim}◇ sample:file://two/   Another resource${OFF}`])),
+      shot("shortcut help", "unknown", footed(cols, line, [`${CLAUDE_PROMPT}${hint}synthetic hint${OFF}`],
+        [`  ${dim}! for shell mode      esc twice to clear input${OFF}`, `  ${dim}/ for commands        shift+tab to cycle modes${OFF}`])),
+      shot("approval above", "unknown", footed(cols, line, [CLAUDE_PROMPT], idle, [0, 2], ["Do you want to proceed?", "❯ 1. Yes", "  2. No", ""])),
+      shot("another mode", "unknown", footed(cols, line, [CLAUDE_PROMPT], [...rows, "  ⏵⏵ accept edits on (shift+tab to cycle) · ← 1 agent"])),
+    ];
+  })),
+  ...([
+    ["blank", "blank", [CODEX_BLANK], codexOff(cols, true, CODEX_OFF_WARN, 46), 2],
+    ["blank, no warnings", "blank", [CODEX_BLANK], codexOff(cols, true, "100% context left", 17), 2],
+    ["typed, cursor at the start", "draft", [`${BOLD}›${OFF} hello`], codexOff(cols, false, CODEX_OFF_WARN, 46), 2],
+    ["typed rows", "draft", [`${BOLD}›${OFF} one`, "  two"], codexOff(cols, false, CODEX_OFF_WARN, 46), 5],
+    ["/ or @ list", "unknown", [`${BOLD}›${OFF} @a`], codexOff(cols, false, "100% context left", 17), 4],
+    ["shortcut help", "unknown", [CODEX_BLANK], "  ? / esc close", 2],
+    ["blank box with the typed footer (mismatch)", "unknown", [CODEX_BLANK], codexOff(cols, false, CODEX_OFF_WARN, 46), 2],
+    ["unknown last row", "unknown", [CODEX_BLANK], codexOff(cols, true, "another item", 12), 2],
+  ] as const).map(([name, expected, input, last, col]): ProbedShot => ({ name: `codex ${cols} · status line off · ${name}`, cols, rows: 24, expected,
+    output: footed(cols, fg(CODEX_RULE), [...input], [last], [input.length - 1, col]) })),
+]);
+
+/** 일반 화면의 같은 문구 — 앱이 낱말만 칠한다(12-22 실측). 일반 화면은 하단을 보지 않는다. */
+export const THEME_HINTS_1222: readonly ProbedShot[] = THEMES.flatMap(({ theme, rule: line, hint }) => ([80, 105] as const).map((cols): ProbedShot => ({
+  name: `normal ${cols} ${theme} start hint, words only`, cols, rows: 24, expected: "blank",
+  output: footed(cols, line, [`${CLAUDE_PROMPT}${["Try", '"synthetic', 'hint"'].map((word) => `${hint}${word}${OFF}`).join(" ")}`], [`  ${AUTO_MODE}`])
+    .replace(`${ESC}[?1049h`, ""),
+})));

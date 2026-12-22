@@ -3,7 +3,7 @@ import { compute } from "../src/core/term/compute";
 import { trackScreenFlags } from "../src/core/term/screen";
 import {
   AUTO_MODE, CLAUDE_PROMPT, CODEX_BLANK, DESIGNATED, SUGGESTION, WORKING_MODE, WORKING_PROMPT, claudeDone, claudeIdle, claudeRule, claudeWorking,
-  codexIdle, codexRule, codexShortcuts, MEASURED_1222, paint, PROBED, teamRule, teammatesRule,
+  codexIdle, codexRule, codexShortcuts, MEASURED_1222, NO_STATUS_1222, paint, PROBED, teamRule, teammatesRule, THEME_HINTS_1222,
 } from "./fixtures/fullScreenPrompts";
 import { ASK_PROBED, askShot, type AskShot } from "./fixtures/askPrompts";
 
@@ -71,13 +71,12 @@ describe("전체 화면 입력란 판독(0.21.1 웹 보내기 03)", () => {
       [26, 2]))).toBe("unknown");
     // 위아래 선 색이 다르다.
     expect(await claude(paint(80, 24, { 19: teamRule(80), 20: CLAUDE_PROMPT, 21: claudeRule(80), 22: "status", 23: AUTO_MODE }, [20, 2]))).toBe("unknown");
-    // 모르는 모드 · 모드 줄 뒤 다른 줄 · 선택(역상)된 작업 · 상태 줄 없음.
+    // 모르는 모드 · 모드 줄 뒤 다른 줄 · 선택(역상)된 작업.
     expect(await claude(claudeIdle("⏵⏵ accept edits on (shift+tab to cycle)"))).toBe("unknown");
     expect(await claude(paint(80, 24, { 18: claudeRule(80), 19: CLAUDE_PROMPT, 20: claudeRule(80), 21: "status", 22: AUTO_MODE, 23: "Press ? for help" },
       [19, 2]))).toBe("unknown");
     expect(await inspect(105, 90, paint(105, 90, { 82: claudeRule(105), 83: CLAUDE_PROMPT, 84: claudeRule(105), 85: "status", 86: WORKING_MODE,
       88: "  ⏺ main", 89: "  \x1b[7m◯ worker-0\x1b[0m" }, [83, 2]))).toBe("unknown");
-    expect(await claude(paint(80, 24, { 20: claudeRule(80), 21: CLAUDE_PROMPT, 22: claudeRule(80), 23: AUTO_MODE }, [21, 2]))).toBe("unknown");
     // Codex 하단 끝이 단축키 줄이 아니다.
     expect(await inspect(80, 24, paint(80, 24, { 19: codexRule(80), 20: CODEX_BLANK, 21: codexRule(80), 22: codexShortcuts(80, 2), 23: "  model" }, [20, 2])))
       .toBe("unknown");
@@ -96,6 +95,14 @@ describe("전체 화면 입력란 판독(0.21.1 웹 보내기 03)", () => {
     const seen: Record<string, string> = {};
     for (const shot of MEASURED_1222) seen[shot.name] = await inspect(shot.cols, shot.rows, shot.output);
     expect(seen).toEqual(Object.fromEntries(MEASURED_1222.map((shot) => [shot.name, shot.expected])));
+  });
+
+  it("12-22 실측 — 상태 줄이 없거나 빈 화면도 입력칸으로 읽는다(Claude 테마별 · Codex 끔) · 친 글은 초안 · 목록·도움말·승인·모르는 모드는 판정 불가", async () => {
+    const seen: Record<string, string> = {};
+    for (const shot of [...NO_STATUS_1222, ...THEME_HINTS_1222]) seen[shot.name] = await inspect(shot.cols, shot.rows, shot.output);
+    expect(seen).toEqual(Object.fromEntries([...NO_STATUS_1222, ...THEME_HINTS_1222].map((shot) => [shot.name, shot.expected])));
+    // 하단까지 온전한 가장 짧은 화면 — 아래 선 바로 밑이 모드 줄.
+    expect(await claude(paint(80, 24, { 20: claudeRule(80), 21: CLAUDE_PROMPT, 22: claudeRule(80), 23: AUTO_MODE }, [21, 2]))).toBe("blank");
   });
 
   it("12-19 실측(Claude 2.1.353) 모드 줄 8종 · 모르는 항목도 빈칸(앞부분만 본다) · 모드 없음·모르는 모드·모드만 홀로·순환 안내 뒤 다른 글은 판정 불가", async () => {

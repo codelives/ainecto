@@ -22,9 +22,9 @@ const FORMS = {
     separator: " · ",
     /** 하단 작업 목록의 줄머리. */
     tasks: ["⏺", "◯"],
-    /** 완성 목록(12-18 탐침 실측) — `/` 목록의 선택 행은 들여쓴 화살표, `@` 목록은 입력란 바로 위 네 칸 들여쓴 `+`(파일)·`*`(에이전트). */
+    /** 완성 목록(12-18 탐침 실측) — `/` 목록의 선택 행은 들여쓴 화살표, `@` 목록은 입력란 바로 위 네 칸 들여쓴 `+`(파일)·`*`(에이전트)·`◇`(MCP 자료 · 12-22 실측). */
     selection: /^ +❯ /,
-    mention: /^ {4}[+*] \S/,
+    mention: /^ {4}[+*◇] \S/,
     /**
      * 단일 질문·단일 선택 창(0.21.3 · 12-19 실측 Claude 2.1.353 — 80×24·105×90·60×14). 위에서부터 화면 폭 가득한 선 · 머리 줄 · 빈 줄 · 질문(한 줄 이상) ·
      * 보기(번호 1부터 연속 · 선택 행만 `❯` · 설명은 일곱 칸 들여쓰기) · 마지막 번호의 직접 입력 행 · 빈 줄 · 화면 마지막 줄의 안내.
@@ -52,6 +52,11 @@ const FORMS = {
     shortcuts: "← for agents · ? for shortcuts",
     /** 경고 표시 — 한 개면 단수(12-18 탐침 실측 «⚠ 1 warning · f2 to view»). */
     warnings: /^⚠ \d+ warnings? · f2 to view$/,
+    /**
+     * 상태 줄을 끄면(`tui.status_line = []`) 마지막 줄 오른쪽, 경고 앞에 붙는 남은 문맥(12-22 실측 Codex 0.178.0).
+     * ★이것만 남은 줄은 완성 목록이 덮은 화면이다 — 글이 든 줄은 뒤에 경고가 있을 때만 알아본다.
+     */
+    context: /^\d+% context left(?: · |$)/,
   },
   /** 승인·목록 거절 표지 — 화살표 뒤 번호+마침표 선택 행 · 취소·수정·확인 안내(대소문자는 이 안내에만 무시). */
   menu: {
@@ -256,15 +261,15 @@ function teammatesRule(screen: StyledScreen, row: number, cols: number, rule: Ce
     && middle !== MIXED && middle?.bg === rule.fg;
 }
 
-/** Claude 하단 — 상태 줄(한 줄 이상) · 모드 줄 · 그 아래는 빈 줄과 작업 목록 줄만(화면 끝까지). */
+/** Claude 하단 — 상태 줄(설정이 없으면 없고, 낸 것이 없으면 빈 줄) · 모드 줄 · 그 아래는 빈 줄과 작업 목록 줄만(화면 끝까지). */
 function claudeFooter(screen: StyledScreen, from: number, rows: number): boolean {
   const line = (row: number): string => screen.lines[row] ?? "";
   let row = from;
   while (row < rows && !modeLine(line(row).trim())) {
-    if (!statusRow(screen, row)) return false;
+    if (line(row).trim() !== "" && !statusRow(screen, row)) return false;
     row += 1;
   }
-  if (row === from || row >= rows || hidden(screen, row)) return false;
+  if (row >= rows || hidden(screen, row)) return false;
   for (row += 1; row < rows; row += 1) {
     const text = line(row).trim();
     if (text === "") continue;
@@ -285,20 +290,20 @@ function modeLine(text: string): boolean {
 }
 
 /**
- * Codex 하단 — 상태 줄(한 줄 이상) 뒤 화면 마지막 줄. idle = 단축키 안내(오른쪽에 경고 표시가 붙을 수 있다),
- * typed = 글이 든 뒤 단축키 안내가 사라지고 경고 표시만 남은 줄(12-18 탐침 실측 전환 쌍). 그 밖(완성 목록 때의 빈 줄 등)은 undefined.
+ * Codex 하단 — 상태 줄(껐으면 없다) 뒤 화면 마지막 줄. idle = 단축키 안내(오른쪽에 남은 문맥·경고 표시가 붙을 수 있다),
+ * typed = 글이 든 뒤 단축키 안내가 사라지고 경고 표시가 남은 줄(12-18 탐침 실측 전환 쌍). 그 밖(완성 목록 때의 빈 줄·남은 문맥뿐인 줄 등)은 undefined.
  */
 function codexFooter(screen: StyledScreen, from: number, rows: number): "idle" | "typed" | undefined {
   const last = rows - 1;
-  if (last <= from) return undefined;
+  if (last < from) return undefined;
   for (let row = from; row < last; row += 1) {
     if (!statusRow(screen, row)) return undefined;
   }
   const text = (screen.lines[last] ?? "").trim();
   if (hidden(screen, last)) return undefined;
-  if (FORMS.codex.warnings.test(text)) return "typed";
-  if (!text.startsWith(FORMS.codex.shortcuts)) return undefined;
-  const rest = text.slice(FORMS.codex.shortcuts.length).trim();
+  const idle = text.startsWith(FORMS.codex.shortcuts);
+  const rest = (idle ? text.slice(FORMS.codex.shortcuts.length).trim() : text).replace(FORMS.codex.context, "");
+  if (!idle) return FORMS.codex.warnings.test(rest) ? "typed" : undefined;
   return rest === "" || FORMS.codex.warnings.test(rest) ? "idle" : undefined;
 }
 

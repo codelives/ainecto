@@ -132,9 +132,11 @@ describe("term prompt box (우편함 02 ‘초안’)", () => {
     return compute.prompt({ terminal, flags });
   }
 
-  it("빈칸 — 프롬프트 바로 뒤의 보이는 커서 + 그 앱의 자리 안내 모양(Claude 240 · Codex 흐림)만", async () => {
+  it("빈칸 — 프롬프트 바로 뒤의 보이는 커서 + 그 앱의 자리 안내 모양(Claude 240·흐림·8번 색 · Codex 흐림)만", async () => {
     expect(await judge(["❯ "], 3)).toBe("blank");
     expect(await judge([`❯ ${GRAY}Try "fix lint errors"${OFF}`], 3)).toBe("blank");
+    expect(await judge([`❯ ${DIM}Try "fix lint errors"${OFF}`], 3)).toBe("blank");
+    expect(await judge([`❯ \x1b[90mTry "fix lint errors"${OFF}`], 3)).toBe("blank");
     expect(await judge([`› ${DIM}Ask Codex to do anything${OFF}`], 3)).toBe("blank");
   });
 
@@ -145,7 +147,9 @@ describe("term prompt box (우편함 02 ‘초안’)", () => {
     expect(await judge(["❯ ", "second line"], 3)).toBe("draft");
     expect(await judge(["❯ ", `${DIM}↓ 3 more lines${OFF}`], 3)).toBe("draft");
     expect(await judge([`❯ \x1b[36m[Pasted text #1 +39 lines]${OFF}`], 3)).toBe("draft");
-    expect(await judge([`❯ ${DIM}Try "fix lint errors"${OFF}`], 3)).toBe("draft");
+    expect(await judge([`❯ ${DIM}hello${OFF}`], 8)).toBe("draft");
+    expect(await judge([`❯ ${DIM}hello${OFF} world`], 3)).toBe("draft");
+    expect(await judge([`❯ ${DIM}hello ${GRAY}world${OFF}`], 3)).toBe("draft");
     expect(await judge([`› ${GRAY}Ask Codex to do anything${OFF}`], 3)).toBe("draft");
   });
 
