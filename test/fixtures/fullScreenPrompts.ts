@@ -201,6 +201,8 @@ export const MEASURED_1222: readonly ProbedShot[] = [true, false].flatMap((full)
     ({ name: `${full ? "full" : "normal"} ${cols} ${name}`, cols, rows: 24, expected, output: measured(full, cols, colors, input, top) });
   return [
     shot("suggestion", "blank", [`${CLAUDE_PROMPT}${hint}합성 추천 문구 한 줄${OFF}`]),
+    // 긴 글을 지운 자리를 앱이 기본 글자의 공백으로 덮어 추천 문구 뒤에 남았다(12-22 실물 — 이 모양에서 안내가 멈췄다).
+    shot("suggestion with a leftover space", "blank", [`${CLAUDE_PROMPT}${hint}합성 추천 문구${OFF} `]),
     shot("start hint, words only", "blank", [`${CLAUDE_PROMPT}${["Try", '"synthetic', 'hint"'].map((word) => `${hint}${word}${OFF}`).join(" ")}`]),
     shot("typed text, cursor moved to the start", "draft", [`${CLAUDE_PROMPT}hello world`]),
     shot("pasted marker, cursor moved to the start", "draft", [`${CLAUDE_PROMPT}[Pasted text #1 +5 lines]`]),

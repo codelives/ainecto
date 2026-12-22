@@ -176,7 +176,7 @@ const TITLED_RULE = /^─+ .*\S ─+$/;
 
 /**
  * 입력 줄의 글이 모두 앱이 스스로 그린 글인가 — 입력 시작점부터 줄 끝까지 그 앱의 안내 속성({@link PROMPT_HINTS}) 하나. 앱이 낱말만 칠하고 건너뛴
- * 기본 글자의 공백은 넘긴다. 사람이 친 글은 기본 색이라 한 글자만 섞여도 아니다. 커서가 시작점인지는 부르는 쪽이 본다.
+ * 기본 글자의 공백과, 지운 글 자리를 덮은 줄 끝의 공백은 넘긴다(글을 치면 안내 글 자체가 사라진다). 사람이 친 글은 기본 색이라 한 글자만 섞여도 아니다. 커서가 시작점인지는 부르는 쪽이 본다.
  */
 export function hintOnly(screen: StyledScreen, row: number, start: number): boolean {
   const text = screen.lines[row] ?? "";
@@ -191,7 +191,7 @@ export function hintOnly(screen: StyledScreen, row: number, start: number): bool
     style = seen;
     at = runs[index + 1]!;
   }
-  return style !== undefined && at === text.length && (PROMPT_HINTS.get(text.charAt(0)) ?? []).some((hint) => isDeepStrictEqual(hint, style));
+  return style !== undefined && /^ *$/.test(text.slice(at)) && (PROMPT_HINTS.get(text.charAt(0)) ?? []).some((hint) => isDeepStrictEqual(hint, style));
 }
 
 /**
