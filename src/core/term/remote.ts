@@ -299,7 +299,8 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
 
   /** holder 접근 범위(05a) — 연결 주체를 등록하면 표가 생긴다. 다리의 모든 데몬 연결이 여기서 옵션을 받는다. */
   const access = new TermAccess();
-  const control = new DaemonControl(deps.paths, access);
+  /** 웹 명령의 데몬 연결 — 지금 링크의 표에 묶인다. 주체를 다시 등록할 때마다({@link bindOwner}) 새로 만든다: 앞 표의 연결을 이어 쓰면 새 채널의 명령이 거절된다. */
+  let control = new DaemonControl(deps.paths, access);
   let listWatch: TermClient | undefined;
   /** 지금 PC 연결(pc-bridge) 세션 이름 — 마지막 ls 의 것. 웹 명령이 그 세션을 겨누면 거절한다. */
   let bridges: readonly string[] = [];
@@ -314,6 +315,8 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
   const bindOwner = async (opened: Link): Promise<void> => {
     access.scope = await linkScope(deps, opened);
     person = access.scope !== undefined && linkOwner(deps.owner, opened.principal, deps.pcId)?.subject === "person";
+    control.close();
+    control = new DaemonControl(deps.paths, access);
   };
   try {
     await pruneAtStart(deps);
@@ -681,7 +684,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         remoteOn: () => deps.remoteEnabled && remote === "on" && !ending,
       });
     }
-    const commands = new CommandRunner(deps, control, book, () => remote, () => link.linkId, stopper.signal, {
+    const commands = new CommandRunner(deps, () => control, book, () => remote, () => link.linkId, stopper.signal, {
       // 지금 PC 연결 세션 · 만들기는 그 이름 자체도(startPcSession 이 늘 그 이름으로 띄운다 — 웹이 먼저 차지하면 PC 연결이 못 뜬다)
       refuses: (session, create) => bridges.includes(session) || (create && session === PC_SESSION_NAME),
       // ★마지막 목록(알림으로 갱신)을 믿지 않고 그때 데몬에 묻는다 — 방금 끝났거나 같은 이름으로 다시 만든 세션의 옛 instance 에
@@ -1014,15 +1017,20 @@ function daemonFailed(deps: BridgeDeps, op: string, session: string | undefined,
  * 옛 데몬이 모를 수 있는 op(set-size·label)는 {@link termRequest} 로 따로 연 연결에 — 모르면 그 연결만 끊긴다.
  * ★데몬이 RETRY(바깥 교체 중 — 요청은 실행되지 않았다)를 답하면 연결을 새로 열어 다시 보낸다 — {@link termRequest} 와 같은 고리·
  *   같은 상한({@link DAEMON_START_ATTEMPTS}, 넘으면 그 RETRY 오류). 고치기 전에는 실패로 올라가 채널을 닫았다(W40).
+ * ★범위(05a)는 만들 때의 것 하나다 — 언제 (다시) 열든 그 표로만 연다. 연결할 때의 범위를 쓰면 앞 링크에서 받은 만들기가 링크를 다시 여는 사이에
+ *   범위 없이(소유자 없는 세션) 또는 다음 계정의 표로 열린다.
  */
 export class DaemonControl {
   private client: TermClient | undefined;
+  private readonly options: ReturnType<TermAccess["connect"]>;
 
-  constructor(private readonly paths: TermPaths, private readonly access: TermAccess) {}
+  constructor(private readonly paths: TermPaths, access: TermAccess) {
+    this.options = access.connect();
+  }
 
   /** 따로 여는 연결(set-size·label)의 옵션 — 같은 범위(05a). */
   connect(): ReturnType<TermAccess["connect"]> {
-    return this.access.connect();
+    return this.options;
   }
 
   async request(body: TermRequestBody): Promise<unknown> {
@@ -1042,7 +1050,7 @@ export class DaemonControl {
 
   private async connected(): Promise<TermClient> {
     if (!this.client) {
-      const client = await openTermClient(this.paths, this.access.connect());
+      const client = await openTermClient(this.paths, this.options);
       if (!client) throw new TermError("TERM_DAEMON_GONE", "No term daemon is running.");
       client.onClose(() => {
         if (this.client === client) this.client = undefined;
@@ -1094,7 +1102,8 @@ class CommandRunner {
 
   constructor(
     private readonly deps: BridgeDeps,
-    private readonly control: DaemonControl,
+    /** 지금 링크의 데몬 연결 — ★명령마다 첫 await 전에 한 번 받아 끝까지 그것으로 한다(그 사이 다시 연결돼도 새 표로 옮겨 가지 않게). */
+    private readonly control: () => DaemonControl,
     private readonly book: ChannelBook,
     private readonly remote: () => RemoteState,
     private readonly linkId: () => string,
@@ -1213,7 +1222,7 @@ class CommandRunner {
       failure = { code: "TERM_SUBMIT_EXPIRED", message: "The web already stopped waiting for this submit; nothing was sent." };
     } else {
       try {
-        checked(await this.control.request({ op: "submit", name: command.session, parts: command.parts, instance: command.instance,
+        checked(await this.control().request({ op: "submit", name: command.session, parts: command.parts, instance: command.instance,
           ...(deadline !== undefined ? { deadline } : {}) }));
       } catch (error) {
         failure = { code: errorCode(error), message: error instanceof Error ? error.message : String(error) };
@@ -1245,7 +1254,7 @@ class CommandRunner {
       result = refused(code = "TERM_SUBMIT_EXPIRED");
     } else {
       try {
-        const data = await this.control.request({ op: "mail-action", name: command.session, instance: command.instance, channel: wire.channelId,
+        const data = await this.control().request({ op: "mail-action", name: command.session, instance: command.instance, channel: wire.channelId,
           opId: command.opId, revision: command.revision, check: command.check, ...(deadline !== undefined ? { deadline } : {}),
           ...(command.action === "drop" ? { action: "drop", droppableCount: command.droppableCount } : { action: "insert" }) });
         const read = readMailResult(data, command.action);
@@ -1410,6 +1419,7 @@ class CommandRunner {
   private async apply(wire: WireCommand, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" | "submit" | "mail" }>,
     polledAt: number): Promise<Applied> {
     const channelId = wire.channelId;
+    const control = this.control();
     switch (command.kind) {
       case "input": {
         const key = `${channelId}\u0000${command.session}`;
@@ -1420,14 +1430,14 @@ class CommandRunner {
         }
         const text = decoder.write(command.bytes);
         if (text === "") return {};
-        return { ...checked(await this.control.request({ op: "send", name: command.session, text, paste: false, instance: command.instance })) };
+        return { ...checked(await control.request({ op: "send", name: command.session, text, paste: false, instance: command.instance })) };
       }
       case "key":
         // 이름 목록·바이트(커서키 모드)는 데몬 keys.ts 가 안다 — 모르는 이름이면 TERM_UNKNOWN_KEY.
-        return { ...checked(await this.control.request({ op: "key", name: command.session, key: command.key, instance: command.instance })) };
+        return { ...checked(await control.request({ op: "key", name: command.session, key: command.key, instance: command.instance })) };
       case "resize": {
         const result = await termRequest(this.deps.paths, { op: "set-size", name: command.session, cols: command.cols, rows: command.rows,
-          instance: command.instance }, this.control.connect());
+          instance: command.instance }, control.connect());
         if (!result.daemon) throw new TermError("TERM_DAEMON_GONE", "No term daemon is running.");
         const applied = appliedSize(result.data);
         if (!applied) throw new TermError("TERM_BAD_RESPONSE", "The term daemon answered set-size without cols and rows.");
@@ -1436,7 +1446,7 @@ class CommandRunner {
         return instance;
       }
       case "create":
-        return await this.created(command, command.cwd, (cwd, project) => this.control.request({
+        return await this.created(command, command.cwd, (cwd, project) => control.request({
           op: "new",
           name: command.name,
           cwd,
@@ -1457,7 +1467,7 @@ class CommandRunner {
         }
         const applied = await this.created(command, undefined, async (cwd, project) => {
           // ★같은 연결에서 caps 를 읽고 그 holder 에 고정한다 · 자동 재전송 없음(연결이 바뀌면 결과 미확정 — 다시 보내지 않는다).
-          const result = await termRequestAfterCaps(this.deps.paths, this.control.connect(), (caps) => {
+          const result = await termRequestAfterCaps(this.deps.paths, control.connect(), (caps) => {
             if (!caps || !webMainReady(caps) || (command.tool === "agy" && !agyMainReady(caps))) {
               throw new TermError("TERM_BAD_REQUEST", "This PC's term service changed and no longer offers coordinator rules; no session was started.");
             }
@@ -1471,13 +1481,13 @@ class CommandRunner {
         return applied;
       }
       case "kill": {
-        const instance = checked(await this.control.request({ op: "kill", name: command.session, instance: command.instance }));
+        const instance = checked(await control.request({ op: "kill", name: command.session, instance: command.instance }));
         this.forgetSession(command.session);
         return instance;
       }
       case "label": {
         const result = await termRequest(this.deps.paths, { op: "label", name: command.session, label: command.label, instance: command.instance },
-          this.control.connect());
+          control.connect());
         if (!result.daemon) throw new TermError("TERM_DAEMON_GONE", "No term daemon is running.");
         return checked(result.data);
       }
