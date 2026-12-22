@@ -761,6 +761,9 @@ class Holder {
       case "worker-decide":
         this.assertHolder(request.holder);
         return { data: await this.desk.decide(request, this.deskContext(connection, request)) };
+      case "worker-review":
+        // 0.22.0 holder 로의 중계 op — 이 판 holder 는 말에 싣지 않아 바깥이 보내지 않는다.
+        throw new TermError("TERM_MAIL_UNSUPPORTED", "This term holder has no person review; nothing was changed.");
     }
   }
 

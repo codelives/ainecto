@@ -134,12 +134,25 @@ export interface OuterCaps {
   outerTalk?: Record<string, string[]>;
   /**
    * 총괄의 직접 위임 표지(term 우편함 07) — 바깥이 호출자 판정·기한·전용 op 를 처리하고 실제 holder 가 선언했고 말이 완전할 때만 true. 기본 미지원(Ryan 12-17).
-   * holder 목록만으로는 구 바깥의 전달 능력을 보증하지 못하므로 바깥이 따로 알린다. ★0.22.0 이하의 표지(workerV1 — 사람 검토 계약)는 알리지도 읽지도 않는다.
+   * holder 목록만으로는 구 바깥의 전달 능력을 보증하지 못하므로 바깥이 따로 알린다.
    */
   workerV2?: true;
+  /**
+   * 0.22.0 holder(사람 검토 계약) 표지 — 그 holder 에서 이미 맡긴 시도의 결과·조회·질문·결정이 구판 계약 그대로 통한다(0.22.0 CLI 가 이 표지를 본다).
+   * 새 위임(worker-start·worker-continue)은 바깥이 보내기 전에 거절한다. workerV2 와 함께 오지 않는다.
+   */
+  workerV1?: true;
   /** agy 총괄 임시 정의 선택 표시(07 «6.1») — 총괄 agy 에만 쓴다. 작업자·다른 도구의 판정에는 넣지 않는다. 기본 미지원. */
   agyMainV1?: true;
 }
+
+/**
+ * 0.22.0 holder 의 사람 검토 op — 이 판 holder 는 모르고(말에 없다), 바깥만 그 holder 에 중계한다(가 P0-4 — 0.22.0 CLI 의 지원 판정이 바깥 말에서 이 op 를 찾는다).
+ */
+const WORKER_REVIEW_V1 = ["holder", "attemptId", "decision", "caller", "owner", "deadline"] as const;
+
+/** 바깥 자신이 읽는 말 — holder 말에 0.22.0 holder 로의 중계 op 하나를 더한 것. caps 의 outerTalk. */
+export const OUTER_TALK: Readonly<Record<string, readonly string[]>> = { ...HOLDER_TALK, "worker-review": WORKER_REVIEW_V1 };
 
 /** 07 작업자 경로가 기대는 op — 03 제출·잠금 해제·확인 번호, 04 우편, 07 전용 op 전부(설계 07 «4.1» 2). 칸은 이 CLI 의 {@link HOLDER_TALK} 그대로. */
 const WORKER_REQUIRED = ["submit", "unlock", "send", "key", "mail-status", "mail-send", "mail-check", "mail-ack", "rules-new", "worker-start",
@@ -150,11 +163,19 @@ export function supportsWorkerV2(caps: OuterCaps): boolean {
   return caps.workerV2 === true && speaksWorker(caps.talk) && speaksWorker(caps.outerTalk);
 }
 
-/** 이 말이 07 필수 op 와 이 CLI 의 칸을 빠짐없이 갖는가(문자열 배열 구조까지). 순수 함수. */
-function speaksWorker(talk: Record<string, string[]> | undefined): boolean {
-  return WORKER_REQUIRED.every((op) => {
+/** 0.22.0 holder 가 말하는 07 — 필수 op 에서 mail-flow 대신 사람 검토. */
+const WORKER_REQUIRED_V1 = [...WORKER_REQUIRED.filter((op) => op !== "mail-flow"), "worker-review"] as const;
+
+/** 0.22.0 holder 에서 이미 맡긴 시도를 이 CLI 가 이어 쓸 수 있나 — 구판 표지 + holder·바깥 말에 구판 필수 op 가 다 있다. 새 위임·mail-flow 는 쓰지 않는다. 순수 함수. */
+export function supportsWorkerV1(caps: OuterCaps): boolean {
+  return caps.workerV1 === true && speaksWorker(caps.talk, WORKER_REQUIRED_V1) && speaksWorker(caps.outerTalk, WORKER_REQUIRED_V1);
+}
+
+/** 이 말이 그 필수 op 와 이 CLI 의 칸을 빠짐없이 갖는가(문자열 배열 구조까지). 순수 함수. */
+function speaksWorker(talk: Record<string, string[]> | undefined, required: readonly string[] = WORKER_REQUIRED): boolean {
+  return required.every((op) => {
     const fields = talk?.[op];
-    const need: readonly string[] = op === "rules-new" ? RULES_NEW_07 : HOLDER_TALK[op]!;
+    const need: readonly string[] = op === "rules-new" ? RULES_NEW_07 : OUTER_TALK[op]!;
     return Array.isArray(fields) && fields.every((field) => typeof field === "string") && need.every((field) => fields.includes(field));
   });
 }
@@ -171,8 +192,8 @@ export function supportsRulesIntent(caps: OuterCaps): boolean {
  * 바깥이 caps 에 더할 07 표지(설계 07 «4.1» 3) — ★바깥 자신은 이 판의 전달(호출자·기한·전용 op)을 알므로, 실제 holder 가 workerV2 를 선언했고 말이 완전할 때만 workerV2.
  * agyMainV1 은 그 위에 holder 가 선언했을 때만. 구 holder 면 둘 다 없다. 순수 함수 — 표지를 켜는 곳은 Outer.caps() 한 곳.
  */
-export function outerWorkerMarks(holder: HolderCaps): Pick<OuterCaps, "workerV2" | "agyMainV1"> {
-  if (holder.workerV2 !== true || !speaksWorker(holder.talk)) return {};
+export function outerWorkerMarks(holder: HolderCaps): Pick<OuterCaps, "workerV2" | "workerV1" | "agyMainV1"> {
+  if (holder.workerV2 !== true || !speaksWorker(holder.talk)) return holder.workerV2 !== true && speaksWorker(holder.talk, WORKER_REQUIRED_V1) ? { workerV1: true } : {};
   return holder.agyMainV1 === true ? { workerV2: true, agyMainV1: true } : { workerV2: true };
 }
 
@@ -198,7 +219,8 @@ export function outerCaps(data: unknown): OuterCaps | undefined {
     && typeof value.holderVersion === "string" && typeof value.holderPid === "number" && talkOk
     ? { outer: value.outer, version: value.version, holder: value.holder, holderVersion: value.holderVersion, holderPid: value.holderPid,
       talk: talk as Record<string, string[]>, ...(outerTalkOk ? { outerTalk: outerTalk as Record<string, string[]> } : {}),
-      ...(value.workerV2 === true ? { workerV2: true as const } : {}), ...(value.agyMainV1 === true ? { agyMainV1: true as const } : {}) }
+      ...(value.workerV2 === true ? { workerV2: true as const } : {}), ...(value.workerV1 === true ? { workerV1: true as const } : {}),
+      ...(value.agyMainV1 === true ? { agyMainV1: true as const } : {}) }
     : undefined;
 }
 

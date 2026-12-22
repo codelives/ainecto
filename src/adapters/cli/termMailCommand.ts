@@ -1,6 +1,6 @@
 import { termRequest, termRequestAfterCaps } from "../../core/term/client";
 import { TermError } from "../../core/term/errors";
-import { delegationRefusal, supportsWorkerV2, type OuterCaps } from "../../core/term/holderTalk";
+import { delegationRefusal, supportsWorkerV1, supportsWorkerV2, type OuterCaps } from "../../core/term/holderTalk";
 import { MAIL_MAX_BYTES } from "../../core/term/limits";
 import { encodeMailJson, parseResultBody } from "../../core/term/mailbox";
 import { runMailBridge } from "../../core/term/mailBridge";
@@ -87,10 +87,14 @@ function legacyBody(command: Extract<MailCommand, { op: "mail-check" | "mail-ack
   return command;
 }
 
-/** status(요약은 07 이 되면 역할·결정 수까지)·07 op — 이 연결이 본 holder 에 고정한다. */
+/**
+ * status(요약은 07 이 되면 역할·결정 수까지)·07 op — 이 연결이 본 holder 에 고정한다.
+ * 0.22.0 holder(workerV1)면 이미 맡긴 시도의 조회·질문·결과·결정·재전달만 구판 모양 그대로 보낸다 — 재개(continue)·시도 지정 글(mail-flow)은 보내기 전에 거절(가 P0-4).
+ */
 function workerBody(command: Exclude<MailCommand, { op: "mail-check" | "mail-ack" | "mail-send" }>, caps: OuterCaps | undefined,
   body: string | undefined): TermRequestBody {
-  const supported = caps !== undefined && supportsWorkerV2(caps);
+  const legacy = caps !== undefined && !supportsWorkerV2(caps) && supportsWorkerV1(caps);
+  const supported = caps !== undefined && (supportsWorkerV2(caps) || (legacy && command.op !== "worker-continue" && command.op !== "mail-flow"));
   if (command.op === "mail-status") return supported ? { op: "worker-status", holder: caps.holder, query: { kind: "summary" } } : { op: "mail-status" };
   if (!supported) {
     throw new TermError("TERM_MAIL_UNSUPPORTED", delegationRefusal(caps, "was sent or changed", CLI_VERSION));

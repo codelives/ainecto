@@ -10,7 +10,7 @@ import { acquireOuterStartLock } from "./daemonLock";
 import { DaemonLog } from "./daemonLog";
 import { errorCode, errorMessage, inputExpired, TermError } from "./errors";
 import { NO_LEASE_CODE, requestMeta, type DaemonReadiness } from "./holder";
-import { HOLDER_TALK, holderCaps, newerVersion, outdatedHolderText, outerWorkerMarks, type HolderCaps, type OuterCaps } from "./holderTalk";
+import { holderCaps, newerVersion, outdatedHolderText, OUTER_TALK, outerWorkerMarks, type HolderCaps, type OuterCaps } from "./holderTalk";
 import {
   afterListen,
   connectAddress,
@@ -310,7 +310,7 @@ class Outer {
   /** CLI 의 기능 묻기 답 — 이 바깥 + holder(설계 G4: 판·구조는 살아 있는 상대에게). */
   caps(): OuterCaps {
     return { outer: this.uuid, version: this.version, holder: this.holder.holder, holderVersion: this.holder.version, holderPid: this.holder.pid,
-      talk: this.holder.talk, outerTalk: HOLDER_TALK as Record<string, string[]>, ...outerWorkerMarks(this.holder) };
+      talk: this.holder.talk, outerTalk: OUTER_TALK as Record<string, string[]>, ...outerWorkerMarks(this.holder) };
   }
 
   helloProof(nonce: string): string {
@@ -602,15 +602,18 @@ class CliLink {
    * 호출자 계보를 덮어쓰고, 사람 전용 op(결정·--owner 조회)에는 소유자 확인 결과를 붙인다. CLI 가 실은 caller·owner 는 버린다.
    * rules-new 는 계보를 못 재도 보낸다 — holder 가 원래 명령의 plain 으로 연다(새 총괄 권한 없음). 단 웹 intent 는 계보가 증거라 못 재면 거절한다.
    * ★intent 를 모르는 holder 에는 intent 요청을 넘기지 않는다(총괄 웹·resume 설계 «5.1» — 칸이 버려져 다른 뜻으로 실행되지 않게).
+   * ★종결 계약(workerV2)을 선언하지 않은 holder(0.22.0)에는 새 위임(worker-start·worker-continue)을 보내지 않는다 — 이미 맡긴 시도의 결과·조회·질문·결정·검토만 잇는다(가 P0-4).
    */
   private forwardWorker(request: TermWorkerRequestBody & { id: string }, startedAt: number): void {
     const intent = request.op === "rules-new" ? request.intent : undefined;
-    if (this.outer.holder.talk[request.op] === undefined || (intent !== undefined && !this.outer.holder.talk["rules-new"]?.includes("intent"))) {
+    const delegates = request.op === "worker-start" || request.op === "worker-continue";
+    if (this.outer.holder.talk[request.op] === undefined || (intent !== undefined && !this.outer.holder.talk["rules-new"]?.includes("intent"))
+      || (delegates && this.outer.holder.workerV2 !== true)) {
       this.reply(request, { id: request.id, ok: false, error: { code: "TERM_MAIL_UNSUPPORTED",
         message: `${outdatedHolderText(this.outer.holder.version)} Nothing was started or changed.` } }, startedAt);
       return;
     }
-    const person = request.op === "worker-decide" || (request.op === "worker-status" && request.query.ownerMain !== undefined);
+    const person = request.op === "worker-decide" || request.op === "worker-review" || (request.op === "worker-status" && request.query.ownerMain !== undefined);
     const { owner: _owner, ...rest } = request as TermWorkerRequestBody & { id: string; owner?: unknown };
     this.forwardWithCaller(stampDeadline(rest as TermWorkerRequestBody & { id: string }, startedAt + DAEMON_RESPONSE_TIMEOUT_MS), startedAt,
       { person, optional: request.op === "rules-new" && intent?.kind !== "web" });

@@ -169,8 +169,9 @@ describe("07 작업자 요청 — 판별 유니온 · 모르는 칸·틀린 UUID
       .toMatchObject({ action: { kind: "answer", body: "예" }, owner });
     expect(() => parse({ op: "worker-decide", id: "8", holder: H, parentInstance: M, mailId: A, action: { kind: "answer" } })).toThrow(TermProtocolError);
     expect(() => parse({ op: "worker-decide", id: "8", holder: H, parentInstance: M, mailId: A, action: { kind: "dismiss" }, owner: { principal: "501" } })).toThrow(TermProtocolError);
-    // 폐기한 사람 검토는 모르는 요청이다.
-    expect(() => parse({ op: "worker-review", id: "9", holder: H, attemptId: A, decision: "accept" })).toThrow(TermProtocolError);
+    // 사람 검토는 0.22.0 holder 로의 중계 모양만(가 P0-4) — 틀린 결정은 거절.
+    expect(parse({ op: "worker-review", id: "9", holder: H, attemptId: A, decision: "accept" })).toMatchObject({ op: "worker-review", decision: "accept" });
+    expect(() => parse({ op: "worker-review", id: "9", holder: H, attemptId: A, decision: "later" })).toThrow(TermProtocolError);
   });
 
   it("rules-new.intent(총괄 웹·resume «4.1»·«5.1») — 없으면 07 그대로 · resume 은 claude + 소문자 전체 UUID · web 은 claude·agy 와 그 도구의 옵션만", () => {

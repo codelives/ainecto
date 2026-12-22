@@ -4,7 +4,7 @@ import type { LineageEntry, SessionRole } from "./caller";
 import type { DecideAction, MailType, Outcome } from "./mailbox";
 import { isAgentState, type AgentState } from "./programStatus";
 import type { CellStyle, ScreenCursor } from "./screen";
-import { HOLDER_TALK } from "./holderTalk";
+import { OUTER_TALK } from "./holderTalk";
 import { TERM_AGENT_TOOLS, type TermAgentTool } from "./termRules";
 import { isWebMainTool, WEB_EFFORTS, webOptionsProblem, type WebEffort } from "./webLaunch";
 
@@ -218,6 +218,9 @@ export type TermWorkerRequestBody =
   /** 시도 관계의 우편(총괄 자동 수신 설계 «3») — 세션 전용 도구의 동작, 또는 CLI 의 시도 지정 일반 글(letter). */
   | { op: "mail-flow"; holder: string; action: MailFlowAction; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-decide"; holder: string; parentInstance: string; mailId: string; action: DecideAction; caller?: LineageEntry[]; owner?: OwnerProof;
+      deadline?: number }
+  /** 0.22.0 holder 의 사람 검토(가 P0-4) — 바깥이 그 holder 에 중계만 한다. 이 판 holder 는 말에 없고 받으면 거절한다. */
+  | { op: "worker-review"; holder: string; attemptId: string; decision: "accept" | "rework" | "close"; caller?: LineageEntry[]; owner?: OwnerProof;
       deadline?: number };
 
 /**
@@ -235,7 +238,7 @@ export type MailFlowAction =
   | { kind: "letter"; to: string; seq: number; type: MailType; attemptId: string; body: string; replyTo?: string };
 
 const WORKER_OPS: ReadonlySet<string> = new Set(["rules-new", "worker-start", "worker-continue", "worker-dispatch", "worker-status", "worker-question",
-  "worker-done", "worker-decide", "mail-flow"]);
+  "worker-done", "worker-decide", "mail-flow", "worker-review"]);
 
 /** 07 전용 요청인가 — 바깥이 호출자를 덮어쓰고 기한을 싣는 op(03 입력 라우팅 {@link isInputRequest} 와 따로). */
 export function isWorkerRequest(request: TermRequestBody): request is TermWorkerRequestBody {
@@ -798,9 +801,9 @@ function optionalSize(record: Record<string, unknown>, key: string): number | un
   return record[key] === undefined ? undefined : sizeField(record, key);
 }
 
-/** 07 전용 요청 — 칸 목록(holder 말 {@link HOLDER_TALK} 한 곳) 밖부터 거절하고 칸마다 좁힌다. 이름은 holder 가 assertSessionName 으로 한 번 더 본다. */
+/** 07 전용 요청 — 칸 목록(바깥 말 {@link OUTER_TALK} 한 곳 — holder 말 + 0.22.0 중계 op) 밖부터 거절하고 칸마다 좁힌다. 이름은 holder 가 assertSessionName 으로 한 번 더 본다. */
 function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWorkerRequestBody {
-  const allowed = HOLDER_TALK[op]!;
+  const allowed = OUTER_TALK[op]!;
   const unknown = Object.keys(record).filter((key) => key !== "id" && key !== "op" && !allowed.includes(key));
   if (unknown.length > 0) throw new TermProtocolError(`"${op}" does not take ${unknown.map((key) => `"${key}"`).join(", ")}.`);
   const common = { holder: uuidField(record, "holder"), ...callerField(record), ...optionalDeadline(record) };
@@ -833,6 +836,11 @@ function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWo
     case "worker-decide":
       return { op, ...common, parentInstance: uuidField(record, "parentInstance"), mailId: uuidField(record, "mailId"), action: actionField(record.action),
         ...ownerProofField(record) };
+    case "worker-review": {
+      const decision = record.decision;
+      if (decision !== "accept" && decision !== "rework" && decision !== "close") throw new TermProtocolError(`"decision" must be "accept", "rework" or "close".`);
+      return { op, ...common, attemptId: uuidField(record, "attemptId"), decision, ...ownerProofField(record) };
+    }
     default:
       throw new TermProtocolError(`Unknown op "${op}".`);
   }

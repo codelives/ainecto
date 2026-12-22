@@ -346,12 +346,12 @@ export async function outside(body: object): Promise<Reply> {
   }
 }
 
-/** 세션 안에서 진짜 CLI 한 번(--json · 과제·본문은 파일에서 표준 입력으로) — 종료 코드·표준 출력·표준 오류. */
-export async function inside(session: string, argv: string[], stdin?: string): Promise<{ code: number; out?: unknown; err?: unknown }> {
+/** 세션 안에서 진짜 CLI 한 번(--json · 과제·본문은 파일에서 표준 입력으로) — 종료 코드·표준 출력·표준 오류. entry = 다른 판의 CLI 진입(구판 조합). */
+export async function inside(session: string, argv: string[], stdin?: string, entry = ENTRY): Promise<{ code: number; out?: any; err?: any }> {
   counter += 1;
   const file = (suffix: string): string => join(rig.home, `cli-${counter}.${suffix}`);
   writeFileSync(file("in"), stdin ?? "");
-  const line = [process.execPath, ...rig.nodeArgs, "--json", ...argv].map(quote).join(" ");
+  const line = [process.execPath, ...rig.nodeArgs.slice(0, -1), entry, "--json", ...argv].map(quote).join(" ");
   await ok("term", "send", session, "--", `${line} < ${quote(file("in"))} > ${quote(file("out"))} 2> ${quote(file("err"))}; echo $? > ${quote(file("code.tmp"))}; `
     + `mv ${quote(file("code.tmp"))} ${quote(file("code"))}`);
   await ok("term", "key", session, "Enter");

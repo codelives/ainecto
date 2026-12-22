@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
-  AGENT, agentFile, call, cli, coordinator, daemonPids, env, firstArgs, holderPids, inside, LONG, MAIL_TOOL_ARGS, noticed, ok, outside, pastes, pcBridgeSession, quote, rig,
+  AGENT, agentFile, call, cli, coordinator, daemonPids, ENTRY, env, firstArgs, holderPids, inside, LONG, MAIL_TOOL_ARGS, noticed, ok, outside, pastes, pcBridgeSession, quote, rig,
   ROOT, screen, sessions, sleep, tool, TSX, typed, until, useAgentRig, useTermRig, VERIFIED,
 } from "./termRig";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
@@ -381,6 +381,45 @@ describe.runIf(VERIFIED)("term 총괄 — 0.22.0 혼합 배포(총괄 자동 수
     expect(existsSync(join(rig.home, "claude-help.count"))).toBe(false);
     expect((await sessions()).map((row) => row.name).sort()).toEqual(["again", "lead"]);
   }, LONG * 2);
+
+  it("0.22.0 바깥·holder 에서 맡긴 시도 — 새 바깥이 이어도 구·신 CLI 모두 조회·질문·결과가 구판 계약대로 통하고, 새 위임만 보내기 전 거절(가 P0-4)", async () => {
+    const OLD = join(oldRoot, "src/bin/ainecto.ts");
+    const old = [process.execPath, "--import", TSX, `--conditions=${rig.marker}`, OLD, "--json"];
+    execFileSync(old[0]!, [...old.slice(1), "term", "new", "keep", "--", "cat"], { env: rig.env });
+    const lead = JSON.parse(execFileSync(old[0]!, [...old.slice(1), "term", "new", "lead", "--", "claude"], { env: rig.env, encoding: "utf8" })) as
+      { data: { instance: string; role: string } };
+    expect(lead.data.role).toBe("main");
+    const L = lead.data.instance;
+    await until(() => existsSync(agentFile("lead", "args")), "lead started");
+    const attempts: string[] = [];
+    for (const name of ["w1", "w2"]) {
+      const started = await inside("lead", ["term", "new", name, "--parent", L, "--task", randomUUID(), "--", "codex"], "과제", OLD);
+      expect(started).toMatchObject({ code: 0, out: { ok: true, data: { dispatch: { state: "submitted" } } } });
+      attempts.push(started.out.data.attemptId as string);
+    }
+    const holder = holderPids();
+    for (const pid of daemonPids()) process.kill(pid, "SIGKILL");
+    await until(() => daemonPids().length === 0, "old outer gone");
+    await sessions();
+    expect(holderPids()).toEqual(holder);
+    const caps = await daemonCaps(termPaths(rig.home));
+    expect(caps.daemon && caps.caps).toMatchObject({ workerV1: true });
+    expect(caps.daemon && caps.caps?.workerV2).toBeUndefined();
+
+    const result = JSON.stringify({ result: "표지-결과", evidence: "근거" });
+    for (const [index, entry] of [ENTRY, OLD].entries()) {
+      const [name, attemptId] = [`w${index + 1}`, attempts[index]!];
+      expect(await inside("lead", ["term", "mail", "status", "--attempt", attemptId], undefined, entry), `status ${entry}`).toMatchObject({ code: 0,
+        out: { ok: true, data: { attemptId } } });
+      expect(await inside(name, ["term", "mail", "send", "--to", L, "--seq", "1", "--type", "question", "--needs-user", "--attempt", attemptId, "--stdin"],
+        "표지-질문", entry), `question ${entry}`).toMatchObject({ code: 0, out: { ok: true } });
+      expect(await inside(name, ["term", "mail", "send", "--to", L, "--seq", "2", "--type", "done", "--attempt", attemptId, "--outcome", "succeeded", "--stdin"],
+        result, entry), `done ${entry}`).toMatchObject({ code: 0, out: { ok: true } });
+      expect(await inside("lead", ["term", "new", `n${index}`, "--parent", L, "--task", randomUUID(), "--", "codex"], "새 과제", entry), `new ${entry}`)
+        .toMatchObject({ code: 1, err: { error: { code: "TERM_MAIL_UNSUPPORTED" } } });
+    }
+    expect((await sessions()).map((row) => row.name).sort()).toEqual(["keep", "lead", "w1", "w2"]);
+  }, LONG * 3);
 
   it("0.22.0 바깥·holder 에서 이미 도는 세션 — 새 바깥이 이어도 같은 프로세스·쓰던 글 그대로 끊기지 않는다", async () => {
     const old = [process.execPath, "--import", TSX, `--conditions=${rig.marker}`, join(oldRoot, "src/bin/ainecto.ts"), "--json"];

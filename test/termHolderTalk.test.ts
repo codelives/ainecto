@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agyMainReady, delegationRefusal, HOLDER_TALK, holderCaps, outdatedHolder, outerWorkerMarks, supportsRulesIntent, supportsWorkerV2, type HolderCaps,
+import { agyMainReady, delegationRefusal, HOLDER_TALK, holderCaps, OUTER_TALK, outdatedHolder, outerWorkerMarks, supportsRulesIntent, supportsWorkerV1, supportsWorkerV2, type HolderCaps,
   type OuterCaps } from "../src/core/term/holderTalk";
 import { parseClientMessage } from "../src/core/term/protocol";
 
@@ -40,11 +40,12 @@ describe("holder 말 — 기준 파일보다 줄지 않는다", () => {
     expect(missing).toEqual([]);
   });
 
-  it("0.23.0 이 폐기한 op 는 사람 검토 하나 — 광고하지 않고 선 위에서도 거절한다(기준에서 뺀 것도 이것뿐)", () => {
+  it("0.23.0 이 폐기한 op 는 사람 검토 하나 — holder 는 광고하지 않고(기준에서 뺀 것도 이것뿐), 바깥만 0.22.0 holder 로 중계하려 읽는다(가 P0-4)", () => {
     expect(HOLDER_TALK["worker-review"]).toBeUndefined();
     expect(baseline["worker-review"]).toBeUndefined();
-    expect(() => parseClientMessage(JSON.stringify({ op: "worker-review", id: "r", holder: SAMPLE.holder, attemptId: SAMPLE.attemptId, decision: "accept" })))
-      .toThrow(/Unknown op/);
+    expect(OUTER_TALK["worker-review"]).toEqual(["holder", "attemptId", "decision", "caller", "owner", "deadline"]);
+    expect(parseClientMessage(JSON.stringify({ op: "worker-review", id: "r", holder: SAMPLE.holder, attemptId: SAMPLE.attemptId, decision: "accept" })))
+      .toMatchObject({ op: "worker-review", decision: "accept" });
   });
 
   it("지금 말의 op 마다 모든 칸을 실은 줄을 선 위 모양이 읽는다(표와 파서가 어긋나지 않는다)", () => {
@@ -89,8 +90,15 @@ describe("07 작업자 기능 판정 — 바깥 표지와 실제 holder 말이 �
   it("바깥의 표지(07d) — 실제 holder 말이 완전할 때만 workerV2, agyMainV1 은 holder 가 선언했을 때만 덧붙인다(구 holder 는 둘 다 없음)", () => {
     const holder: HolderCaps = { holder: "h", pid: 1, version: "0.21.0", talk: HOLDER_TALK as Record<string, string[]>, lease: null, workerV2: true };
     expect(outerWorkerMarks(holder)).toEqual({ workerV2: true });
-    // ★말 목록이 완전해도 새 종결 계약을 선언하지 않은 holder(0.22.0 이하)면 표지 0 — 옛 표지 workerV1 은 싣지도 읽지도 않는다.
+    // ★새 종결 계약을 선언하지 않은 holder 는 workerV2 0 — 0.22.0 말(사람 검토 있음·mail-flow 없음)이면 구판 표지 workerV1 만(가 P0-4).
     expect(outerWorkerMarks({ ...holder, workerV2: undefined, agyMainV1: true })).toEqual({});
+    const { "mail-flow": _flow, ...v022 } = OUTER_TALK as Record<string, string[]>;
+    const legacy: HolderCaps = { ...holder, version: "0.22.0", workerV2: undefined, talk: v022 };
+    expect(outerWorkerMarks({ ...legacy, agyMainV1: true })).toEqual({ workerV1: true });
+    expect(outerWorkerMarks({ ...legacy, talk: { ...v022, "worker-review": ["holder", "attemptId"] } })).toEqual({});
+    const mixed = { ...full, talk: v022, outerTalk: OUTER_TALK as Record<string, string[]>, workerV2: undefined, workerV1: true as const };
+    expect({ v1: supportsWorkerV1(mixed), v2: supportsWorkerV2(mixed) }).toEqual({ v1: true, v2: false });
+    expect(supportsWorkerV1({ ...mixed, outerTalk: HOLDER_TALK as Record<string, string[]> }), "검토를 중계하지 못하는 바깥").toBe(false);
     expect(holderCaps({ ...holder, workerV2: undefined, workerV1: true })?.workerV2).toBeUndefined();
     expect(outerWorkerMarks({ ...holder, agyMainV1: true })).toEqual({ workerV2: true, agyMainV1: true });
     for (const [op, field] of [["worker-decide", undefined], ["mail-check", "caller"], ["submit", "check"], ["rules-new", "deadline"]] as const) {
