@@ -4,7 +4,7 @@ import { keyBytes, pasteBytes } from "./keys";
 import { agyInput } from "./agyPrompt";
 import { fullScreenBox, fullScreenPromptState, type AskSight } from "./promptBox";
 import {
-  clickCell, inputText, lineHash, mouseEncoding, promptBox, promptState, screenLines, screenView, styledScreen, terminalResetSequence,
+  clickCell, inputText, lineHash, mouseEncoding, promptBox, promptScreen, promptState, screenLines, screenView, styledScreen, terminalResetSequence,
   type InputSight, type PromptState, type ReadRange, type ScreenFlags, type StyledScreen,
 } from "./screen";
 import { XTERM_VERSION } from "./xtermVersion";
@@ -106,7 +106,7 @@ function inspectPrompt(view: ComputeView): PromptState;
 function inspectPrompt(view: ComputeView, detail: "ask"): PromptState | AskSight;
 function inspectPrompt(view: ComputeView, detail: "input"): PromptState | InputSight;
 function inspectPrompt(view: ComputeView, detail?: "ask" | "input"): PromptState | AskSight | InputSight {
-  const screen = styledScreen(view.terminal.buffer.active, view.terminal.rows, { scrollback: false }, view.flags.cursorVisible);
+  const screen = promptScreen(view.terminal.buffer.active, view.terminal.cols, view.terminal.rows, view.flags.cursorVisible);
   if (detail === "input") {
     const box = alternate(view) ? fullScreenBox(screen, view.terminal.cols, view.terminal.rows) : promptBox(screen, view.terminal.cols);
     if (!box) return agyInput(screen) ?? "unknown";
@@ -153,7 +153,7 @@ export const compute: ComputeModule = {
   paste: (view, text) => pasteBytes(text, view.terminal.modes.bracketedPasteMode),
   reset: (view) => terminalResetSequence(view.terminal.modes, alternate(view)),
   prompt: (view) => promptState(
-    styledScreen(view.terminal.buffer.active, view.terminal.rows, { scrollback: false }, view.flags.cursorVisible), view.terminal.cols, alternate(view)),
+    promptScreen(view.terminal.buffer.active, view.terminal.cols, view.terminal.rows, view.flags.cursorVisible), view.terminal.cols, alternate(view)),
   inspectPrompt,
   checks: [
     {

@@ -3,7 +3,7 @@ import { compute } from "../src/core/term/compute";
 import { trackScreenFlags } from "../src/core/term/screen";
 import {
   AUTO_MODE, CLAUDE_PROMPT, CODEX_BLANK, DESIGNATED, SUGGESTION, WORKING_MODE, WORKING_PROMPT, claudeDone, claudeIdle, claudeRule, claudeWorking,
-  codexIdle, codexRule, codexShortcuts, paint, PROBED, teamRule, teammatesRule,
+  codexIdle, codexRule, codexShortcuts, MEASURED_1222, paint, PROBED, teamRule, teammatesRule,
 } from "./fixtures/fullScreenPrompts";
 import { ASK_PROBED, askShot, type AskShot } from "./fixtures/askPrompts";
 
@@ -27,10 +27,10 @@ describe("전체 화면 입력란 판독(0.21.1 웹 보내기 03)", () => {
     }
   });
 
-  it("작업 중 팀원 안내 화면(105×90 · 회색 화살표 · 작업 목록)은 빈칸 · 회색 제안(/compact)은 작업 중·완료 뒤 모두 빈칸이 아니다", async () => {
+  it("작업 중 팀원 안내 화면(105×90 · 회색 화살표 · 작업 목록)은 빈칸 · 회색 제안(/compact)도 커서가 시작점이면 빈칸(12-22 F1)", async () => {
     expect(await inspect(105, 90, claudeWorking())).toBe("blank");
-    expect(await inspect(105, 90, claudeWorking(`${WORKING_PROMPT}${SUGGESTION}`))).toBe("draft");
-    expect(await inspect(105, 90, claudeDone(`${CLAUDE_PROMPT}${SUGGESTION}`))).toBe("draft");
+    expect(await inspect(105, 90, claudeWorking(`${WORKING_PROMPT}${SUGGESTION}`))).toBe("blank");
+    expect(await inspect(105, 90, claudeDone(`${CLAUDE_PROMPT}${SUGGESTION}`))).toBe("blank");
     expect(await inspect(105, 90, claudeDone(CLAUDE_PROMPT))).toBe("blank");
   });
 
@@ -90,6 +90,12 @@ describe("전체 화면 입력란 판독(0.21.1 웹 보내기 03)", () => {
     for (const shot of PROBED) {
       expect(await inspect(shot.cols, shot.rows, shot.output), shot.name).toBe(shot.expected);
     }
+  });
+
+  it("12-22 실측 — 추천 문구·첫 안내·제목이 든 윗선은 빈칸 · 친 글은 커서가 맨 앞이어도 초안 · 이전 입력·짧은 제목 선은 판정 불가 · 초안에 붙여 넣은 화면은 초안", async () => {
+    const seen: Record<string, string> = {};
+    for (const shot of MEASURED_1222) seen[shot.name] = await inspect(shot.cols, shot.rows, shot.output);
+    expect(seen).toEqual(Object.fromEntries(MEASURED_1222.map((shot) => [shot.name, shot.expected])));
   });
 
   it("12-19 실측(Claude 2.1.353) 모드 줄 8종 · 모르는 항목도 빈칸(앞부분만 본다) · 모드 없음·모르는 모드·모드만 홀로·순환 안내 뒤 다른 글은 판정 불가", async () => {

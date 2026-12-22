@@ -135,7 +135,7 @@ export interface ProbedShot extends Shot { expected: "blank" | "draft" | "unknow
 /** 탐침 화면 — 기대 판정과 함께. */
 export const PROBED: readonly ProbedShot[] = [
   { name: "claude blank (measured footer)", cols: 80, rows: 24, expected: "blank", output: probeClaude([CLAUDE_PROMPT], {}, [20, 2]) },
-  { name: "claude start hint (gray)", cols: 80, rows: 24, expected: "draft",
+  { name: "claude start hint (gray)", cols: 80, rows: 24, expected: "blank",
     output: probeClaude([`${CLAUDE_PROMPT}${fg(SUGGEST)}Try "synthetic hint…"${OFF}`], {}, [20, 2]) },
   { name: "claude typed short", cols: 80, rows: 24, expected: "draft", output: probeClaude([`${CLAUDE_PROMPT}hello probe one line`], {}, [20, 22]) },
   { name: "claude typed multi-line", cols: 80, rows: 24, expected: "draft",
@@ -174,3 +174,48 @@ export const PROBED: readonly ProbedShot[] = [
     16: "  /model         choose what model and reasoning effort to use", 17: "  /status        show current session configuration",
   }) },
 ];
+
+/**
+ * 12-22 실측(Claude 2.1.354 · 일반·전체 화면 · 폭 80·105 · 256색과 24비트 색) — 글·제목은 합성, 칸·색·구간·커서·선 모양은 실측대로.
+ * 추천 문구·첫 안내는 한 색(256색 240 · 24비트 #5f5f5f)이고 커서가 입력 시작점이다. 사람이 친 글은 커서를 맨 앞으로 옮겨도 기본 색이다.
+ * 일반 화면의 첫 안내는 낱말만 색이 있고 사이 공백은 기본 글자다. 대화 제목은 윗선 오른쪽 끝에 선과 같은 색으로 든다. ↑ 로 부른 이전 입력의 윗선은 가운데만 다른 색이다.
+ */
+interface Palette { rule: string; hint: string }
+const COLORS_256: Palette = { rule: `${ESC}[38;5;245m`, hint: `${ESC}[38;5;240m` };
+const COLORS_24BIT: Palette = { rule: fg(CLAUDE_RULE), hint: fg(SUGGEST) };
+/** 제목이 든 윗선 — width = 제목의 칸 수(한글 두 칸). */
+const titled = (cols: number, color: string, title: string, width: number, short = 0): string =>
+  `${color}${"─".repeat(cols - width - 3 - short)} ${title} ─${OFF}`;
+const measured = (full: boolean, cols: number, colors: Palette, input: string[], top = `${colors.rule}${"─".repeat(cols)}${OFF}`): string => {
+  const at = 23 - 3 - input.length;
+  const lines: Record<number, string> = { 1: "Claude Code (synthetic banner)", [at]: top, 21: `${colors.rule}${"─".repeat(cols)}${OFF}`, 22: "  work · model-x", 23: `  ${AUTO_MODE}` };
+  input.forEach((text, index) => { lines[at + 1 + index] = text; });
+  const output = paint(cols, 24, lines, [at + 1, 2]);
+  return full ? output : output.replace(`${ESC}[?1049h`, "");
+};
+
+export const MEASURED_1222: readonly ProbedShot[] = [true, false].flatMap((full) => ([[80, COLORS_256], [105, COLORS_24BIT]] as const).flatMap(([cols, colors]) => {
+  const { hint, rule: line } = colors;
+  const title = titled(cols, line, "합성 제목", 9);
+  const shot = (name: string, expected: ProbedShot["expected"], input: string[], top?: string): ProbedShot =>
+    ({ name: `${full ? "full" : "normal"} ${cols} ${name}`, cols, rows: 24, expected, output: measured(full, cols, colors, input, top) });
+  return [
+    shot("suggestion", "blank", [`${CLAUDE_PROMPT}${hint}합성 추천 문구 한 줄${OFF}`]),
+    shot("start hint, words only", "blank", [`${CLAUDE_PROMPT}${["Try", '"synthetic', 'hint"'].map((word) => `${hint}${word}${OFF}`).join(" ")}`]),
+    shot("typed text, cursor moved to the start", "draft", [`${CLAUDE_PROMPT}hello world`]),
+    shot("pasted marker, cursor moved to the start", "draft", [`${CLAUDE_PROMPT}[Pasted text #1 +5 lines]`]),
+    shot("typed word before gray text", "draft", [`${CLAUDE_PROMPT}typed ${hint}gray${OFF}`]),
+    shot("typed word between gray words", "draft", [`${CLAUDE_PROMPT}${hint}gray${OFF} typed ${hint}gray${OFF}`]),
+    shot("gray text over two rows", "draft", [`${CLAUDE_PROMPT}${hint}gray one${OFF}`, `  ${hint}gray two${OFF}`]),
+    shot("dim hint (dark themes, not supported)", "draft", [`${CLAUDE_PROMPT}${DIM}Try "synthetic hint"${OFF}`]),
+    shot("titled border", "blank", [CLAUDE_PROMPT], title),
+    shot("titled border with a suggestion", "blank", [`${CLAUDE_PROMPT}${hint}합성 추천${OFF}`], title),
+    shot("titled border with typed text", "draft", [`${CLAUDE_PROMPT}hello world`], title),
+    shot("titled border short of the edge", "unknown", [CLAUDE_PROMPT], titled(cols, line, "합성 제목", 9, 1)),
+    shot("recalled input (history border)", "unknown", [`${CLAUDE_PROMPT}earlier input`],
+      `${line}───${OFF} ${hint}History 37/37${OFF} ${line}${"─".repeat(cols - 18)}${OFF}`),
+    shot("titled border on a Codex prompt", "unknown", [CODEX_BLANK], title),
+    // 초안에 붙여 넣은 터미널 화면(재검토 P0 3) — 앱이 두 칸 들여 그린다.
+    shot("pasted titled border and prompt inside the draft", "draft", [`${CLAUDE_PROMPT}DRAFT`, `  ${"─".repeat(20)} 합성 제목 ─`, `  ${CLAUDE_PROMPT}`]),
+  ];
+}));

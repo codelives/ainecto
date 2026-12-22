@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { CellStyle, InputBox, PromptState, StyledScreen } from "./screen";
+import { hintOnly, MIXED, titledRule, uniformStyle, type CellStyle, type InputBox, type PromptScreen, type PromptState, type StyledScreen } from "./screen";
 
 /**
  * 대체 화면(전체 화면) 입력란 판독(0.21.1 · 설계 _workspace/astra-fullscreen-reader-design.md «4»·«6» 1) — Claude·Codex 가 대체 화면에 그린
@@ -96,13 +96,13 @@ export function isAskSight(value: unknown): value is AskSight {
 
 /**
  * 대체 화면 입력란 판정 — 빈칸 · 초안 · 판정 불가. screen = 보이는 화면 전체(스크롤백 없음·줄 수 제한 없음), cols·rows = 화면 크기.
- * 빈칸 = 커서를 품은 입력란 한 줄이 그 도구의 빈 모양(Claude 화살표+NBSP 뿐 · Codex 화살표+공백 또는 굵은 화살표+흐린 안내 문구)이고 커서가 입력 시작점.
- * 초안 = 입력란·하단 구조는 맞지만 빈 모양이 아님(글·회색 제안·여러 줄·이동한 커서). 그 밖은 판정 불가.
+ * 빈칸 = 커서를 품은 입력란 한 줄이 그 도구의 빈 모양(Claude 화살표+NBSP 뿐이거나 회색 추천·안내 글 · Codex 화살표+공백 또는 굵은 화살표+흐린 안내 문구)이고 커서가 입력 시작점.
+ * 초안 = 입력란·하단 구조는 맞지만 빈 모양이 아님(글·여러 줄·이동한 커서). 그 밖은 판정 불가.
  */
-export function fullScreenPromptState(screen: StyledScreen, cols: number, rows: number): PromptState;
+export function fullScreenPromptState(screen: PromptScreen, cols: number, rows: number): PromptState;
 /** detail "ask" — 단일 질문 창이면 그 관찰({@link AskSight}), 아니면 일반 판정. 일반 호출에서 질문 창은 지금처럼 판정 불가다. */
-export function fullScreenPromptState(screen: StyledScreen, cols: number, rows: number, detail: "ask"): PromptState | AskSight;
-export function fullScreenPromptState(screen: StyledScreen, cols: number, rows: number, detail?: "ask"): PromptState | AskSight {
+export function fullScreenPromptState(screen: PromptScreen, cols: number, rows: number, detail: "ask"): PromptState | AskSight;
+export function fullScreenPromptState(screen: PromptScreen, cols: number, rows: number, detail?: "ask"): PromptState | AskSight {
   if (detail === "ask") {
     const sight = askOne(screen, cols, rows);
     if (sight !== undefined) return sight;
@@ -111,7 +111,7 @@ export function fullScreenPromptState(screen: StyledScreen, cols: number, rows: 
 }
 
 /** 대체 화면의 입력란 — {@link fullScreenPromptState} 의 판정과 그 칸의 자리·도구. 판정 불가면 undefined. */
-export function fullScreenBox(screen: StyledScreen, cols: number, rows: number): (InputBox & { state: "blank" | "draft"; tool: Tool }) | undefined {
+export function fullScreenBox(screen: PromptScreen, cols: number, rows: number): (InputBox & { state: "blank" | "draft"; tool: Tool }) | undefined {
   const { lines, cursor } = screen;
   const line = (row: number): string => lines[row] ?? "";
   if (cursor === undefined || cursor.row < 0 || cursor.row >= rows) return undefined;
@@ -129,7 +129,8 @@ export function fullScreenBox(screen: StyledScreen, cols: number, rows: number):
   if (tool === undefined) return undefined;
   const rule = uniformStyle(screen, bottom, 0, cols);
   if (rule === MIXED) return undefined;
-  if (!(fullRule(top) ? isDeepStrictEqual(uniformStyle(screen, top, 0, cols), rule) : tool === "claude" && teammatesRule(screen, top, cols, rule))) {
+  if (!(fullRule(top) ? isDeepStrictEqual(uniformStyle(screen, top, 0, cols), rule)
+    : tool === "claude" && (teammatesRule(screen, top, cols, rule) || titledRule(screen, top, bottom)))) {
     return undefined;
   }
   for (let row = top + 1; row < bottom; row += 1) {
@@ -231,10 +232,10 @@ function isMenu(text: string): boolean {
   return FORMS.menu.choice.test(text) || FORMS.menu.notices.some((notice) => lower.includes(notice));
 }
 
-/** 그 도구의 빈 입력 한 줄인가 — Claude 는 화살표+NBSP 뿐, Codex 는 화살표+공백 뿐 또는 굵은 화살표 + 기본 공백 + 흐린 안내 문구 전체. */
+/** 그 도구의 빈 입력 한 줄인가 — Claude 는 화살표+NBSP 뿐이거나 그 뒤가 모두 앱이 그린 추천·안내 글({@link hintOnly}), Codex 는 화살표+공백 뿐 또는 굵은 화살표 + 기본 공백 + 흐린 안내 문구 전체. */
 function blankShape(screen: StyledScreen, row: number, tool: Tool): boolean {
   const text = screen.lines[row] ?? "";
-  if (tool === "claude") return text === FORMS.claude.prompt;
+  if (tool === "claude") return text === FORMS.claude.prompt || hintOnly(screen, row, FORMS.claude.prompt.length);
   if (text === FORMS.codex.prompt) return true;
   if (text !== `${FORMS.codex.prompt}${FORMS.codex.placeholder}`) return false;
   return isDeepStrictEqual(uniformStyle(screen, row, 0, 1), { bold: true })
@@ -315,23 +316,4 @@ function hidden(screen: StyledScreen, row: number): boolean {
     if (style?.inverse || style?.invisible) return true;
   }
   return false;
-}
-
-const MIXED = Symbol("mixed");
-
-/** [from, to) 의 속성이 한 가지면 그 속성(기본 글자면 undefined), 섞였으면 MIXED. */
-function uniformStyle(screen: StyledScreen, row: number, from: number, to: number): CellStyle | undefined | typeof MIXED {
-  const runs = screen.runs[row] ?? [];
-  let found: CellStyle | undefined | typeof MIXED = MIXED;
-  let covered = 0;
-  for (let index = 0; index + 2 < runs.length; index += 3) {
-    const start = Math.max(runs[index]!, from);
-    const stop = Math.min(runs[index + 1]!, to);
-    if (start >= stop) continue;
-    if (found !== MIXED) return MIXED;
-    found = screen.styles[runs[index + 2]!];
-    covered = stop - start;
-  }
-  if (found === MIXED) return undefined;
-  return covered === to - from ? found : MIXED;
 }

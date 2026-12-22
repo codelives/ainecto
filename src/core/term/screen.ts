@@ -135,6 +135,16 @@ export function isInputSight(value: unknown): value is InputSight {
     && (sight.state === "blank" || sight.state === "draft") && typeof sight.text === "string" && typeof sight.end === "boolean";
 }
 
+/** 입력칸을 판독할 화면 — 보이는 화면 전체와, 줄마다 글이 화면 오른쪽 끝 칸까지 가는지(한글은 두 칸이라 글자 수로는 모른다). 밖으로 싣지 않는다. */
+export interface PromptScreen extends StyledScreen {
+  toEdge: boolean[];
+}
+
+export function promptScreen(buffer: IBuffer, cols: number, rows: number, cursorVisible: boolean): PromptScreen {
+  const screen = styledScreen(buffer, rows, { scrollback: false }, cursorVisible);
+  return { ...screen, toEdge: screen.lines.map((_, row) => (buffer.getLine(buffer.baseY + row)?.getCell(cols - 1)?.getChars() ?? "").trim() !== "") };
+}
+
 /** 입력칸의 자리 — 위·아래 경계선의 행과 첫 줄에서 글이 시작하는 칸. */
 export interface InputBox {
   top: number;
@@ -152,50 +162,99 @@ export function inputText(screen: StyledScreen, box: InputBox): { text: string; 
 }
 
 /**
- * 지원하는 앱의 프롬프트 글자 → 그 앱이 빈 입력칸에 그리는 자리 안내의 속성(실측: _workspace/design/ainecto-term-realtime-notify-20261217.md 실측 10).
- * Claude Code = 256색 240 · Codex = 흐림(SGR 2). 다른 글자·속성은 지원하지 않는다(판정 불가 또는 초안).
+ * 지원하는 앱의 프롬프트 글자 → 그 앱이 빈 입력칸에 스스로 그리는 글(자리 안내·추천 문구)의 속성. ★색은 이 표 한 곳에만 둔다(일반·전체 화면 공용).
+ * Claude Code = 256색 240, 24비트 색 터미널에서는 같은 색이 #5f5f5f 로 온다(12-22 실측 2.1.354 — 밝은 테마). Codex = 흐림(SGR 2)
+ * (실측: _workspace/design/ainecto-term-realtime-notify-20261217.md 실측 10). 다른 글자·속성은 지원하지 않는다(판정 불가 또는 초안) —
+ * Claude 의 어두운 테마(흐림)·ANSI 밝은 테마(8번 색)가 그렇다.
  */
-const PROMPT_HINTS: ReadonlyMap<string, CellStyle> = new Map<string, CellStyle>([["❯", { fg: 240 }], ["›", { dim: true }]]);
+const PROMPT_HINTS: ReadonlyMap<string, readonly CellStyle[]> = new Map<string, readonly CellStyle[]>([
+  ["❯", [{ fg: 240 }, { fg: "#5f5f5f" }]], ["›", [{ dim: true }]],
+]);
 const RULE_LINE = /^─+$/;
+/** 대화 제목이 든 윗선 «──… 제목 ─». */
+const TITLED_RULE = /^─+ .*\S ─+$/;
+
+/**
+ * 입력 줄의 글이 모두 앱이 스스로 그린 글인가 — 입력 시작점부터 줄 끝까지 그 앱의 안내 속성({@link PROMPT_HINTS}) 하나. 앱이 낱말만 칠하고 건너뛴
+ * 기본 글자의 공백은 넘긴다. 사람이 친 글은 기본 색이라 한 글자만 섞여도 아니다. 커서가 시작점인지는 부르는 쪽이 본다.
+ */
+export function hintOnly(screen: StyledScreen, row: number, start: number): boolean {
+  const text = screen.lines[row] ?? "";
+  const runs = screen.runs[row] ?? [];
+  let style: CellStyle | undefined;
+  let at = start;
+  for (let index = 0; index + 2 < runs.length; index += 3) {
+    if (runs[index + 1]! <= start) continue;
+    const from = Math.max(runs[index]!, start);
+    const seen = screen.styles[runs[index + 2]!];
+    if (style === undefined ? from !== start : !/^ *$/.test(text.slice(at, from)) || !isDeepStrictEqual(seen, style)) return false;
+    style = seen;
+    at = runs[index + 1]!;
+  }
+  return style !== undefined && at === text.length && (PROMPT_HINTS.get(text.charAt(0)) ?? []).some((hint) => isDeepStrictEqual(hint, style));
+}
+
+/**
+ * Claude 입력칸의 제목이 든 윗선인가 — 첫 칸의 `─` 에서 화면 오른쪽 끝 칸의 `─` 까지, 줄 전체가 아래 선과 같은 속성 하나(12-22 실측).
+ * 가운데 색이 다른 선(↑ 로 부른 이전 입력의 «History n/n»)과 앱이 들여 그린 초안 속 선은 아니다.
+ */
+export function titledRule(screen: PromptScreen, row: number, bottom: number): boolean {
+  const text = screen.lines[row] ?? "";
+  if (!TITLED_RULE.test(text) || screen.toEdge[row] !== true) return false;
+  const style = uniformStyle(screen, row, 0, text.length);
+  return style !== MIXED && isDeepStrictEqual(style, uniformStyle(screen, bottom, 0, (screen.lines[bottom] ?? "").length));
+}
+
+export const MIXED = Symbol("mixed");
+
+/** [from, to) 의 속성이 한 가지면 그 속성(기본 글자면 undefined), 섞였으면 MIXED. */
+export function uniformStyle(screen: StyledScreen, row: number, from: number, to: number): CellStyle | undefined | typeof MIXED {
+  const runs = screen.runs[row] ?? [];
+  let found: CellStyle | undefined | typeof MIXED = MIXED;
+  let covered = 0;
+  for (let index = 0; index + 2 < runs.length; index += 3) {
+    const start = Math.max(runs[index]!, from);
+    const stop = Math.min(runs[index + 1]!, to);
+    if (start >= stop) continue;
+    if (found !== MIXED) return MIXED;
+    found = screen.styles[runs[index + 2]!];
+    covered = stop - start;
+  }
+  if (found === MIXED) return undefined;
+  return covered === to - from ? found : MIXED;
+}
 
 /**
  * 입력칸 판정 — 커서 줄을 감싼 위아래 `─` 가로줄 사이가 입력칸, 그 첫 줄의 첫 칸이 지원 프롬프트여야 한다(아니면 판정 불가 — 메뉴·대화상자가 덮은 화면).
- * ★경계선은 첫 칸부터 화면 폭을 채운 줄만이다 — 초안에 붙여 넣은 선·프롬프트는 앱이 들여 그려 첫 칸에 오지 않는다(재검토 P0 3).
- * 빈칸 = 보이는 커서가 프롬프트 한 칸 뒤(입력 시작점)에 있고, 그 뒤 글은 없거나 «그 앱의» 자리 안내 속성 하나로 줄 끝까지, 다른 입력 줄은 모두 빈 줄.
+ * ★경계선은 첫 칸부터 화면 폭을 채운 줄만이다(Claude 의 윗선은 제목이 들 수 있다 — {@link titledRule}) — 초안에 붙여 넣은 선·프롬프트는 앱이 들여 그려 첫 칸에 오지 않는다(재검토 P0 3).
+ * 빈칸 = 보이는 커서가 프롬프트 한 칸 뒤(입력 시작점)에 있고, 그 뒤 글은 없거나 «그 앱의» 안내 속성 하나로 줄 끝까지({@link hintOnly}), 다른 입력 줄은 모두 빈 줄.
  * ★색만으로 통과하지 않는다 — 커서가 옮겨 간 회색 글·공백·여러 줄·흐린 화살표·붙여넣기 표지·다른 앱의 안내 색은 모두 초안이다.
  * 숨은 커서·대체 화면·가로줄을 못 찾음은 판정 불가.
  */
-export function promptState(screen: StyledScreen, cols: number, alternate: boolean): PromptState {
+export function promptState(screen: PromptScreen, cols: number, alternate: boolean): PromptState {
   return alternate ? "unknown" : (promptBox(screen, cols)?.state ?? "unknown");
 }
 
 /** 일반 화면의 입력칸 — {@link promptState} 의 판정과 그 칸의 자리·도구. 판정 불가면 undefined. */
-export function promptBox(screen: StyledScreen, cols: number): (InputBox & { state: "blank" | "draft"; tool: "claude" | "codex" }) | undefined {
+export function promptBox(screen: PromptScreen, cols: number): (InputBox & { state: "blank" | "draft"; tool: "claude" | "codex" }) | undefined {
   const { lines, cursor } = screen;
   if (cursor === undefined) return undefined;
   const isRule = (row: number): boolean => lines[row]?.length === cols && RULE_LINE.test(lines[row]!);
-  let top = cursor.row - 1;
-  while (top >= 0 && !isRule(top)) top -= 1;
   let bottom = cursor.row + 1;
   while (bottom < lines.length && !isRule(bottom)) bottom += 1;
-  if (top < 0 || bottom >= lines.length) return undefined;
+  if (bottom >= lines.length) return undefined;
+  let top = cursor.row - 1;
+  while (top >= 0 && !isRule(top) && !titledRule(screen, top, bottom)) top -= 1;
+  if (top < 0) return undefined;
   const first = lines[top + 1] ?? "";
-  const hint = PROMPT_HINTS.get(first.charAt(0));
-  if (hint === undefined) return undefined;
+  if (!PROMPT_HINTS.has(first.charAt(0)) || (first.charAt(0) !== "❯" && !isRule(top))) return undefined;
   const start = 2;
   const box = { top, bottom, start, tool: first.charAt(0) === "❯" ? "claude" as const : "codex" as const };
   if (cursor.row !== top + 1 || cursor.col !== start || first.slice(1, start).trim() !== "") return { ...box, state: "draft" };
   for (let row = top + 2; row < bottom; row += 1) {
     if (lines[row] !== "") return { ...box, state: "draft" };
   }
-  if (first.length <= start) return { ...box, state: "blank" };
-  const runs = screen.runs[top + 1] ?? [];
-  for (let index = 0; index + 2 < runs.length; index += 3) {
-    if (runs[index] === start && runs[index + 1] === first.length && isDeepStrictEqual(screen.styles[runs[index + 2] ?? -1], hint)) {
-      return { ...box, state: "blank" };
-    }
-  }
-  return { ...box, state: "draft" };
+  return { ...box, state: first.length <= start || hintOnly(screen, top + 1, start) ? "blank" : "draft" };
 }
 
 /** 줄 글의 지문 — 원격 웹의 클릭 이름이 «본 줄»을 이것으로 싣는다(SHA-256 hex, 글은 UTF-8). */
