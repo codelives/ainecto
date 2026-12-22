@@ -34,10 +34,12 @@ export const teammatesRule = (left: number, right: number, text = " View teammat
 export const teamRule = (cols: number): string => rule(cols, TEAM);
 export const CODEX_BLANK = `${BOLD}›${OFF} ${DIM}Ask Codex to do anything${OFF}`;
 /**
- * 같은 Codex 화면을 추론 단계 ultra 로 — 12-22 실측(0.178.0 · high 와 같은 순서로 나란히 녹화) 입력칸 화살표의 글자와 색만 다르다. 자리 안내·친 글·하단·완성 목록·승인 창과
- * 그 선택 표시(`›`)는 글자·칸·속성이 같다.
+ * 같은 Codex 화면을 추론 단계 max·ultra 로 — 12-22 실측(0.178.0 · high 와 같은 순서로 나란히 68장씩 녹화) 입력칸 화살표만 다르다(max 는 색, ultra 는 글자와 색).
+ * 자리 안내·친 글·하단·완성 목록·승인 창과 그 선택 표시(`›`)는 글자·칸·속성이 같다.
  */
-export const codexUltra = (output: string): string => output.replaceAll(`${BOLD}›${OFF}`, `${BOLD}${fg("#ba82ff")}»${OFF}`);
+const codexArrow = (arrow: string) => (output: string): string => output.replaceAll(`${BOLD}›${OFF}`, `${BOLD}${arrow}${OFF}`);
+export const codexMax = codexArrow(`${fg("#ffb242")}›`);
+export const codexUltra = codexArrow(`${fg("#ba82ff")}»`);
 export const SUGGESTION = `${fg(SUGGEST)}/compact${OFF}`;
 export const WORKING_PROMPT = `${fg(SUGGEST)}${CLAUDE_PROMPT}${OFF}`;
 export const AUTO_MODE = "⏵⏵ auto mode on (shift+tab to cycle)";

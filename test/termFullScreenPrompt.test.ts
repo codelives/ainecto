@@ -3,7 +3,7 @@ import { compute } from "../src/core/term/compute";
 import { isInputSight, trackScreenFlags } from "../src/core/term/screen";
 import {
   AUTO_MODE, CLAUDE_PROMPT, CODEX_BLANK, DESIGNATED, SUGGESTION, WORKING_MODE, WORKING_PROMPT, claudeDone, claudeIdle, claudeRule, claudeWorking,
-  CODEX_NO_WARNINGS_1222, codexIdle, codexRule, codexShortcuts, codexUltra, MEASURED_1222, NO_STATUS_1222, NOTICE_ID, paint, PROBED, SPACED_TITLE_1222, teamRule, teammatesRule,
+  CODEX_NO_WARNINGS_1222, codexIdle, codexRule, codexShortcuts, codexMax, codexUltra, MEASURED_1222, NO_STATUS_1222, NOTICE_ID, paint, PROBED, SPACED_TITLE_1222, teamRule, teammatesRule,
   THEME_HINTS_1222, type Shot,
 } from "./fixtures/fullScreenPrompts";
 import { mailPointer, pointerSight } from "../src/core/term/mailPointer";
@@ -272,27 +272,42 @@ describe("입력칸 관찰(총괄 자동 수신 «2») — 도구·빈칸·칸�
     expect(seen).toEqual(Object.fromEntries(CODEX_NO_WARNINGS_1222.map((shot) => [shot.name, [shot.expected, shot.sight]])));
   });
 
-  it("12-22 실측 Codex 추론 단계 ultra — 화살표가 «»»여도 모든 고정본의 판정과 붙인 안내 판독이 다른 단계와 같다(빈칸·초안·목록·승인 창)", async () => {
+  it.each([["max", codexMax], ["ultra", codexUltra]] as const)("12-22 실측 Codex 추론 단계 %s — 화살표의 색·글자가 달라도 모든 고정본의 판정과 붙인 안내 판독이 다른 단계와 같다(빈칸·초안·목록·승인 창)", async (_, tier) => {
     const pointer = mailPointer(3, NOTICE_ID);
     const look = async (shot: Shot, output: string): Promise<unknown[]> => {
       const seen = await sight(shot.cols, shot.rows, output);
       return [await inspect(shot.cols, shot.rows, output), pointerSight(isInputSight(seen) ? seen : undefined, pointer), seen];
     };
-    const shots = [...DESIGNATED, ...PROBED, ...NO_STATUS_1222, ...CODEX_NO_WARNINGS_1222].filter((shot) => codexUltra(shot.output) !== shot.output);
+    const shots = [...DESIGNATED, ...PROBED, ...NO_STATUS_1222, ...CODEX_NO_WARNINGS_1222].filter((shot) => tier(shot.output) !== shot.output);
     expect(shots.length).toBeGreaterThan(90);
-    for (const shot of shots) {
-      // 친 글 «1. …» 은 다른 단계에서 메뉴 표지(`› 1.`)와 겹쳐 판정 불가다 — ultra 의 메뉴도 `›` 라 여기서는 겹치지 않고 초안이다(빈칸은 아니다).
-      const expected = shot.name.includes("typed «1.»") ? ["draft", "absent", expect.objectContaining({ tool: "codex", state: "draft" })] : await look(shot, shot.output);
-      expect(await look(shot, codexUltra(shot.output)), shot.name).toEqual(expected);
+    for (const shot of shots) expect(await look(shot, tier(shot.output)), shot.name).toEqual(await look(shot, shot.output));
+    const drawn = (prompt: string, col = 2, history: Record<number, string> = {}) => inspect(80, 24, tier(codexIdle(80, 24, 19, ["  model"], 2, history, prompt, col)));
+    expect(await drawn(CODEX_BLANK)).toBe("blank");
+    // 안내 문구와 같은 글을 사람이 쳤거나(흐리지 않다) · 커서가 옮겨 갔으면 빈칸이 아니다.
+    expect(await drawn("\x1b[1m›\x1b[0m Ask Codex to do anything")).toBe("draft");
+    expect(await drawn(CODEX_BLANK, 6)).toBe("draft");
+    expect(await drawn(CODEX_BLANK, 2, { 12: "› 1. Yes, proceed (y)", 13: "  2. No (esc)" })).toBe("unknown");
+    expect(await drawn(CODEX_BLANK, 2, { 15: "Press enter to confirm or esc to cancel" })).toBe("unknown");
+  });
+
+  it("색 있는 Codex 화살표 — 테마·터미널 색에 따라 값이 달라도 굵은 화살표와 흐린 안내면 빈칸 · 굵지 않거나 흐린 화살표, 본문에 그린 같은 줄, 색 있는 선택 행은 빈칸이 아니다", async () => {
+    const placeholder = "\x1b[2mAsk Codex to do anything\x1b[0m";
+    const box = (sgr: string, mark = "›", rest = placeholder, history: Record<number, string> = {}, col = 2) =>
+      inspect(80, 24, codexIdle(80, 24, 19, ["  model"], 2, history, `\x1b[${sgr}m${mark}\x1b[0m ${rest}`, col));
+    // max 의 어두운·밝은 테마 · 256색 · 16색, Luna reserve 의 노랑(모든 단계) — Codex 0.178.0 소스의 화살표 색 전부.
+    for (const color of ["38;2;255;178;66", "38;2;176;98;0", "38;5;215", "33", "38;2;246;197;67"]) {
+      expect(await box(`1;${color}`), color).toBe("blank");
+      expect(await box(`1;${color}`, "›", "hello", {}, 7), color).toBe("draft");
+      expect(await box(`1;${color}`, "›", "Ask Codex to do anything"), color).toBe("draft");
+      expect(await box(`1;${color}`, "›", "1. x", {}, 6), color).toBe("unknown");
+      for (const not of [color, `2;${color}`, `1;2;${color}`, `1;7;${color}`, `1;48;5;238;${color}`]) expect(await box(not), not).not.toBe("blank");
+      // 본문에 찍힌 같은 줄은 입력칸이 아니다 — 판정은 커서가 있는 칸만 본다.
+      const body = { 9: codexRule(80), 10: `\x1b[1;${color}m›\x1b[0m ${placeholder}`, 11: codexRule(80) };
+      expect(await box(`1;${color}`, "›", "draft words", body, 13), color).toBe("draft");
+      expect(await box(`1;${color}`, "›", placeholder, { 12: `\x1b[1;${color}m› 1. Yes, proceed (y)\x1b[0m` }), color).toBe("unknown");
     }
-    const ultra = (prompt: string, col = 2, history: Record<number, string> = {}) => inspect(80, 24, codexUltra(codexIdle(80, 24, 19, ["  model"], 2, history, prompt, col)));
-    expect(await ultra(CODEX_BLANK)).toBe("blank");
-    // 안내 문구와 같은 글을 사람이 쳤거나(흐리지 않다) · 커서가 옮겨 갔거나 · 화살표가 굵지 않으면 빈칸이 아니다.
-    expect(await ultra("\x1b[1m›\x1b[0m Ask Codex to do anything")).toBe("draft");
-    expect(await ultra(CODEX_BLANK, 6)).toBe("draft");
-    expect(await ultra("\x1b[38;2;186;130;255m»\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m")).toBe("draft");
-    expect(await ultra(CODEX_BLANK, 2, { 12: "› 1. Yes, proceed (y)", 13: "  2. No (esc)" })).toBe("unknown");
-    expect(await ultra(CODEX_BLANK, 2, { 15: "Press enter to confirm or esc to cancel" })).toBe("unknown");
+    // 메뉴 표지는 `»` 도 본다(예방 — 지금 Codex 의 목록·승인 창은 모두 `›` 다).
+    expect(await box("1", "›", placeholder, { 12: "» 1. Yes, proceed (y)" })).toBe("unknown");
   });
 
   it("일반 화면 — 줄바꿈된 안내의 글과 끝 커서 · 뒤에 공백·빈 줄을 더하거나 커서를 옮기면 끝이 아니다", async () => {

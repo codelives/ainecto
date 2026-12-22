@@ -47,10 +47,11 @@ const FORMS = {
   },
   codex: {
     /**
-     * 화살표 + 공백 → 색을 입혀 그리는가. 추론 단계 ultra 만 «»»에 색을 입힌다(12-22 실측 0.178.0 · high 와 같은 순서로 나란히 녹화) — 자리 안내·친 글·하단·
-     * 완성 목록·승인 창은 다른 단계와 같고, 목록·승인 창의 선택 표시는 ultra 에서도 `›` 다.
+     * 화살표 + 공백. 화살표는 굵고, 색은 있을 수도 없을 수도 있다(12-22 실측 0.178.0 · 소스 확인) — 추론 단계 max 는 색 있는 `›`, ultra 는 색 있는 `»`,
+     * Luna reserve 중에는 모든 단계가 색 있는 `›`, 그 밖은 색 없는 `›`. 색 값은 테마·터미널마다 달라 보지 않는다. 자리 안내·친 글·하단·완성 목록·승인 창은
+     * 단계와 상관없이 같고, 목록·승인 창의 선택 표시는 ultra 에서도 `›` 다.
      */
-    prompts: { "› ": false, "» ": true } as Readonly<Record<string, boolean>>,
+    prompts: ["› ", "» "],
     placeholder: "Ask Codex to do anything",
     shortcuts: "← for agents · ? for shortcuts",
     /** 경고 표시 — 한 개면 단수(12-18 탐침 실측 «⚠ 1 warning · f2 to view»). */
@@ -63,7 +64,7 @@ const FORMS = {
   },
   /** 승인·목록 거절 표지 — 화살표 뒤 번호+마침표 선택 행 · 취소·수정·확인 안내(대소문자는 이 안내에만 무시). */
   menu: {
-    choice: /(^|\s)[❯›]\s*\d+\.\s/,
+    choice: /(^|\s)[❯›»]\s*\d+\.\s/,
     notices: ["esc to cancel", "tab to amend", "press enter to confirm"],
   },
 } as const;
@@ -263,10 +264,10 @@ function isMenu(text: string): boolean {
 }
 
 function codexPrompt(text: string): string | undefined {
-  return Object.keys(FORMS.codex.prompts).find((prompt) => text.startsWith(prompt));
+  return FORMS.codex.prompts.find((prompt) => text.startsWith(prompt));
 }
 
-/** 그 도구의 빈 입력 한 줄인가 — Claude 는 화살표+NBSP 뿐이거나 그 뒤가 모두 앱이 그린 추천·안내 글({@link hintOnly}), Codex 는 화살표+공백 뿐 또는 굵은 화살표(색은 ultra 만 · 값은 보지 않는다) + 기본 공백 + 흐린 안내 문구 전체. */
+/** 그 도구의 빈 입력 한 줄인가 — Claude 는 화살표+NBSP 뿐이거나 그 뒤가 모두 앱이 그린 추천·안내 글({@link hintOnly}), Codex 는 화살표+공백 뿐 또는 굵은 화살표(색은 보지 않는다) + 기본 공백 + 흐린 안내 문구 전체. */
 function blankShape(screen: StyledScreen, row: number, tool: Tool): boolean {
   const text = screen.lines[row] ?? "";
   if (tool === "claude") return text === FORMS.claude.prompt || hintOnly(screen, row, FORMS.claude.prompt.length);
@@ -275,8 +276,8 @@ function blankShape(screen: StyledScreen, row: number, tool: Tool): boolean {
   if (text === prompt) return true;
   const arrow = uniformStyle(screen, row, 0, 1);
   if (text !== `${prompt}${FORMS.codex.placeholder}` || arrow === undefined || arrow === MIXED) return false;
-  const { fg, ...ink } = arrow;
-  return isDeepStrictEqual(ink, { bold: true }) && (fg === undefined || FORMS.codex.prompts[prompt] === true)
+  const { fg: _fg, ...ink } = arrow;
+  return isDeepStrictEqual(ink, { bold: true })
     && uniformStyle(screen, row, 1, 2) === undefined
     && isDeepStrictEqual(uniformStyle(screen, row, 2, text.length), { dim: true });
 }
