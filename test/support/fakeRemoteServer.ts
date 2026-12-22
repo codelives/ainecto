@@ -70,6 +70,12 @@ export class FakeRemoteServer {
   /** npm 꼬리표(계약 1절) — 있으면 OPEN poll 응답에 cli 칸으로. */
   cli: Record<string, string> | undefined;
   hangPolls = 0;
+  /** 웹 알림함(term 우편함 06) — /mail 이 커서(= 읽은 seq 의 글자) 다음부터 준다. 넣는 곳은 {@link notifyWeb}. */
+  readonly inbox: Array<Record<string, unknown> & { seq: string }> = [];
+  /** 있으면 /mail 을 이 오류로 거절한다. */
+  mailError: { status: number; code: string } | undefined;
+  private listens = false;
+  private inboxChanged = false;
   /** poll 답을 만든 뒤 이만큼 늦게 보낸다(전송 지연 흉내 — 답 기한은 만든 때의 값 그대로). */
   pollReplyDelayMs = 0;
   private held: Array<{ wake: () => void; res: ServerResponse }> = [];
@@ -95,6 +101,15 @@ export class FakeRemoteServer {
   push(item: Record<string, unknown>): void {
     this.items.push(item);
     this.wake();
+  }
+
+  /** 새 웹 알림이 커밋됐다 — 듣는 PC 의 poll 을 한 비트로 깨운다. 제목은 PC 로 가면 안 되는 글(표지). */
+  notifyWeb(kind = "CARD_COMMENTED", id: string = randomUUID()): string {
+    this.inbox.push({ id, seq: String(this.inbox.length + 1), kind, count: 1, title: "WEBMARK-제목",
+      target: { type: "KANBAN_CARD", uuid: randomUUID(), commentId: 7, title: "WEBMARK-제목" }, url: `https://ainecto.test/n/${id}` });
+    this.inboxChanged = this.listens;
+    if (this.listens) this.wake();
+    return id;
   }
 
   /** 한 채널이 보는 세션을 바꾼다 — 전체 목록을 watch 항목 하나로. */
@@ -166,6 +181,8 @@ export class FakeRemoteServer {
         this.known = true;
         this.closedReason = undefined;
         this.items = [];
+        this.listens = false;
+        this.inboxChanged = false;
         // api 와 같다 — 끈 채 offByWeb 을 실으면 off-by-web 으로 시작(W07).
         this.remote = body.remoteEnabled === true ? "on" : body.offByWeb === true ? "off-by-web" : "off-by-pc";
         this.listed = body.sessions as Array<Record<string, unknown>>;
@@ -218,12 +235,14 @@ export class FakeRemoteServer {
           if (this.pollError) reply(this.pollError.status, { code: this.pollError.code, message: "refused" });
           else if (this.closedReason) reply(200, { state: "CLOSED", reason: this.closedReason });
           else {
-            const payload = { state: "OPEN", remote: this.remote, commands: this.items.splice(0), ...(this.cli ? { cli: this.cli } : {}) };
+            const payload = { state: "OPEN", remote: this.remote, commands: this.items.splice(0), ...(this.cli ? { cli: this.cli } : {}),
+              ...(this.inboxChanged ? { mailChanged: true } : {}) };
+            this.inboxChanged = false;
             if (this.pollReplyDelayMs > 0) setTimeout(() => reply(200, payload), this.pollReplyDelayMs);
             else reply(200, payload);
           }
         };
-        if (this.pollError || this.closedReason || this.items.length > 0) {
+        if (this.pollError || this.closedReason || this.items.length > 0 || this.inboxChanged) {
           answer();
           return;
         }
@@ -236,6 +255,21 @@ export class FakeRemoteServer {
           answer();
         };
         this.held.push({ wake: wakeUp, res });
+        return;
+      }
+      case "mail": {
+        if (this.mailError) {
+          reply(this.mailError.status, { code: this.mailError.code, message: "refused" });
+          return;
+        }
+        this.listens = true;
+        if (body.kind === "snapshot") {
+          reply(200, { nextCursor: String(this.inbox.length) });
+          return;
+        }
+        const after = this.inbox.slice(Number(body.cursor));
+        const items = after.slice(0, Number(body.limit));
+        reply(200, { items, nextCursor: items.at(-1)?.seq ?? String(body.cursor), hasMore: after.length > items.length });
         return;
       }
       case "frame":

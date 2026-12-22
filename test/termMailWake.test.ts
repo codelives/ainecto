@@ -100,6 +100,7 @@ async function rig(options: { mail?: { skip: "agy" }; tool?: "claude" | "agy" } 
   let caller: FakeSession;
   let linked = true;
   let lease = true;
+  let hears = true;
   const missed: string[] = [];
   const outcomes: string[] = [];
   const desk: WorkerDesk = new WorkerDesk({
@@ -113,14 +114,14 @@ async function rig(options: { mail?: { skip: "agy" }; tool?: "claude" | "agy" } 
       return real(worker);
     },
     mailFacts: async () => ({ server: SERVER, command: ["node", "x"] }),
-    linked: () => linked, discard: () => undefined, owner: async () => undefined, modelArgs: async () => [], changed: () => wake.all(),
+    linked: () => linked, hears: () => hears, discard: () => undefined, owner: async () => undefined, modelArgs: async () => [], changed: () => wake.all(),
   });
   const wake: MailWake = new MailWake({
     sessions: () => [...sessions.values()].map(real), receives: (session) => desk.receives(session), batch: (session) => desk.wakeBatch(session),
     wakes: (session, items) => desk.wakes(session, items), origin: () => (lease ? { source: {}, valid: () => true } : undefined),
     settled: (_session, _id, outcome) => outcomes.push(outcome.state),
     missed: (session, items) => {
-      if (desk.noticeMissed(session, items[0]!.attemptId)) missed.push(session.instance);
+      if (desk.noticeMissed(session, items.find((item) => item.attemptId !== undefined)?.attemptId)) missed.push(session.instance);
     },
     failed: (_session, message) => {
       throw new Error(message);
@@ -176,7 +177,7 @@ async function rig(options: { mail?: { skip: "agy" }; tool?: "claude" | "agy" } 
     for (let after: string | undefined; ;) {
       const taken = session.mailbox.take(noticeId, after);
       if (taken.status !== "mail") return bodies;
-      bodies.push("body" in taken.mail.data ? taken.mail.data.body : taken.mail.data.result);
+      bodies.push("body" in taken.mail.data ? taken.mail.data.body : "result" in taken.mail.data ? taken.mail.data.result : taken.mail.data.event);
       after = taken.mail.mailId;
       session.mailbox.ack(taken.mail.receipt);
     }
@@ -185,7 +186,8 @@ async function rig(options: { mail?: { skip: "agy" }; tool?: "claude" | "agy" } 
     for (let round = 0; round < 12; round += 1) await tick();
   };
   return { desk, wake, main, hire, register, letter, ask, done, drain, settle, missed, outcomes, context, real, sessions,
-    set: (change: { linked?: boolean; lease?: boolean }) => {
+    set: (change: { linked?: boolean; lease?: boolean; hears?: boolean }) => {
+      hears = change.hears ?? hears;
       linked = change.linked ?? linked;
       lease = change.lease ?? lease;
       wake.all();
@@ -275,6 +277,35 @@ describe("우편 자동 깨우기 — 깨움 사유와 묶음", () => {
     r.set({ lease: true });
     await r.settle();
     expect(a.worker.pasted.map(count)).toEqual([1]);
+  });
+
+  it("웹 알림(06) — 총괄과 결과를 낸 작업자까지 깨운다 · 막혀 있으면 모았다가 한 번 · 안내에 내용 0 · 구독한 소유자의 연결이 아니면 0회", async () => {
+    const r = await rig();
+    const web = (event: string) => ({ id: randomUUID(), seq: "1", event, count: 1, target: { type: "KANBAN_CARD" }, url: "https://ainecto.test/x" });
+    r.main.open = false;
+    r.main.mailbox.arrive([web("CARD_COMMENTED")]);
+    r.main.mailbox.arrive([web("COMMENT_REPLIED")]);
+    await r.settle();
+    expect(r.main.pasted, "권한 창 등").toEqual([]);
+    r.main.open = true;
+    r.main.onWake();
+    await r.settle();
+    expect(r.main.pasted.map(count)).toEqual([2]);
+    expect(r.drain(r.main, r.main.pasted[0]!)).toEqual(["CARD_COMMENTED", "COMMENT_REPLIED"]);
+
+    r.set({ hears: false });
+    r.main.mailbox.arrive([web("CARD_BLOCKED")]);
+    await r.settle();
+    expect(r.main.pasted).toHaveLength(1);
+    r.set({ hears: true });
+    await r.settle();
+    expect(r.main.pasted).toHaveLength(2);
+
+    const a = await r.hire("a");
+    await r.done(a.worker, a.attemptId);
+    a.worker.mailbox.arrive([web("CARD_ASSIGNED")]);
+    await r.settle();
+    expect(r.drain(a.worker, a.worker.pasted[0]!)).toEqual(["CARD_ASSIGNED"]);
   });
 
   it("함이 찬 뒤의 완료 — 보류 결과도 원래 ID 로 깨우고, 진행을 확인해 자리가 나도 다시 깨우지 않는다", async () => {

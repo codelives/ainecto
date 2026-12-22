@@ -13,6 +13,7 @@ import { isUuid, webSessionFolder, type TermPaths } from "./paths";
 import { AGENT_OPS, appliedSize, listedEnded, listedSessions, RETRY_CODE, sessionInstance, type SessionOwner, type TermRequestBody } from "./protocol";
 import { agyMainReady, outdatedHolder, outerCaps, relays, relaysFully, supportsRulesIntent, type OuterCaps, type OutdatedHolder } from "./holderTalk";
 import { RULES_SKIPS, type RulesSkip, type TermRulesInfo } from "./termRules";
+import { NotifyPump, notifyView } from "./webNotify";
 import { WEB_MAIN_TOOLS, type WebMainTool } from "./webLaunch";
 import {
   answerCodeOf,
@@ -62,7 +63,7 @@ import type { RequestRelay } from "../pc/pcPairRelay";
  * </pre>
  */
 
-export type RemoteOp = "open" | "sessions" | "poll" | "frame" | "answer" | "close" | "welcome" | "channel/close";
+export type RemoteOp = "open" | "sessions" | "poll" | "frame" | "answer" | "close" | "welcome" | "channel/close" | "mail";
 export type RemoteHttp = PcHttp<RemoteOp>;
 export type RemoteState = "on" | "off-by-pc" | "off-by-web";
 
@@ -118,6 +119,8 @@ export type RemoteLogRecord =
   | { event: "remote_list_stale"; asked: string; linkId: string }
   /** 서버가 링크를 잊어(api 재시작) 같은 PC 로 다시 열었다. */
   | { event: "remote_reopened"; reason: string; previousLinkId: string; linkId: string; channelsDropped: number }
+  /** 웹 알림 구독(06) — 우편으로 넣은 수, 또는 못 읽은 까닭과 다음 시도까지(stopped 면 다시 켜야 한다). 커서·알림 내용은 남기지 않는다. */
+  | { event: "remote_notify"; id: string; items?: number; code?: string; message?: string; stopped?: true; retryMs?: number }
   /** 원격 상태가 바뀌었다(웹 끊기 등). */
   | { event: "remote_state"; remote: string }
   /** 웹이 보는 (채널, 세션)이 바뀌었다. */
@@ -277,6 +280,8 @@ interface Link extends ViewerLink {
   termRulesV1: boolean;
   /** 서버가 open 답 features 로 기본 Agent 고급 설정(agentLaunchV1 — 목록의 광고 칸·agentOptions·agentCreate)을 안다고 알렸나. 옛 서버면 false. */
   agentLaunchV1: boolean;
+  /** 서버가 open 답 features 로 고른 세션의 웹 알림(notifyV1 — /mail · poll 의 mailChanged)을 안다고 알렸나. 옛 서버면 false. */
+  notifyV1: boolean;
   /** open 답의 principal(05a — 이 링크의 인증 주체) 원문. 옛 서버면 undefined. */
   principal: unknown;
 }
@@ -317,11 +322,16 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
   /** 웹 명령의 데몬 연결 — 지금 링크의 표에 묶인다. 주체를 다시 등록할 때마다({@link bindOwner}) 새로 만든다: 앞 표의 연결을 이어 쓰면 새 채널의 명령이 거절된다. */
   let control = new DaemonControl(deps.paths, access);
   let listWatch: TermClient | undefined;
+  /** 고른 세션의 웹 알림(06) — 링크가 열린 뒤부터. 목록을 읽을 때마다 구독을 맞춘다. */
+  let pump: NotifyPump | undefined;
   /** 지금 PC 연결(pc-bridge) 세션 이름 — 마지막 ls 의 것. 웹 명령이 그 세션을 겨누면 거절한다. */
   let bridges: readonly string[] = [];
   const list = async (): Promise<Listing | undefined> => {
     const current = await currentListing(deps, access);
-    if (current) bridges = current.bridges;
+    if (current) {
+      bridges = current.bridges;
+      pump?.sync(current.notify);
+    }
     return current;
   };
   /** 등록한 주체가 사람인가(PC 의 사람 링크 — 웹 총괄은 이때만 · 총괄 웹·resume «3.2» 2). bindOwner 가 정한다. */
@@ -350,6 +360,17 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     /** 본문 상한 — open 답(bodyMaxBytes) 또는 413 의 maxBytes. 모르면 undefined(전부 싣는다). */
     let bodyMax = link.bodyMaxBytes;
     let remote = startState(deps.remoteEnabled);
+    pump = new NotifyPump({
+      epoch: () => access.scope,
+      blocked: () => (!link.notifyV1 ? "SERVER_TOO_OLD" : remote !== "on" ? "REMOTE_OFF" : undefined),
+      call: (body) => deps.http.call("mail", { linkId: link.linkId, ...body }, { signal: stopper.signal }),
+      put: async ({ name, instance }, subscription, change) => {
+        const result = await termRequest(deps.paths, { op: "notify-put", name, instance, subscription, change }, access.connect());
+        if (!result.daemon) throw new TermError("TERM_DAEMON_GONE", "No term daemon is running.");
+        return result.data && typeof result.data === "object" && "notify" in result.data ? notifyView(result.data.notify) : undefined;
+      },
+      log: (line) => deps.log.write({ event: "remote_notify", ...line }),
+    });
     /** 서버에 마지막으로 올린 목록(실제 보낸 모양 — {@link uploadKey}) — 바뀐 때만 올린다(끝 기록이 남아 있으면 같아도 올린다). */
     let uploaded = deps.remoteEnabled && firstAnswer ? uploadKey(uploadSessions(first.sessions, false), false, false) : undefined;
     /**
@@ -437,7 +458,12 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     const syncList = (): Promise<void> => {
       syncing = syncing.then(async () => {
         listChangeQueued = false;
-        if (ending || remote !== "on") return;
+        if (ending) return;
+        if (remote !== "on") {
+          // 올릴 목록은 없지만 구독은 본다 — 꺼진 동안 켠 웹 알림에 «원격이 꺼짐»을 적는다(06).
+          await list().catch((error: unknown) => daemonFailed(deps, "ls", undefined, error));
+          return;
+        }
         // ★이 목록은 물은 때의 링크·범위(계정)의 것이다 — 답을 기다리는 사이 다시 열렸으면(계정 B 등) 아래에서 버린다(검토 P0-1).
         const asked = link;
         const askedScope = access.scope;
@@ -675,6 +701,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
       if (next === remote) return;
       remote = next;
       deps.log.write({ event: "remote_state", remote });
+      pump?.wake(true);
       if (remote === "on") {
         uploaded = undefined;
         void syncList();
@@ -844,6 +871,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             channelsDropped: dropped.length });
           deps.print("AiNecto lost the remote terminal (it may have restarted); opened it again.");
           await bindOwner(link);
+          pump.wake(true);
           if (link.submitV1 || link.mailV1 || link.sessionRowV1 || link.sessionParentV1 || link.sessionStateV1 || access.scope) void syncList();
           continue;
         }
@@ -855,6 +883,8 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         attempt += 1;
         continue;
       }
+      // 끊겼다 이어졌다 — 그 사이의 신호는 사라졌을 수 있다. 신호가 있으면 그것으로.
+      if (attempt > 0 || answer.mailChanged === true) pump.wake(attempt > 0);
       attempt = 0;
       reopens = 0;
       if (answer.state === "CLOSED") {
@@ -916,6 +946,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     return { exitCode: outcome.exitCode, reason: outcome.reason };
   } finally {
     stopper.abort();
+    pump?.stop();
     for (const { viewer } of viewers.values()) viewer.stop();
     deps.signal.removeEventListener("abort", onUserStop);
     const watching = listWatch;
@@ -986,7 +1017,7 @@ async function openLink(deps: BridgeDeps, access: TermAccess, generation: number
   return { linkId: opened.linkId, generation, ...limits, submitV1: known.includes("submitV1"), mailV1: known.includes("mailV1"),
     holderOutdatedV1: known.includes("holderOutdatedV1"), sessionRowV1: known.includes("sessionRowV1"),
     sessionParentV1: known.includes("sessionParentV1"), sessionStateV1: known.includes("sessionStateV1"), termRulesV1: known.includes("termRulesV1"),
-    agentLaunchV1: known.includes("agentLaunchV1"),
+    agentLaunchV1: known.includes("agentLaunchV1"), notifyV1: known.includes("notifyV1"),
     principal: opened.principal };
 }
 

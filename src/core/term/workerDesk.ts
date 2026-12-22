@@ -45,6 +45,8 @@ export interface DeskHost {
   owner(proof: OwnerProof | undefined, caller: LineageEntry[] | undefined): Promise<void>;
   /** 고른 모델·추론 수준의 실행 인자(AgentDesk.workerModel) — 이 PC 의 도구가 받지 않는 값이면 던진다. */
   modelArgs(tool: TermAgentTool, selection: { model: string; effort?: string }, at: { cwd: string; env: Record<string, string> }, context: DeskContext): Promise<readonly string[]>;
+  /** 지금 이 세션을 웹 알림으로 깨워도 되나(notifyDesk — 구독한 소유자로 PC 가 연결돼 있다). */
+  hears(session: TermSession): boolean;
   /** 장부 변화(관계 생김·끝)를 목록 구독자에게. */
   changed(): void;
 }
@@ -388,27 +390,28 @@ export class WorkerDesk {
     });
   }
 
-  /** 지금 알릴 묶음 — 깨움 사유가 있을 때만, 진행까지 수신 순서로. 작업자에게는 현재 시도의 글만. */
+  /** 지금 알릴 묶음 — 깨움 사유가 있을 때만, 진행까지 수신 순서로. 작업자에게는 진행 중인 시도의 글과 구독한 웹 알림만. */
   wakeBatch(session: TermSession): WakeCandidate[] {
     const current = session.role === "sub" ? this.currentOf(session.instance) : undefined;
-    if (session.role !== "main" && current?.stage !== "running") return [];
-    const items = session.mailbox.candidates().filter((item) => session.role === "main" || item.attemptId === current?.attemptId);
+    const hears = this.host.hears(session);
+    const items = session.mailbox.candidates().filter((item) => (item.kind === "notification" ? hears
+      : session.role === "main" || (current?.stage === "running" && item.attemptId === current.attemptId)));
     return this.wakes(session, items) ? items : [];
   }
 
   /**
-   * 이 건들에 깨움 사유가 있나 — 총괄: 결과·보고 없는 종료·전달 확인·열린 사람 판단·진행 중인 시도의 답하지 않은 질문. 작업자: 총괄의 답·지시와 사람의 답.
+   * 이 건들에 깨움 사유가 있나 — 총괄: 결과·웹 알림·보고 없는 종료·전달 확인·열린 사람 판단·진행 중인 시도의 답하지 않은 질문. 작업자: 총괄의 답·지시와 사람의 답·웹 알림.
    * 진행만 있거나 이미 끝난 시도의 일반 질문만 있으면 깨우지 않는다.
    */
   wakes(session: TermSession, items: readonly WakeCandidate[]): boolean {
     if (session.role === "sub") return items.length > 0;
-    return items.some((item) => item.kind === "done" || item.source === "holder"
+    return items.some((item) => item.kind === "done" || item.kind === "notification" || item.source === "holder"
       || (item.kind === "question" && item.decision !== "closed" && item.answeredBy === undefined
-        && (item.needsUser === true || this.attempts.get(item.attemptId)?.stage === "running")));
+        && (item.needsUser === true || (item.attemptId !== undefined && this.attempts.get(item.attemptId)?.stage === "running"))));
   }
 
   /** 작업자 안내의 제출이 확인되지 않는다 — 그 시도가 아직 지금 일이면 총괄에게 전달 확인 질문 한 건. 총괄 자신의 안내면 상태로만 남는다. 넣었으면 참. */
-  noticeMissed(session: TermSession, attemptId: string): boolean {
+  noticeMissed(session: TermSession, attemptId: string | undefined): boolean {
     const attempt = session.role === "sub" ? this.currentOf(session.instance) : undefined;
     if (!attempt || attempt.attemptId !== attemptId || attempt.stage !== "running" || !session.alive) return false;
     return this.host.live(attempt.parentInstance)?.mailbox.deliverCheck({ from: session.instance, taskId: attempt.taskId, attemptId }) ?? false;

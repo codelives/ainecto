@@ -22,6 +22,7 @@ import { CLI_VERSION } from "../../core/version";
 import type { CliIO } from "./ainectoCli";
 import { CliCommandError } from "./errors";
 import { executeTermMailCommand, readStdin, TERM_MAIL_FLAGS, TERM_MAIL_HELP_LINES } from "./termMailCommand";
+import { executeTermNotifyCommand, TERM_NOTIFY_FLAGS, TERM_NOTIFY_HELP_LINES } from "./termNotifyCommand";
 import { newCommandKind, splitArgs } from "./termWorkerArgs";
 
 /** 도움말 — 전역 도움말이 이 줄들을 싣는다. */
@@ -49,6 +50,7 @@ export const TERM_HELP_LINES: readonly string[] = [
   `  ainecto term attach <uuid|name>                           watch and type in your terminal; detach with ${DETACH_HINT}`,
   "  ainecto term kill <uuid|name> · ainecto term kill-server   (a name must match exactly one session; otherwise use its uuid)",
   "  ainecto term restore [--json]                             start again the sessions that were running when the daemon or the machine stopped",
+  ...TERM_NOTIFY_HELP_LINES,
   ...TERM_MAIL_HELP_LINES,
 ];
 
@@ -134,6 +136,16 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       return await attach(paths, singleName(splitArgs(rest, {}).positionals, "term attach <uuid|name>"), input.io);
     case "mail":
       return await executeTermMailCommand(paths, splitArgs(rest, TERM_MAIL_FLAGS), input);
+    case "notify":
+      return await executeTermNotifyCommand(paths, splitArgs(rest, TERM_NOTIFY_FLAGS), {
+        target: (ref) => lookupTarget(paths, ref),
+        send: (ref, body) => onSession(paths, ref, body),
+        list: async () => {
+          const result = await termRequest(paths, { op: "ls" }, { start: false, scope: LOCAL_SCOPE });
+          return result.daemon ? result.data : undefined;
+        },
+        print: (data, human) => print(input, data, human),
+      });
     case "rules":
       return rulesShow(rest, input);
     case "daemon":
@@ -146,7 +158,7 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       throw new CliCommandError("MOVED", "`ainecto term remote` is now part of the PC connection: run `ainecto` (it lists every term session "
         + "of this PC in AiNecto on the web). Allow terminals from the web with `ainecto remote on`.");
     default:
-      throw usage(`term new|ls|send|key|read|wait|attach|kill|keep-open|kill-server|restore|mail — see ainecto --help`);
+      throw usage(`term new|ls|send|key|read|wait|attach|kill|keep-open|kill-server|restore|notify|mail — see ainecto --help`);
   }
 }
 

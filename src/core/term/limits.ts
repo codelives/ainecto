@@ -49,3 +49,12 @@ export const INPUT_REFLECT_WAIT_MS = 300;
  */
 export const MAILBOX_MAX_ITEMS = 128;
 export const MAIL_MAX_BYTES = 8 * 1024;
+
+/**
+ * 웹 알림 구독(webNotify.ts) — 한 번에 읽는 수 · 신호 없이도 다시 보는 간격 · 일시 실패 뒤 다시 하기(두 배씩)
+ * (Ryan 승인 2026-12-17 · 설계 _workspace/design/ainecto-term-session-mailbox-design.md «12 상수» 증분·수신 회복).
+ */
+export const NOTIFY_PAGE_MAX = 50;
+export const NOTIFY_CHECK_MS = 5 * 60 * 1000;
+export const NOTIFY_RETRY_MIN_MS = 1000;
+export const NOTIFY_RETRY_MAX_MS = 60 * 1000;

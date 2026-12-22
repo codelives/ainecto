@@ -2,6 +2,7 @@ import { bridgeKind } from "../pc/bridgeKind";
 import type { EndedRecord, ListedSession } from "./protocol";
 import type { AgentState } from "./programStatus";
 import type { TermAgentTool } from "./termRules";
+import type { NotifyRow } from "./webNotify";
 
 /**
  * 원격 다리가 서버에 올리는 세션 목록 — 순수 함수(api PC open·sessions 의 sessions[] 모양).
@@ -76,6 +77,8 @@ export interface Listing {
   bridges: string[];
   /** holder 가 줄마다 tool 칸을 준다(이 칸 전 holder 면 false — sessionRowV1 을 알리지 않는다). 올릴 줄이 없으면 true. */
   tools: boolean;
+  /** 이 다리가 돌볼 웹 알림 구독(06) — 서버에 올리지 않는다. */
+  notify: NotifyRow[];
 }
 
 /**
@@ -94,6 +97,7 @@ export function listing(listed: readonly ListedSession[], ended: readonly EndedR
     known: ended !== undefined,
     bridges: listed.filter((row) => !user(row)).map((row) => row.name),
     tools: listed.filter(user).every((row) => row.tool !== undefined),
+    notify: listed.flatMap(({ name, instance, notify }) => (instance !== undefined && notify ? [{ name, instance, notify }] : [])),
   };
 }
 

@@ -1,0 +1,106 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { FakeRemoteServer } from "./support/fakeRemoteServer";
+import { coordinator, json, LONG, noticed, ok, pastes, pcBridgeSession, rig, ROOT, screen, sleep, tool, TSX, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
+
+/**
+ * 고른 세션의 웹 알림(term 우편함 06) 한 바퀴 — 진짜 CLI·바깥·holder·PTY·다리 + 서버 대역 + 가짜 도구. 켜기 → 커밋된 알림이 쉬는 총괄을 깨움 → 도구로 읽음 →
+ * 서버 재시작 사이의 알림도 이어 받음 → 끄기. 펌프의 세부는 termWebNotify.test.ts, 서버 쪽은 api RemoteMailMariaDbTest.
+ */
+useTermRig();
+useAgentRig();
+
+const USER_ID = "5b1f2c9e-0a7d-4e63-8f41-9c2d7b6a3e10";
+const PC_ID = "6f2c1d3e-0000-4000-8000-000000000001";
+const PROJECT = "00000000-0000-4000-8000-000000000001";
+const QUIET_MS = 700;
+
+let fake: FakeRemoteServer;
+beforeEach(async () => {
+  fake = new FakeRemoteServer();
+  fake.features = ["submitV1", "mailV1", "notifyV1"];
+  fake.principal = { userId: USER_ID, callerAgentUuid: null, pcId: PC_ID };
+  await fake.start();
+});
+afterEach(async () => {
+  await fake.stop();
+});
+
+const bridge = (): Promise<void> => pcBridgeSession([process.execPath, "--import", TSX, `--conditions=${rig.marker}`, join(ROOT, "test/fixtures/bridgeAt.ts"),
+  fake.endpoint, PC_ID, USER_ID, "null"]);
+const notify = async (...args: string[]): Promise<any> => JSON.parse(await ok("term", "notify", ...args, "--json")).data;
+const notices = (): string[] => pastes("lead").filter((paste) => paste.includes("[Mail]"));
+
+async function drain(noticeId: string): Promise<any[]> {
+  const mails: any[] = [];
+  for (;;) {
+    const after = mails.at(-1)?.mailId as string | undefined;
+    const taken = await tool("lead", { action: "take", noticeId, ...(after ? { after } : {}) });
+    if (taken.status !== "mail") return mails;
+    mails.push(taken.mail);
+    expect(await tool("lead", { action: "ack", receipt: taken.mail.receipt })).toMatchObject({ status: "acked" });
+  }
+}
+
+describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
+  it("켠 뒤의 알림만 쉬는 세션을 깨운다 · 쓰던 글이 있으면 모은다 · 안내·우편·PC 로그에 남의 글 0 · 서버가 다시 떠도 이어 받는다 · 끄면 오지 않는다", async () => {
+    await coordinator();
+    await bridge();
+    await until(() => fake.ops().includes("poll"), "bridge polls");
+    fake.notifyWeb();   // 켜기 전
+    expect(await notify("ls")).toEqual({ subscriptions: [] });
+    expect(await notify("on", "lead", "--project", PROJECT)).toMatchObject({ dropped: 0, notify: { state: "on", filter: { projects: [PROJECT] } } });
+    expect(await notify("ls")).toMatchObject({ subscriptions: [{ session: "lead", notify: { state: "on" } }] });
+    await sleep(QUIET_MS);
+    expect(notices()).toEqual([]);
+
+    const first = fake.notifyWeb("DECISION_ANSWERED");
+    expect(await drain(await noticed("lead"))).toMatchObject([{ kind: "notification", trusted: false, from: "web",
+      data: { id: first, event: "DECISION_ANSWERED", count: 1, target: { type: "KANBAN_CARD", commentId: 7 }, url: `https://ainecto.test/n/${first}` } }]);
+
+    // 쓰던 글이 있으면 건드리지 않고 모았다가, 칸이 비면 한 번에.
+    await ok("term", "send", "lead", "--", "쓰던 글");
+    await until(async () => (await screen("lead")).join("\n").includes("쓰던 글"), "draft on screen");
+    const [second, third] = [fake.notifyWeb(), fake.notifyWeb()];
+    await sleep(QUIET_MS * 2);
+    expect(notices(), "쓰던 글").toHaveLength(1);
+    await ok("term", "send", "lead", "--", "\x15");   // Ctrl-U — 칸을 비운다
+    expect((await drain(await noticed("lead", 2))).map((mail) => mail.data.id)).toEqual([second, third]);
+
+    fake.restart();
+    const missed = fake.notifyWeb();
+    expect((await drain(await noticed("lead", 3))).map((mail) => mail.data.id)).toEqual([missed]);
+
+    expect(await notify("off", "lead")).toMatchObject({ dropped: 0 });
+    fake.notifyWeb();
+    await sleep(QUIET_MS * 2);
+    expect(notices()).toHaveLength(3);
+    expect(await notify("ls")).toEqual({ subscriptions: [] });
+
+    for (const notice of notices()) expect(notice).toMatch(/^\x1b\[200~\[Mail\] \d+ messages\. Run mail_exchange take [0-9a-f-]{36}\x1b\[201~\r?$/);
+    for (const log of ["daemon.log", "holder.log", "remote.log"]) {
+      const file = join(rig.home, ".ainecto/term", log);
+      if (existsSync(file)) expect(readFileSync(file, "utf8"), log).not.toMatch(/WEBMARK|ainecto\.test\/n\//);
+    }
+    expect(fake.calls.filter((call) => call.op === "sessions").map((call) => call.raw).join("\n"), "목록에는 구독이 없다").not.toContain("notify");
+  }, LONG * 3);
+
+  it("켤 수 없는 까닭을 그 자리에서 — PC 연결 없음 · 옛 서버 · 못 보는 프로젝트 · 틀린 사용법", async () => {
+    await coordinator();
+    const refused = async (...args: string[]) => json("term", "notify", ...args);
+    expect(await refused("on", "lead", "--project", PROJECT)).toMatchObject({ error: { code: "TERM_NOTIFY_NOT_CONNECTED" } });
+    for (const args of [["on", "lead"], ["on", "lead", "--project", "x"], ["off"], ["ls", "lead"], ["off", "lead", "--kinds", "A"]]) {
+      expect(await refused(...args), args.join(" ")).toMatchObject({ error: { code: "TERM_USAGE" } });
+    }
+    fake.features = ["submitV1", "mailV1"];
+    await bridge();
+    await until(() => fake.ops().includes("poll"), "bridge polls");
+    expect(await notify("on", "lead", "--project", PROJECT)).toMatchObject({ notify: { state: "starting", problem: "SERVER_TOO_OLD" } });
+    expect(fake.ops(), "옛 서버는 부르지 않는다").not.toContain("mail");
+    fake.features = ["submitV1", "mailV1", "notifyV1"];
+    fake.mailError = { status: 404, code: "PROJECT_NOT_FOUND" };
+    fake.restart();
+    await until(async () => (await notify("ls")).subscriptions[0]?.notify.state === "stopped", "stopped with a reason");
+    expect(await ok("term", "notify", "ls")).toContain("you cannot read it now");
+  }, LONG * 2);
+});

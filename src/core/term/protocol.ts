@@ -7,6 +7,7 @@ import { isAgentState, type AgentState } from "./programStatus";
 import type { CellStyle, ScreenCursor } from "./screen";
 import { OUTER_TALK } from "./holderTalk";
 import { TERM_AGENT_TOOLS, type TermAgentTool } from "./termRules";
+import { notifyFilter, notifyView, webPointer, type NotifyChange, type NotifyFilter, type NotifyView, type WebPointer } from "./webNotify";
 import { isWebMainTool, WEB_EFFORTS, webOptionsProblem, type WebEffort } from "./webLaunch";
 
 /**
@@ -151,6 +152,10 @@ export type TermRequestBody =
   | { op: "label"; name: string; label: string; instance?: string }
   /** 끝난 작업자를 저절로 닫지 않는다 — 작업자 세션에만. */
   | { op: "keep-open"; name: string; instance?: string }
+  /** 이 세션이 웹 알림을 우편으로 받는다(term 우편함 06) — filter 가 없으면 끈다. 답 = {name, instance, dropped, notify?: NotifyView}. */
+  | { op: "notify-set"; name: string; instance?: string; filter?: NotifyFilter }
+  /** 다리가 구독에 적는다 — 우편과 새 위치, 또는 못 듣는 까닭. 답 = {notify?: NotifyView}(칸이 없으면 그 구독이 없다). */
+  | { op: "notify-put"; name: string; instance: string; subscription: string; change: NotifyChange }
   /** 이 연결에 세션 목록 변화(생김·끝·label)를 {@code sessions} 이벤트로 알린다 — 원격 다리가 목록을 올릴 때를 안다. */
   | { op: "watch-sessions" }
   /**
@@ -444,6 +449,14 @@ export function parseClientMessage(line: string): TermClientMessage {
     }
     case "keep-open":
       return { id, op, name: stringField(record, "name"), ...optionalInstance(record) };
+    case "notify-set": {
+      const filter = record.filter === undefined ? undefined : notifyFilter(record.filter);
+      if (record.filter !== undefined && !filter) throw new TermProtocolError(`"filter" needs "projects" (uuids) and takes "kinds" and "directOnly".`);
+      return { id, op, name: stringField(record, "name"), ...optionalInstance(record), ...(filter ? { filter } : {}) };
+    }
+    case "notify-put":
+      return { id, op, name: stringField(record, "name"), instance: nonEmptyField(record, "instance"), subscription: uuidField(record, "subscription"),
+        change: changeField(record.change) };
     case "send":
       return { id, op, name: stringField(record, "name"), text: stringField(record, "text"), paste: record.paste === true, ...optionalInstance(record),
         ...optionalDeadline(record), ...optionalCheck(record) };
@@ -572,6 +585,8 @@ export interface ListedSession {
    * 원격 목록에는 sessionRowV1 을 쓸 때만 싣는다.
    */
   tool?: TermAgentTool | null;
+  /** 이 세션의 웹 알림 구독(06) — 로컬 명령과 같은 소유자의 다리에만. 원격 목록에는 싣지 않는다. */
+  notify?: NotifyView;
 }
 
 /** `ls` 응답 → 끝 기록. ★칸이 없으면 undefined(옛 데몬 — 끝 기록을 모름 · ended-ack 도 모른다). 모양이 틀린 줄은 뺀다. */
@@ -597,15 +612,16 @@ export function isEndedRecord(value: unknown): value is EndedRecord {
 export function listedSessions(data: unknown): ListedSession[] {
   if (data && typeof data === "object" && "sessions" in data && Array.isArray(data.sessions)) {
     return data.sessions.filter(isListedSession)
-      .map(({ tool, parentInstance, ...session }) => ({ ...session, agentState: isAgentState(session.agentState) ? session.agentState : "unknown",
+      .map(({ tool, parentInstance, notify, ...session }) => ({ ...session, agentState: isAgentState(session.agentState) ? session.agentState : "unknown",
         ...(tool !== undefined ? { tool: TERM_AGENT_TOOLS.find((item) => item === tool) ?? null } : {}),
-        ...(typeof parentInstance === "string" && isUuid(parentInstance) ? { parentInstance } : {}) }));
+        ...(typeof parentInstance === "string" && isUuid(parentInstance) ? { parentInstance } : {}),
+        ...(notifyView(notify) ? { notify: notifyView(notify) } : {}) }));
   }
   return [];
 }
 
-function isListedSession(value: unknown): value is Omit<ListedSession, "agentState" | "tool" | "parentInstance">
-  & { agentState?: unknown; tool?: unknown; parentInstance?: unknown } {
+function isListedSession(value: unknown): value is Omit<ListedSession, "agentState" | "tool" | "parentInstance" | "notify">
+  & { agentState?: unknown; tool?: unknown; parentInstance?: unknown; notify?: unknown } {
   if (!value || typeof value !== "object") {
     return false;
   }
@@ -911,6 +927,21 @@ function outcomeField(record: Record<string, unknown>): Outcome {
   const { outcome } = record;
   if (outcome !== "succeeded" && outcome !== "failed") throw new TermProtocolError(`"outcome" must be "succeeded" or "failed".`);
   return outcome;
+}
+
+/** notify-put.change — 갈래마다 정의한 칸만. 알림 하나는 아는 칸으로 새로 담는다(webNotify.webPointer). */
+function changeField(value: unknown): NotifyChange {
+  const record = asRecord(value);
+  if (record.kind === "problem") {
+    exactKeys(record, ["kind", "code", "stop"], `"change"`);
+    return { kind: "problem", code: nonEmptyField(record, "code"), ...(record.stop === true ? { stop: true } : {}) };
+  }
+  if (record.kind !== "page") throw new TermProtocolError(`"change.kind" must be "page" or "problem".`);
+  exactKeys(record, ["kind", "expected", "cursor", "items"], `"change"`);
+  const items = Array.isArray(record.items) ? record.items.map((item) => webPointer(item)) : [undefined];
+  if (items.includes(undefined)) throw new TermProtocolError(`"change.items" must be notification pointers.`);
+  return { kind: "page", expected: record.expected === null ? null : nonEmptyField(record, "expected"), cursor: nonEmptyField(record, "cursor"),
+    items: items as WebPointer[] };
 }
 
 /** mail-flow 동작 — 동작마다 정의한 칸만. 도구(mailBridge)와 holder 가 같은 파서를 쓴다. */

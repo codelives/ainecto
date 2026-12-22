@@ -261,6 +261,17 @@
     "keep-open": [
       "name",
       "instance"
+    ],
+    "notify-set": [
+      "name",
+      "instance",
+      "filter"
+    ],
+    "notify-put": [
+      "name",
+      "instance",
+      "subscription",
+      "change"
     ]
   }
 }

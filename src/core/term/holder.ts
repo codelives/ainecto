@@ -42,6 +42,7 @@ import { ComputeSlot } from "./computeSlot";
 import { runningCommand, runningImage, sweepHolderImages } from "./holderImage";
 import { TermSession, type InputOrigin, type SessionCompute, type SessionInfo, type SessionSink, type SessionSpec } from "./session";
 import { MailWake } from "./mailWake";
+import { NotifyDesk } from "./notifyDesk";
 import { newMailServer, withMailTool, type MailLaunchFacts } from "./mailLaunch";
 import { mainCommand, planMainLaunch, type MainFacts, type MainStart, type TermAgentTool, type TermRulesInfo } from "./termRules";
 import { probeCodexNoDaemon, probeSnapshotOff } from "./snapshotProbe";
@@ -262,11 +263,17 @@ class Holder {
     linked: (session) => session.owner === undefined || (this.remoteLink !== undefined && this.remoteLink.bridge.alive && sameOwner(this.remoteLink.owner, session.owner)),
     discard: (worker) => this.killSession(worker),
     owner: (proof, caller) => this.ownerCheck(proof, caller),
+    hears: (session) => this.notify.hears(session),
     modelArgs: (tool, selection, at, context) => this.agents.workerModel(tool, selection, at, context),
     changed: () => {
       this.notifySessions();
       this.wake.all();
     },
+  });
+  /** 고른 세션의 웹 알림 구독(06) — 세션과 함께 사라진다. */
+  private readonly notify = new NotifyDesk({
+    linkOwner: () => (this.remoteLink?.bridge.alive ? this.remoteLink.owner : undefined),
+    changed: () => this.notifySessions(),
   });
   /** 우편 자동 깨우기 — 세션의 변화(session.onWake)와 임대·연결·관계·계산 모듈의 변화(all)에서만 본다. */
   private readonly wake = new MailWake({
@@ -276,7 +283,8 @@ class Holder {
     wakes: (session, items) => this.desk.wakes(session, items),
     origin: () => (this.lease ? this.origin(this.lease.connection) : undefined),
     settled: (session, noticeId, { state, code }) => this.log.write({ event: "mail_notice", name: session.name, noticeId, state, ...(code !== undefined ? { code } : {}) }),
-    missed: (session, items) => this.log.write({ event: "mail_notice_missed", name: session.name, told: this.desk.noticeMissed(session, items[0]!.attemptId) }),
+    missed: (session, items) => this.log.write({ event: "mail_notice_missed", name: session.name,
+      told: this.desk.noticeMissed(session, items.find((item) => item.attemptId !== undefined)?.attemptId) }),
     failed: (session, message) => this.log.write({ event: "mail_notice_error", name: session.name, message }),
   });
   /** 끝난 작업자를 저절로 닫기 — 세션의 변화(session.onWake)에서만 본다. 닫는 길은 kill 과 같다(시도·결과는 장부에 남는다). */
@@ -599,7 +607,8 @@ class Holder {
           this.log.write({ event: "front_tool_failed", name: session.name, code: errorCode(error), message: errorMessage(error) });
           return null;
         })));
-        return { data: { sessions: shown.map((session, index) => ({ ...session.info(), ...this.desk.listing(session), tool: tools[index] ?? null })),
+        return { data: { sessions: shown.map((session, index) => ({ ...session.info(), ...this.desk.listing(session),
+          ...this.notify.listing(session, this.viewer(connection)), tool: tools[index] ?? null })),
           ended: this.ended.filter((record) => this.visible(connection, record.owner)) } };
       }
       case "listed-to": {
@@ -717,6 +726,17 @@ class Holder {
         if (session.role !== "sub") throw new TermError("TERM_BAD_REQUEST", `${request.name} is not a worker session, so it never closes on its own; nothing was changed.`);
         session.keepOpen = true;
         return { data: { name: request.name, instance: session.instance, keepOpen: true } };
+      }
+      case "notify-set": {
+        const session = this.session(connection, request.name, request.instance);
+        const { notify, dropped } = await this.notify.set(session, request.filter);
+        return { data: { name: request.name, instance: session.instance, dropped, ...(notify ? { notify, mailTool: this.desk.mailTool(session) } : {}) } };
+      }
+      case "notify-put": {
+        const session = this.session(connection, request.name, request.instance);
+        const viewer = this.viewer(connection);
+        const notify = this.notify.put(session, viewer === "all" ? undefined : viewer, request.subscription, request.change);
+        return { data: notify ? { notify } : {} };
       }
       case "set-size": {
         const session = this.session(connection, request.name, request.instance);
@@ -1341,7 +1361,10 @@ class Holder {
     // 소유자는 등록 «전에» — 목록에 일반 세션으로 잠깐이라도 보이지 않게(05a). 요청을 받은 링크의 소유자다.
     session.owner = owner;
     // 묶인 세션의 우편 건수가 바뀌면 목록 구독자(웹 다리)에 알린다 — 출력이 없어도 웹 건수가 따라간다(05c).
-    if (owner !== undefined) session.onMailChange = () => this.notifySessions();
+    // 웹 알림을 받는 세션도 — 자리가 나면 다리가 이어 읽는다(06).
+    session.onMailChange = () => {
+      if (owner !== undefined || this.notify.has(session)) this.notifySessions();
+    };
     session.onStateChange = () => this.notifySessions();
     session.onWake = () => {
       this.wake.look(session);
@@ -1660,7 +1683,10 @@ export function requestMeta(request: TermRequest): { name?: string; textLength?:
     case "attach":
     case "watch":
     case "set-size":
+    case "notify-set":
       return { name: request.name };
+    case "notify-put":
+      return { name: request.name, action: request.change.kind };
     case "label":
       return { name: request.name, textLength: request.label.length };
     case "mail-flow":

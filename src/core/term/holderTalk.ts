@@ -39,6 +39,9 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   label: ["name", "label", "instance"],
   /** 끝난 작업자를 저절로 닫지 않기 — 이 op 가 없는 holder 는 작업자를 스스로 닫지 않는다. */
   "keep-open": ["name", "instance"],
+  /** 고른 세션의 웹 알림(term 우편함 06) — 켜기·끄기(CLI)와 다리의 적기. 이 op 가 없는 holder 의 ls 줄에는 notify 칸이 없어 다리가 하는 일이 없다. */
+  "notify-set": ["name", "instance", "filter"],
+  "notify-put": ["name", "instance", "subscription", "change"],
   /** 세션 우편함(term 우편함 04) — caller 는 바깥이 확인해 싣는 호출자 계보. 이 op 가 없는 holder 의 세션은 우편함이 없다. */
   "mail-status": ["caller"],
   "mail-send": ["to", "seq", "type", "body", "replyTo", "caller"],

@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { TermError } from "./errors";
 import { MAIL_MAX_BYTES, MAILBOX_MAX_ITEMS } from "./limits";
+import type { WebPointer } from "./webNotify";
 
 /**
  * 세션 우편함(term 우편함 04 · 설계 _workspace/design/ainecto-term-session-mailbox-design.md «2·3»). ★받은 우편과 읽음 상태의 유일한 원본.
@@ -23,8 +24,8 @@ import { MAIL_MAX_BYTES, MAILBOX_MAX_ITEMS } from "./limits";
  *         수신함에 넣는 곳은 deliver 한 곳이다. 시도 상태는 holder(workerAttempt)가 갖고, 여기는 guard·results 로만 묻는다.
  */
 export type MailType = "report" | "question";
-/** 수신함 항목의 종류 — 04 일반 둘 + 작업자 결과. */
-export type MailKind = MailType | "done";
+/** 수신함 항목의 종류 — 04 일반 둘 + 작업자 결과 + 웹 알림(06 — PC 다리가 넣는다. 세션이 보낼 수 없다). */
+export type MailKind = MailType | "done" | "notification";
 export type Outcome = "succeeded" | "failed";
 
 /** 보내는 한 건 — 송신자는 holder 가 판정한 세션이다(여기 칸이 아니다). */
@@ -103,11 +104,14 @@ export interface StoredReceipt {
   delivery?: "queued" | "deferred";
 }
 
+/** 한 건의 자료 — 글·작업자 결과·웹 알림을 가리키는 값. */
+export type MailData = { body: string } | ResultData | WebPointer;
+
 /** 에이전트에 넣는 자료 — check 한 건에서 수령표·주소·메타데이터를 뺀 것(설계 05 «5.2»). 송신자 글은 data 아래 문자열. */
 export interface AgentMail {
   kind: MailKind;
   trusted: false;
-  data: { body: string } | ResultData;
+  data: MailData;
 }
 
 /** 넣기 결과(설계 05 «5.4») — submitted: 두 쓰기 반환 · partial: 본문만(Enter 0) · unknown: 쓰기가 던짐 · not-sent: 쓰기 전에 끝남. */
@@ -134,7 +138,7 @@ export interface CheckedMail extends MailExtras {
   trusted: false;
   from: string;
   replyTo?: string;
-  data: { body: string } | ResultData;
+  data: MailData;
   /** 이번 한 건을 뺀 대기 수. */
   remaining: number;
 }
@@ -159,12 +163,13 @@ export interface MailRef {
   version: number;
 }
 
-/** 자동 안내의 후보 한 건(아직 누구도 선점하지 않은 시도 관계의 미확인) — 본문 없이 관계와 깨움 판단에 쓰는 메타데이터만. */
+/** 자동 안내의 후보 한 건(아직 누구도 선점하지 않은 시도 관계의 미확인·웹 알림) — 본문 없이 관계와 깨움 판단에 쓰는 메타데이터만. */
 export interface WakeCandidate extends MailRef, Omit<MailExtras, "taskId" | "attemptId"> {
   kind: MailKind;
   from: string;
   replyTo?: string;
-  attemptId: string;
+  /** 웹 알림에는 없다. */
+  attemptId?: string;
 }
 
 /** 봉인 화면에 싣는 수 — 한 건은 저장·알림·수령 중 하나이고, 진행·결과는 그것과 겹쳐 센다. */
@@ -251,6 +256,8 @@ interface Mail extends Omit<MailExtras, "decision">, Marks {
   /** 일반 글·질문의 글(결과는 data). */
   body: string;
   data?: ResultData;
+  /** 웹 알림이면 가리키는 값(body 는 빈 글). */
+  pointer?: WebPointer;
   /** check 로 먼저 읽었다 — 자동 안내에서 뺀다(수동 처리). */
   manual?: true;
   /** 미확인 — ack 가 끈다. 열린 결정 질문은 읽어도 남는다. */
@@ -450,6 +457,31 @@ export class Mailbox {
     return replyId === undefined ? { mailId, status: "dismissed" } : { mailId, status: "answered", replyId };
   }
 
+  /** 웹 알림이 쓸 수 있는 빈자리 — 다리는 이만큼만 읽는다. */
+  room(): number {
+    return Math.max(0, MAILBOX_MAX_ITEMS - this.items.length);
+  }
+
+  /** 웹 알림 한 쪽(06) — 부르는 쪽이 자리({@link room})를 먼저 본다. 안 읽은 같은 알림은 새 판으로 바꿔 맨 뒤로(옛 수령표·실행권은 무효). */
+  arrive(pointers: readonly WebPointer[]): void {
+    for (const pointer of pointers) {
+      const old = this.items.find((item) => item.pointer?.id === pointer.id);
+      this.items = [...this.items.filter((item) => item !== old), { kind: "notification", from: "web", body: "", pointer, mailId: old?.mailId ?? randomUUID(),
+        receipt: newReceipt(), unread: true, version: (old?.version ?? 0) + 1 }];
+    }
+    if (pointers.length > 0) this.changed();
+  }
+
+  /** 구독을 끄거나 바꿨다 — 넣는 중이 아닌 알림 우편을 버리고 그 수를 준다. */
+  dropNotifications(): number {
+    const dropped = this.items.filter((item) => item.kind === "notification" && isDroppable(item));
+    if (dropped.length === 0) return 0;
+    this.items = this.items.filter((item) => !dropped.includes(item));
+    this.changed();
+    this.freed();
+    return dropped.length;
+  }
+
   /** 다음 결과 참조 — 바꾸지 않고 계산만(배정은 {@link placeResult}). */
   private nextNotice(): Notice {
     return { mailId: randomUUID(), order: this.orders + 1, delivery: this.items.length < MAILBOX_MAX_ITEMS ? "queued" : "deferred" };
@@ -497,13 +529,14 @@ export class Mailbox {
     return { ...checkedOf(mail), remaining };
   }
 
-  /** 자동 안내의 후보 — 시도 관계의 미확인 중 아무도 선점·수동 처리하지 않은 것. 수신 순서 그대로, 보류 결과는 그 뒤에 배정 순서로. */
+  /** 자동 안내의 후보 — 시도 관계의 미확인과 웹 알림 중 아무도 선점·수동 처리하지 않은 것. 수신 순서 그대로, 보류 결과는 그 뒤에 배정 순서로. */
   candidates(): WakeCandidate[] {
     const waiting = this.items.filter((item) => item.unread && !item.insert && !item.manual).map((item) => ({ mail: item, version: item.version }));
     const deferred = this.deferredMails().filter(({ mail }) => !this.early.has(mail.mailId));
     return [...waiting, ...deferred].flatMap(({ mail, version }) => {
       const { taskId: _task, attemptId, ...extras } = extrasOf(mail);
-      return attemptId === undefined ? [] : [{ mailId: mail.mailId, version, kind: mail.kind, from: mail.from, attemptId,
+      return attemptId === undefined && mail.kind !== "notification" ? [] : [{ mailId: mail.mailId, version, kind: mail.kind, from: mail.from,
+        ...(attemptId !== undefined ? { attemptId } : {}),
         ...(mail.replyTo !== undefined ? { replyTo: mail.replyTo } : {}), ...extras }];
     });
   }
@@ -743,7 +776,8 @@ function checkedOf(mail: Omit<Mail, "unread" | "version">): Omit<CheckedMail, "r
     ...(mail.replyTo !== undefined ? { replyTo: mail.replyTo } : {}), ...extrasOf(mail), data: dataOf(mail) };
 }
 
-function dataOf(mail: Pick<Mail, "data" | "body">): { body: string } | ResultData {
+function dataOf(mail: Pick<Mail, "data" | "body" | "pointer">): MailData {
+  if (mail.pointer) return mail.pointer;
   return mail.data ? { result: mail.data.result, evidence: mail.data.evidence } : { body: mail.body };
 }
 
