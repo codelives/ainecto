@@ -249,6 +249,12 @@ ainecto term restore                              # after a reboot: start again 
   Sign-in, trust and permission prompts are left to you. Works with Claude Code and with Codex versions that have
   `--no-daemon`; Antigravity is not woken automatically yet. Sessions started before this version keep running, but
   new workers cannot be started until you close all terminal sessions and run `ainecto` again.
+- Advanced settings for a new session on the web: for Codex and Antigravity you can choose the AI model, the reasoning
+  level and the run permission. The choices come from the program installed on this PC. Before the session opens,
+  the PC compares what the program shows on its own screen with what you chose; if it differs or can't be read, no
+  session is left behind and the web lets you choose again or start with the default settings. Your settings files
+  are not changed. Claude Code starts with its own settings — change the model inside it with `/model`. If sessions
+  started before this version are still open, close all terminal sessions and run `ainecto` again to get these choices.
 - `restore` starts again each session that was running (name, folder, command) with the environment of the
   shell you run it from. It does not bring back what the programs had in memory, and nothing restarts on its
   own after a reboot. A session that exits by itself is forgotten; `kill` and `kill-server` forget theirs.
@@ -294,7 +300,7 @@ This is the entry `setup --local` and `init --mcp --local` write — you normall
   "mcpServers": {
     "ainecto": {
       "command": "npx",
-      "args": ["-y", "@ainecto/mcp@0.23.0"]
+      "args": ["-y", "@ainecto/mcp@0.24.0"]
     }
   }
 }
