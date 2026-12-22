@@ -1,7 +1,7 @@
 import type { Terminal } from "@xterm/headless";
 import { CLI_VERSION_LABEL } from "../version";
 import { keyBytes, pasteBytes } from "./keys";
-import { agyInput, agyStatus } from "./agyPrompt";
+import { agyActivity, agyInput, agyStatus } from "./agyPrompt";
 import { fullScreenBox, fullScreenFrame, fullScreenPromptState, type AskSight } from "./promptBox";
 import {
   clickCell, inputText, lineHash, mouseEncoding, promptBox, promptScreen, promptState, screenLines, screenView, styledScreen, terminalResetSequence,
@@ -116,7 +116,7 @@ function inspectPrompt(view: ComputeView, detail?: "ask" | "input" | "status"): 
     const box = alternate(view) ? fullScreenFrame(screen, view.terminal.cols, view.terminal.rows) : promptBox(screen, view.terminal.cols);
     if (box) return { kind: "status", tool: box.tool, lines: screen.lines.slice(box.bottom + 1) };
     const status = agyStatus(screen);
-    return status === undefined ? "unknown" : { kind: "status", tool: "agy", lines: [status] };
+    return status === undefined ? "unknown" : { kind: "status", tool: "agy", lines: [status, ...agyActivity(screen)] };
   }
   if (detail === "input") {
     const box = alternate(view) ? fullScreenBox(screen, view.terminal.cols, view.terminal.rows) : promptBox(screen, view.terminal.cols);

@@ -4,7 +4,8 @@ import headless from "@xterm/headless";
 import { describe, expect, it } from "vitest";
 import { agyInput } from "../src/core/term/agyPrompt";
 import { compute } from "../src/core/term/compute";
-import { styledScreen, trackScreenFlags } from "../src/core/term/screen";
+import { backgroundShown } from "../src/core/term/promptBox";
+import { isStatusSight, styledScreen, trackScreenFlags } from "../src/core/term/screen";
 
 /** agy 입력란 판독(총괄 자동 수신 설계 «4») — Orca 고정 화면 15개(MIT · THIRD_PARTY_NOTICES.md)를 120×40 에 끝까지 재생한 마지막 화면. */
 const FIXTURES = join(__dirname, "fixtures/agy");
@@ -12,13 +13,13 @@ const DIM = "\x1b[2m";
 const OFF = "\x1b[0m";
 const RULE = "─".repeat(120);
 
-async function look(output: string, cols = 120, rows = 40): Promise<{ sight: ReturnType<typeof agyInput>; general: string; input: unknown }> {
+async function look(output: string, cols = 120, rows = 40): Promise<{ sight: ReturnType<typeof agyInput>; general: string; input: unknown; below: unknown }> {
   const terminal = new headless.Terminal({ cols, rows, allowProposedApi: true });
   const flags = trackScreenFlags(terminal);
   await new Promise<void>((resolve) => terminal.write(output, resolve));
   const view = { terminal, flags };
   const sight = agyInput(styledScreen(terminal.buffer.active, rows, { scrollback: false }, flags.cursorVisible));
-  const result = { sight, general: compute.inspectPrompt!(view), input: compute.inspectPrompt!(view, "input") };
+  const result = { sight, general: compute.inspectPrompt!(view), input: compute.inspectPrompt!(view, "input"), below: compute.inspectPrompt!(view, "status") };
   terminal.dispose();
   return result;
 }
@@ -88,6 +89,23 @@ describe("agy 입력란 — 합성 화면", () => {
       "  ↑/↓ Navigate · enter Confirm", "auto · Model · high"],
     survey: ["How's the CLI experience so far? Help us improve:", "[1] Good  [2] Fine  [3] Bad  [0] Skip", "? for shortcuts"],
   };
+
+  it("뒤에서 도는 일(저절로 닫기) — 작업 목록(넷을 넘어 접힌 것까지)이나 남은 `esc to cancel` 이면 보인다 · 상태줄은 그대로 첫 줄", async () => {
+    const fixture = async (name: string) => (await look(readFileSync(join(FIXTURES, `antigravity-${name}.txt`), "utf8"))).below;
+    const shown = (below: unknown): boolean => {
+      if (!isStatusSight(below)) throw new Error("no status line");
+      return backgroundShown(below);
+    };
+    expect(shown(await fixture("1-2-14-turn-ended"))).toBe(false);
+    for (const name of ["1-4-11-ready-background-task", "1-4-11-ready-two-background-tasks", "1-2-14-busy-streaming"]) expect(shown(await fixture(name)), name).toBe(true);
+    const status = "? for shortcuts                    auto · Model · high";
+    const tray = ["↑ 2 more", "● [14:12:56] sleep 900 running", "● Agent(self: look) Generating", "↓ 1 more", RULE];
+    const many = await look(box([">"], [...tray, status]));
+    expect(many.sight).toMatchObject({ state: "blank", turn: "idle" });
+    expect(many.below).toEqual({ kind: "status", tool: "agy", lines: ["auto · Model · high", ...tray.slice(0, 4)] });
+    expect(shown(many.below)).toBe(true);
+    expect((await look(box([">"], [status]))).below).toEqual({ kind: "status", tool: "agy", lines: ["auto · Model · high"] });
+  });
 
   it("권한·질문·신뢰·설문 창 — 커서가 화면 어디에 있어도 빈칸이 아니다 · 작업 중인 입력란은 빈칸이다(같은 `esc to cancel`)", async () => {
     const before = [RULE, "> Run it", "● Ran (ls)"];

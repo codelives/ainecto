@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { daemonCaps, openTermClient } from "../src/core/term/client";
 import { termPaths } from "../src/core/term/paths";
 import { buildWorkerInput } from "../src/core/term/termRules";
 import {
-  agentFile, attachInPty, call, coordinator, daemonPids, firstArgs, holderPids, inside, json, LONG, noticed, ok, pastes, rig, ROOT, sessions, sleep, tool, TSX, until,
+  agentFile, attachInPty, call, coordinator, daemonPids, firstArgs, holderPids, inside, json, LONG, noticed, ok, pastes, quote, rig, ROOT, runs, sessions, sleep, tool, TSX, until,
   useAgentRig, useTermRig, VERIFIED,
 } from "./termRig";
 
@@ -42,6 +42,12 @@ async function hire(lead: string, name: string, extra: object = {}): Promise<Wor
 
 const report = async ({ name, attemptId }: Worker): Promise<void> => {
   expect(await tool(name, { action: "send", seq: 1, type: "done", attemptId, outcome: "succeeded", result: `${name} 결과`, evidence: "근거" }, true)).toMatchObject({ status: "stored" });
+};
+
+/** agy 의 결과 보고 — 우편 도구가 없어 CLI 명령으로 보낸다. */
+const reportByCli = async (lead: string, { name, attemptId }: Worker, seq = 1): Promise<void> => {
+  expect(await runs(name, { op: "worker-done", to: lead, seq, attemptId, outcome: "succeeded", body: JSON.stringify({ result: `${name} 결과`, evidence: "근거" }) }))
+    .toMatchObject({ ok: true, data: { status: "stored" } });
 };
 
 /** 총괄이 온 우편을 모두 읽고 확인한다. */
@@ -178,6 +184,24 @@ describe.runIf(VERIFIED)("끝난 작업자 저절로 닫기 — 닫지 않는 �
       .toMatchObject({ status: "stored" });
     await handleAll();
     await closed("early");
+  }, LONG * 2);
+
+  it("agy — 뒤에서 도는 프로세스가 있거나 입력칸 아래에 작업 목록이 보이면 남고, 끝나면 닫힌다 · 견줄 작업자는 닫힌다", async () => {
+    const lead = await coordinator();
+    const [ctl, shell, tray] = [await hire(lead, "ctl", { tool: "agy" }), await hire(lead, "shell", { tool: "agy" }), await hire(lead, "tray", { tool: "agy" })];
+    for (const worker of [shell, tray, ctl]) await reportByCli(lead, worker);
+    mode("tray", "tray");
+    await until(async () => JSON.stringify(await json("term", "read", "tray")).includes("npm run dev"), "tray drawn");
+    writeFileSync(agentFile("shell", "bg"), "");
+    writeFileSync(agentFile("shell", "run"), `(while [ -e ${quote(agentFile("shell", "bg"))} ]; do sleep 0.05; done) &`);
+    await until(() => existsSync(agentFile("shell", "running")), "background command started");
+    await handleAll();
+    await closed("ctl");
+    await sleep(QUIET_MS);
+    expect(await names()).toEqual(["keep", "lead", "shell", "tray"]);
+    mode("tray", "");
+    await closed("tray");
+    expect(await names()).toEqual(["keep", "lead", "shell"]);
   }, LONG * 2);
 
   it("총괄이 결과를 확인하기 전 · 확인했어도 총괄의 턴이 끝나기 전에는 남는다 — 턴이 끝나면 닫힌다", async () => {

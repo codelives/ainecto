@@ -82,12 +82,18 @@ function descends(table: ReadonlyMap<number, { ppid: number }>, pid: number, roo
  * 이 세션에서 띄운 명령이 아직 도는가(저절로 닫기) — PTY 자식의 자손 중 이 터미널을 떠난 것(전경 그룹이 PTY 와 다르다)이 하나라도 있으면 참. 관찰하지 못했으면
  * 모르는 것이라 참이다. 12-23 실측(Claude 2.1.356 · Codex 0.178.0): 둘 다 명령을 새 세션으로 띄우고(tpgid 0 · Codex 의 tty 명령은 자기 PTY), 늘 떠 있는
  * 우편 도구·MCP 서버·caffeinate 는 이 터미널에 남는다. 순수 함수.
+ * alone = 명령을 어떻게 띄우는지 확인하지 못한 도구(agy) — 도구 말고 자손이나 이 터미널에 남은 프로세스(`명령 &` 의 고아 — 닫으면 함께 끝난다)가 하나라도 있으면
+ * 참이다. 늘 떠 있는 MCP 서버가 있으면 안 닫힐 뿐이다.
  */
-export function commandsRunning(probe: ForegroundProbe, ptyPid: number): boolean {
+export function commandsRunning(probe: ForegroundProbe, ptyPid: number, alone = false): boolean {
   if (!probe.ok) return true;
   const table = new Map(probe.rows.map((row) => [row.pid, row]));
   const pty = table.get(ptyPid);
-  return pty === undefined || probe.rows.some((row) => row.tpgid !== pty.tpgid && descends(table, row.pid, ptyPid));
+  if (pty === undefined) return true;
+  return probe.rows.some(({ pid, tpgid }) => {
+    const here = tpgid === pty.tpgid;
+    return pid !== ptyPid && (alone ? here || descends(table, pid, ptyPid) : !here && descends(table, pid, ptyPid));
+  });
 }
 
 export interface AgentInputFacts {

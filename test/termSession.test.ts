@@ -981,7 +981,11 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
     expect(r.session.handled()).toBe(2);
     expect(await r.session.commandsDone()).toBe(true);
     expect([await bare.session.commandsDone(), await agy.session.commandsDone()]).toEqual([false, false]);
-    for (const each of [r, bare, agy]) await each.end();
+    // `--no-server` 로 띄운 agy 는 자손을 볼 수 있다.
+    const alone = await boxRig("alone", "", "agy", ["--no-server"], { cli: true });
+    expect(await alone.session.commandsDone()).toBe(true);
+    expect(alone.session.quietMark()).toBeDefined();
+    for (const each of [r, bare, agy, alone]) await each.end();
   }, 30_000);
 
   it("agy — 빈칸에 붙이고 Enter 한 번(접혀도) · 작업 중(`esc to cancel`)인 칸도 빈칸으로 읽되 차례는 끝나지 않았다", async () => {

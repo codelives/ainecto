@@ -67,7 +67,7 @@ if (server) {
  * shell: 제출 뒤 루트는 done 이지만 이 낱말이 지워질 때까지 뒤에서 명령 하나가 돈다(실측 Codex 0.178.0 — 새 세션으로 띄우고, 상태 보고 없이, 끝나면 화면만 다시 그린다).
  * full: 대체 화면에 경고 0개 Codex 처럼 그린다(상태 줄 · 마지막 줄은 빈칸이면 단축키 안내, 글이 들면 빈 줄) · list: full 에서 글이 들면 위 선 바로 위에 완성 목록을 그린다.
  * 칸 속 줄바꿈은 다음 줄로(두 칸 들여) 그린다.
- * agy 는 `> ` 와 하단(빈칸이면 대기 `? for shortcuts` · 작업 중 `esc to cancel` · 글이 들면 사라진다). tray: 하단 위에 뒤에서 도는 작업 목록 한 줄을 그린다.
+ * agy 는 `> ` 와 하단(빈칸이면 대기 `? for shortcuts` · 작업 중 `esc to cancel` · 글이 들면 사라진다). tray: 하단 위에 뒤에서 도는 작업 목록 한 줄을 그린다(낱말이 바뀌면 다시 그린다).
  */
 const LAG_MS = 2000;
 // Codex 는 추론 단계 ultra 에서만 화살표의 글자가 다르다(실측 0.178.0 — max 는 `›` 에 색만 입힌다).
@@ -111,7 +111,21 @@ async function useTool(out, input) {
 }
 
 // 도구가 스스로 부르는 자리 — $HOME/agent-<세션>.call 의 `<결과 파일> <인자 파일>`. PTY 에 치지 않으므로 사람의 입력이 아니다.
+// agy 는 우편 도구가 없어 $HOME/agent-<세션>.run 의 셸 명령을 자기 자식으로 돌린다.
+let trayed = false;
 setInterval(() => {
+  if (agy && trayed !== has("tray")) {
+    trayed = !trayed;
+    draw();
+  }
+  try {
+    renameSync(file("run"), file("running"));
+    report("working");
+    execFileSync("/bin/sh", ["-c", readFileSync(file("running"), "utf8")], { stdio: "ignore" });
+    report("done");
+  } catch {
+    // 돌릴 명령이 없다.
+  }
   try {
     renameSync(file("call"), file("calling"));
   } catch {

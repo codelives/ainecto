@@ -678,12 +678,13 @@ export class TermSession {
 
   /**
    * 뒤에서 도는 명령이 없다고 확인되나(저절로 닫기) — 앱은 명령을 남긴 채 done 을 보고할 수 있다(Codex). 공용 백그라운드 서버에 붙는 실행은 명령이 이 세션의
-   * 자손이 아니라 모른다 — agy 는 늘 그렇고(`--no-server` 없음), Codex 는 우편 도구를 붙일 때만 `--no-daemon` 으로 떼어 놓는다(mailLaunch).
+   * 자손이 아니라 모른다 — Codex 는 우편 도구를 붙일 때 `--no-daemon`, agy 는 CLI 로 깨울 때 `--no-server` 로 떼어 놓는다(mailLaunch). agy 가 명령을 어떤 프로세스로
+   * 띄우는지는 실물로 보지 못해, 자손이나 이 터미널에 남은 프로세스가 하나라도 있으면 도는 것으로 본다.
    */
   async commandsDone(): Promise<boolean> {
     const { command, mail } = this.spec;
-    if (command?.[0] !== "claude" && !(mail && "server" in mail)) return false;
-    return !commandsRunning(await this.foreground(this.pty.pid), this.pty.pid);
+    if (command?.[0] !== "claude" && !(mail && !("skip" in mail))) return false;
+    return !commandsRunning(await this.foreground(this.pty.pid), this.pty.pid, command?.[0] === "agy");
   }
 
   /** 자동 안내를 지금 붙여도 될 만한가 — {@link noticeOpen} 에 더해 이 도구의 빈 입력칸이 확인된다. */

@@ -11,8 +11,8 @@ const RULE = /^─{8,}(?: ctx (?:<?\d{1,3}(?:\.\d+)?%|\d+(?:\.\d+)?[kKmM]?\/\d+(
 const CARET = /^>(?:\s|$)/;
 const IDLE = /^\? for shortcuts/;
 const WORKING = /^esc to cancel/;
-/** 하단 작업 목록의 줄 — `● [시각] 명령 상태` · `↑ N more`. */
-const TASK = /^(?:[●○]\s+\S|↑\s+\d+\s+more$)/;
+/** 하단 작업 목록의 줄 — `● [시각] 명령 상태` · `● Agent(…)` · 넷을 넘으면 `↑ N more`·`↓ N more`(오르카 antigravity.json composer_ready_background_tasks_overflow). */
+const TASK = /^(?:[●○]\s+\S|[↑↓]\s+\d+\s+more$)/;
 /** 입력란이 보여도 답을 기다리는 화면 — 소식 창(esc to dismiss)·설문·신뢰·로그인. */
 const ASKING = /esc to dismiss|enter\s+(?:select|confirm)|tab\s+complete|do you trust|signing in|not signed in/i;
 const PLACEHOLDERS = [
@@ -63,6 +63,15 @@ export function agyStatus(screen: StyledScreen): string | undefined {
   if (box) return footerHint(under(screen, box))?.replace(IDLE, "").replace(WORKING, "").trim();
   const [keys = "", status] = screen.lines.slice(-2);
   return screen.cursor === undefined && DIALOG_KEYS.test(keys) ? status?.trim() : undefined;
+}
+
+/**
+ * 뒤에서 도는 일을 말하는 하단의 줄들(저절로 닫기) — 작업 목록과, 앱이 쉰다고 보고했어도 남아 있는 `esc to cancel`. 입력란이 없으면 빈 목록이다
+ * (그때는 빈칸 판독이 이미 막는다).
+ */
+export function agyActivity(screen: StyledScreen): string[] {
+  const box = agyFrame(screen);
+  return box ? under(screen, box).filter((text) => TASK.test(text) || WORKING.test(text)) : [];
 }
 
 /** 하단 안내 줄 — 작업 목록(경계선까지)이 있으면 그 아래 첫 줄. */

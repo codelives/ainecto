@@ -61,6 +61,13 @@ describe("뒤에서 도는 명령(저절로 닫기 · 검토 P0-1)", () => {
     expect(running(proc(300, { ppid: T, tpgid: -1, exe: "sleep" })), "Linux 의 터미널 없음").toBe(true);
     expect(running(proc(300, { ppid: 203, tpgid: 300, exe: "zsh" })), "자기 PTY 의 손자").toBe(true);
     expect(running(proc(300, { ppid: 1, tpgid: 0, exe: "sleep" })), "이 세션의 자손이 아니다").toBe(false);
+    // 명령을 어떻게 띄우는지 모르는 도구(agy) — 이 터미널에 남은 자손·고아도, 떠난 자손도 도는 것으로 본다.
+    const agy = (...more: TtyProcess[]): boolean => commandsRunning({ ok: true, rows: [proc(T, { ppid: 1, exe: "agy" }), ...more] }, T, true);
+    expect(agy()).toBe(false);
+    expect(agy(proc(300, { ppid: T, pgid: T, exe: "sh" })), "같은 그룹의 자식").toBe(true);
+    expect(agy(proc(300, { ppid: T, tpgid: 0, exe: "sleep" })), "새 세션").toBe(true);
+    expect(agy(proc(300, { ppid: 1, tpgid: T, exe: "sleep" })), "이 터미널의 고아").toBe(true);
+    expect(agy(proc(300, { ppid: 1, tpgid: 0, exe: "sleep" })), "남의 프로세스").toBe(false);
     expect(commandsRunning({ ok: false, reason: "ps failed" }, T)).toBe(true);
     expect(commandsRunning({ ok: true, rows: [] }, T)).toBe(true);
   });

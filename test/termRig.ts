@@ -355,6 +355,16 @@ export async function tool(session: string, args: object, own = false): Promise<
   return isError ? content[0].text : JSON.parse(content[0].text);
 }
 
+/** 그 세션의 agy 가 스스로 07 요청 하나를 명령으로 돌린다 — 세션에 치지 않으므로 사람의 입력이 아니다. */
+export async function runs(session: string, body: object): Promise<Reply> {
+  counter += 1;
+  const out = join(rig.home, `run-${counter}.json`);
+  writeFileSync(agentFile(session, "run.tmp"), callLine(out, body));
+  renameSync(agentFile(session, "run.tmp"), agentFile(session, "run"));
+  await until(() => existsSync(out), `${JSON.stringify(body).slice(0, 60)} run by ${session}`);
+  return JSON.parse(readFileSync(out, "utf8")) as Reply;
+}
+
 /** 관리 PTY 밖(이 시험 프로세스)에서 한 번 — 사용자가 연 표준 새 실행 자리. */
 export async function outside(body: object): Promise<Reply> {
   try {

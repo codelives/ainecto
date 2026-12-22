@@ -326,9 +326,11 @@ function claudeFooter(screen: StyledScreen, from: number, rows: number): boolean
 /**
  * 입력칸 아래에 뒤에서 도는 일이 보이나(저절로 닫기) — Claude 는 모드 줄의 «N …» 항목이나 그 아래 작업 목록, Codex 는 하위 에이전트를 띄운 흔적. Codex 는 하위
  * 에이전트를 상태 보고(OSC 7501)에도 프로세스에도 남기지 않아 끝났는지 알 수 없다. 뒤에서 도는 명령은 프로세스로 본다(agentPaste.commandsRunning).
+ * agy 는 상태줄 뒤에 이어진 줄(agyPrompt.agyActivity)이 하나라도 있으면.
  */
 export function backgroundShown({ tool, lines }: StatusSight): boolean {
   const rows = lines.map((line) => line.trim()).filter((line) => line !== "");
+  if (tool === "agy") return lines.length > 1;
   if (tool === "codex") return FORMS.codex.agents.test(rows.slice(0, -1).join(" "));
   const mode = rows.findIndex(modeLine);
   return tool === "claude" && mode >= 0
