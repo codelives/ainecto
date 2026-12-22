@@ -950,6 +950,40 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
     for (const r of [again, rest]) await r.end();
   }, 30_000);
 
+  it("저절로 닫기 — 명령이 돌면 물러나 다음 변화를 기다린다 · 보는 사이 온 변화(명령이 막 끝남)는 놓치지 않고 한 번 더 본다", async () => {
+    const answers: ((done: boolean) => void)[] = [];
+    const worker = { quietMark: () => "1", commandsDone: () => new Promise<boolean>((done) => void answers.push(done)) } as unknown as TermSession;
+    let shut = 0;
+    const closer = new AutoClose({ finished: () => (shut > 0 ? [] : [worker]), close: () => void (shut += 1), failed: () => undefined });
+    closer.look(worker);
+    await until(() => answers.length === 1, "first look");
+    answers[0]!(false);
+    await new Promise((done) => setTimeout(done, 700));
+    expect(answers, "변화가 없으면 되풀이해 묻지 않는다").toHaveLength(1);
+    closer.look(worker);
+    await until(() => answers.length === 2, "second look");
+    closer.look(worker);
+    answers[1]!(false);
+    await until(() => answers.length === 3, "looked again");
+    answers[2]!(true);
+    await until(() => shut === 1, "closed");
+  }, 30_000);
+
+  it("저절로 닫기 — 사람이 넣은 입력(handled)에 과제와 자동 안내는 들지 않는다 · 공용 서버에 붙는 실행(우편 도구 없는 Codex · agy)은 뒤에서 도는 명령을 알 수 없다", async () => {
+    const [r, bare, agy] = await Promise.all([boxRig("counted"), boxRig("bare", "", "codex"), boxRig("shared", "", "agy")]);
+    const ready = await r.session.awaitAgentReady(5_000, new AbortController().signal);
+    await r.session.submitWorkerInput("과제", ORIGIN, ready.mark, { check: () => undefined, written: () => undefined });
+    await until(() => r.session.noticeReady(), "blank again");
+    expect(await r.type()).toEqual({ state: "submitted" });
+    expect(r.session.handled()).toBe(0);
+    await r.session.send("사람", false, ORIGIN);
+    await r.session.key("ctrl-u", ORIGIN);
+    expect(r.session.handled()).toBe(2);
+    expect(await r.session.commandsDone()).toBe(true);
+    expect([await bare.session.commandsDone(), await agy.session.commandsDone()]).toEqual([false, false]);
+    for (const each of [r, bare, agy]) await each.end();
+  }, 30_000);
+
   it("Enter 보류 — 붙인 뒤 사람 입력·차단이면 held(Enter 0), 사람 글은 그대로 통과 · 안내만 다시 온전하면 Enter 만 한 번", async () => {
     const [typed, ask] = await Promise.all([boxRig("typed"), boxRig("ask", "ask")]);
     const first = typed.type();

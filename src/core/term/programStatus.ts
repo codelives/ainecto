@@ -63,6 +63,11 @@ export class ProgramStatus {
   private changes = 0;
   /** 보고하던 앱의 증거를 리셋·잘림·해석 불가로 잃었다(상태 모름이 «처음부터 보고 없는 셸»이 아니다). 셸 프롬프트·새 보고가 풀어 준다. */
   private evidenceLost = false;
+  /**
+   * 잃은 기록이 다시 확인되지 않았다(저절로 닫기 — {@link atRest}). 새 보고 하나는 그 id 만 말하므로 {@link evidenceLost} 와 달리 풀지 않는다 — 잃은 하위가 아직
+   * 일하는지 모른다. 앱이 전부 지우거나(id 없는 clear) 셸 프롬프트가 와야 풀린다.
+   */
+  private unaccounted = false;
 
   /** 세션 경계가 끝낸 시퀀스 하나 — 지원 질의면 PTY 로 돌려줄 답을 돌려준다(그 밖은 undefined). */
   observe(event: BoundaryEvent): string | undefined {
@@ -101,7 +106,7 @@ export class ProgramStatus {
 
   /** 증거를 버린다 — 보고하던 앱이 있었으면 «상태 상실». */
   private discard(): void {
-    if (this.records.size > 0) this.evidenceLost = true;
+    if (this.records.size > 0) this.evidenceLost = this.unaccounted = true;
     this.records.clear();
     this.questions.clear();
   }
@@ -113,7 +118,7 @@ export class ProgramStatus {
         return undefined;
       case "osc-truncated":
         if (event.head.startsWith(REPORT_PREFIX)) {
-          this.discard();
+          this.apply(undefined);
         }
         return undefined;
       case "osc":
@@ -125,7 +130,7 @@ export class ProgramStatus {
           // 새 셸 프롬프트 — 앱이 끝나고 셸로 돌아왔다(상태 없는 셸 — 상실이 아니다).
           this.records.clear();
           this.questions.clear();
-          this.evidenceLost = false;
+          this.evidenceLost = this.unaccounted = false;
         } else if (event.payload.startsWith(REPORT_PREFIX)) {
           this.apply(parseReport(event.payload.slice(REPORT_PREFIX.length)));
         }
@@ -143,9 +148,9 @@ export class ProgramStatus {
     return this.rootState();
   }
 
-  /** 루트가 쉬고(대기·끝냄) 하위도 모두 쉬는가 — 서브에이전트가 일하거나 묻는 중이거나 상태를 모르면 거짓. */
+  /** 루트가 쉬고(대기·끝냄) 하위도 모두 쉬는가 — 서브에이전트가 일하거나 묻는 중이거나 상태를 모르면(잃은 기록이 다시 확인되지 않은 것 포함) 거짓. */
   atRest(): boolean {
-    return !this.evidenceLost && this.records.has("") && [...this.records.values()].every((state) => state === "idle" || state === "done");
+    return !this.evidenceLost && !this.unaccounted && this.records.has("") && [...this.records.values()].every((state) => state === "idle" || state === "done");
   }
 
   /** 루트(id 없음)의 상태만 — 하위 id 는 보지 않는다. */
@@ -155,6 +160,8 @@ export class ProgramStatus {
 
   private apply(report: Report | undefined): void {
     if (report === undefined) {
+      // 읽지 못한 그 보고가 처음 보는 하위의 것일 수 있다 — 가진 기록이 없었어도 잃은 것이다.
+      this.unaccounted = true;
       this.discard();
       return;
     }
@@ -162,6 +169,7 @@ export class ProgramStatus {
       if (report.id === undefined) {
         this.records.clear();
         this.questions.clear();
+        this.unaccounted = false;
         return;
       }
       for (const id of [...this.records.keys()]) {

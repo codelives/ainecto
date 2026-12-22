@@ -1,3 +1,4 @@
+import { TERM_STRING_HOLD_MAX_CHARS } from "../src/core/term/limits";
 import { ProgramStatus } from "../src/core/term/programStatus";
 import { QueryFilter, type BoundaryEvent } from "../src/core/term/queryFilter";
 
@@ -41,6 +42,28 @@ describe("term program status (OSC 7501)", () => {
     }
     expect(rest(report("state=done"), report("state=working:id=a"), report("state=done:id=a"))).toBe(true);
     expect(rest(report("state=done"), "\x1bc")).toBe(false);
+  });
+
+  it("쉬는 중 — 상태 기록을 한 번이라도 잃었으면 루트가 다시 done 이어도 아니다(검토 P0-2) · 앱이 전부 지우거나 셸로 돌아온 뒤의 보고만 다시 믿는다", () => {
+    const records = Array.from({ length: 257 }, (_, index) => report(`state=done:id=s${index}`)).join("");
+    for (const [what, lose] of [["잘린 보고", `\x1b]7501;state=blocked:id=a:msg=${"A".repeat(TERM_STRING_HOLD_MAX_CHARS)}\x07`], ["해석 못 한 보고", report("state=waiting:id=a")],
+      ["화면 초기화", "\x1bc"], ["기록 수 초과", records]] as const) {
+      const wire = boundary();
+      for (const text of [report("state=working"), report("state=working:id=a"), lose, report("state=done")]) wire.push(text);
+      expect(wire.status.agentState(), what).toBe("done");
+      expect(wire.status.lost(), what).toBe(false);
+      expect(wire.status.atRest(), what).toBe(false);
+      wire.push(report("state=clear"));
+      wire.push(report("state=done"));
+      expect(wire.status.atRest(), `${what} 뒤 전부 지움`).toBe(true);
+    }
+    // 첫 보고부터 잘렸다 — 그것이 어느 하위의 무엇이었는지 모른다. 보고가 없던 때의 화면 초기화는 잃은 것이 없다.
+    const first = boundary();
+    for (const text of [report("state=waiting:id=a"), report("state=done")]) first.push(text);
+    expect(first.status.atRest()).toBe(false);
+    const fresh = boundary();
+    for (const text of ["\x1bc", report("state=done")]) fresh.push(text);
+    expect(fresh.status.atRest()).toBe(true);
   });
 
   it("상태 — 하위 blocked 는 루트 idle 이 덮지 않고, clear 로 그 하위가 지워진 뒤에야 루트로 돌아간다", () => {

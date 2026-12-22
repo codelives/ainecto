@@ -1,6 +1,7 @@
 import headless from "@xterm/headless";
 import { compute } from "../src/core/term/compute";
-import { isInputSight, trackScreenFlags } from "../src/core/term/screen";
+import { backgroundShown } from "../src/core/term/promptBox";
+import { isInputSight, isStatusSight, trackScreenFlags } from "../src/core/term/screen";
 import {
   AUTO_MODE, CLAUDE_PROMPT, CODEX_BLANK, DESIGNATED, SUGGESTION, WORKING_MODE, WORKING_PROMPT, claudeDone, claudeIdle, claudeRule, claudeWorking,
   CODEX_NO_WARNINGS_1222, CODEX_PERSISTENT_1222, codexIdle, codexPersistent, codexRule, codexShortcuts, codexMax, codexUltra, MEASURED_1222, NO_STATUS_1222, NOTICE_ID, paint, PROBED, SPACED_TITLE_1222, teamRule, teammatesRule,
@@ -134,6 +135,33 @@ describe("전체 화면 입력란 판독(0.21.1 웹 보내기 03)", () => {
       "⏵⏵ auto mode on 1 shell", "⏵⏵ auto mode onward · 1 shell"]) {
       expect(await claude(claudeIdle(mode)), mode).toBe("unknown");
     }
+  });
+
+  it("뒤에서 도는 일(저절로 닫기 · 검토 P0-1) — 입력칸은 빈칸이어도 Claude 의 «N …» 항목·작업 목록, Codex 의 하위 에이전트 흔적(80칸에서 접힌 것까지)은 보인다", async () => {
+    const shown = async (cols: number, rows: number, output: string): Promise<boolean> => {
+      const terminal = new headless.Terminal({ cols, rows, allowProposedApi: true });
+      const flags = trackScreenFlags(terminal);
+      await new Promise<void>((resolve) => terminal.write(output, resolve));
+      const view = { terminal, flags };
+      expect(compute.inspectPrompt!(view)).toBe("blank");
+      const below: unknown = compute.inspectPrompt!(view, "status");
+      terminal.dispose();
+      if (!isStatusSight(below)) throw new Error("no status line");
+      return backgroundShown(below);
+    };
+    for (const [mode, expected] of [["⏵⏵ auto mode on (shift+tab to cycle)", false], ["⏵⏵ auto mode on (shift+tab to cycle) · ← for agents", false],
+      ["⏵⏵ auto mode on (shift+tab to cycle) · /tasks to see subagents", false], ["⏸ manual mode on", false],
+      ["⏵⏵ auto mode on · 1 shell · ↓ to manage", true], ["⏵⏵ auto mode on · 3 background tasks · ↓ to manage", true], ["⏸ manual mode on · 2 shells", true]] as const) {
+      expect(await shown(80, 24, claudeIdle(mode)), mode).toBe(expected);
+    }
+    expect(await shown(105, 90, claudeWorking()), "작업 목록").toBe(true);
+    // 12-23 실측(Claude 2.1.356) — 하위 에이전트가 돌면 모드 줄에 수가 없고 아래 목록만 있다.
+    expect(await shown(80, 24, paint(80, 24, { 17: claudeRule(80), 18: CLAUDE_PROMPT, 19: claudeRule(80), 20: "  /work · 10%", 21: "  ⏵⏵ auto mode on (shift+tab to cycle) · ↓ to manage",
+      22: "  ⏺ main", 23: "  ◯ general-purpose  Rivers essay, no tools                3s · ↑ 35.5k tokens" }, [18, 2]))).toBe(true);
+    // 12-23 실측(Codex 0.178.0) — 하위 에이전트를 띄운 적 있으면 상태 줄 끝에 «Main [default]».
+    expect(await shown(80, 24, codexIdle(80, 24, 19, ["  GPT low · /work · Start background sleep session"], 1))).toBe(false);
+    expect(await shown(110, 24, codexIdle(110, 24, 19, ["  GPT low · /work · Spawn river essay sub-agent · Main [default]"], 1))).toBe(true);
+    expect(await shown(80, 24, codexIdle(80, 24, 18, ["  GPT-6.2-Sol low · ~/project/workspace/codelive · Spawn river essay agent ·", "  Main [default]"], 1))).toBe(true);
   });
 
   it("12-19 실측 기본 권한 모드(manual) — 홀로·뒤 항목 있음은 빈칸 · 글이 들면 초안 · 순환 안내 없는 다른 모드 홀로와 plan·accept edits 는 판정 불가", async () => {

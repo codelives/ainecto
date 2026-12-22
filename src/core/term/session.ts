@@ -6,7 +6,7 @@ import type { SerializeAddon } from "@xterm/addon-serialize";
 import type { Terminal } from "@xterm/headless";
 import type { IPty } from "node-pty";
 import { defaultShellCommand, foregroundProcesses, planLaunch, type ForegroundProbe } from "../os/launch";
-import { agentInputResult, evaluateAgentInput, foregroundOf, encodeAgentData, reporterInFront, type ReporterIdentity, type Sight } from "./agentPaste";
+import { agentInputResult, commandsRunning, evaluateAgentInput, foregroundOf, encodeAgentData, reporterInFront, type ReporterIdentity, type Sight } from "./agentPaste";
 import { answerProblem, answerStep, type AnswerExpect, type AnswerStep } from "./askAnswer";
 import { compute as builtInCompute, type ComputeModule, type ComputeView, type ScreenModes } from "./compute";
 import { errorCode, inputCancelled, inputExpired, TermError } from "./errors";
@@ -18,7 +18,7 @@ import type { MailSetup } from "./mailLaunch";
 import { pointerSight, type NoticeHold, type NoticeOutcome, type Pointer, type PointerSight } from "./mailPointer";
 import { mailView, type MailView } from "./mailView";
 import { ProgramStatus, type AgentState } from "./programStatus";
-import { isAskSight, type AskSight } from "./promptBox";
+import { backgroundShown, isAskSight, type AskSight } from "./promptBox";
 import type { SessionRole } from "./caller";
 import type { SessionKind, SessionOwner, TermEvent } from "./protocol";
 import { toolInFront, toolOfExe, type TermAgentTool, type TermRulesInfo } from "./termRules";
@@ -184,6 +184,8 @@ export class TermSession {
   /** 그린 출력 덩어리의 누계 · 자동 안내가 줄에 세운 건수({@link noticeMark}). */
   private drawn = 0;
   private notices = 0;
+  /** 과제(07 넣기)가 줄에 세운 건수 — 사람의 입력이 아니다({@link handled}). */
+  private tasks = 0;
   /** 이 세션에 과제(07 넣기)를 한 번이라도 쓰기 시작했다 — 그 뒤의 과제는 살아 있는 작업자의 후속이라 빈칸에만 넣는다. */
   private tasked = false;
   /** 마지막 입력 쓰기 때의 {@link drawn} — 그 뒤에 그린 출력이 없으면 그 입력이 아직 화면에 없을 수 있다({@link blankInput}). */
@@ -653,6 +655,11 @@ export class TermSession {
     return this.queue.accepted() - this.notices;
   }
 
+  /** 사람이 넣은 입력의 누계(저절로 닫기) — 받은 입력 중 자동 안내도 과제도 아닌 것 모두. 무엇인지 가리지 않는다(붙은 터미널의 자동 응답·웹의 휠도 센다). */
+  handled(): number {
+    return this.others() - this.tasks;
+  }
+
   /** 앱이 자기 턴을 끝냈나 — 묻는 중이거나 상태를 모르면 거짓. 뒤에서 도는 하위 작업은 보지 않는다. */
   turnEnded(): boolean {
     const state = this.status.agentState();
@@ -660,11 +667,23 @@ export class TermSession {
   }
 
   /**
-   * 저절로 닫아도 될 만큼 조용하면 그때의 판, 아니면 undefined(autoClose) — 앱과 그 하위(서브에이전트)가 모두 쉬고 · 빈 입력칸이 확인되고 · 기다리는 입력이 없고 ·
-   * 붙은 터미널도 화면을 보는 쪽(웹·`term wait`)도 없다. 판이 달라졌으면 그 사이 상태나 입력이 움직였다.
+   * 저절로 닫아도 될 만큼 조용하면 그때의 판, 아니면 undefined(autoClose) — 앱과 그 하위(서브에이전트)가 모두 쉬고 · 빈 입력칸이 확인되고 · 그 아래에 뒤에서 도는 일이
+   * 보이지 않고 · 기다리는 입력이 없고 · 붙은 터미널도 화면을 보는 쪽(웹·`term wait`)도 없다. 판이 달라졌으면 그 사이 상태나 입력이 움직였다.
    */
   quietMark(): string | undefined {
-    return this.status.atRest() && this.watchers.size === 0 && this.noticeReady() ? `${this.status.revision()}:${this.trouble}:${this.queue.accepted()}` : undefined;
+    if (!this.status.atRest() || this.watchers.size > 0 || !this.noticeReady()) return undefined;
+    const below: unknown = this.compute().inspectPrompt?.(this.view(), "status");
+    return isStatusSight(below) && !backgroundShown(below) ? `${this.status.revision()}:${this.trouble}:${this.queue.accepted()}` : undefined;
+  }
+
+  /**
+   * 뒤에서 도는 명령이 없다고 확인되나(저절로 닫기) — 앱은 명령을 남긴 채 done 을 보고할 수 있다(Codex). 공용 백그라운드 서버에 붙는 실행은 명령이 이 세션의
+   * 자손이 아니라 모른다 — agy 는 늘 그렇고(`--no-server` 없음), Codex 는 우편 도구를 붙일 때만 `--no-daemon` 으로 떼어 놓는다(mailLaunch).
+   */
+  async commandsDone(): Promise<boolean> {
+    const { command, mail } = this.spec;
+    if (command?.[0] !== "claude" && !(mail && "server" in mail)) return false;
+    return !commandsRunning(await this.foreground(this.pty.pid), this.pty.pid);
   }
 
   /** 자동 안내를 지금 붙여도 될 만한가 — {@link noticeOpen} 에 더해 이 도구의 빈 입력칸이 확인된다. */
@@ -757,7 +776,8 @@ export class TermSession {
     const refused = this.contention(mark, false);
     if (refused) return Promise.reject(refused);
     const follow = this.tasked;
-    return this.submitAgentInput(line, origin, {
+    const before = this.queue.accepted();
+    const written = this.submitAgentInput(line, origin, {
       ...hold,
       check: () => {
         const late = this.contention(mark, true);
@@ -770,6 +790,8 @@ export class TermSession {
         hold.written();
       },
     });
+    this.tasks += this.queue.accepted() - before;
+    return written;
   }
 
   /**

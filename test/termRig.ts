@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import headless from "@xterm/headless";
@@ -335,14 +335,19 @@ export async function noticed(session: string, nth = 1): Promise<string> {
   return ids().at(-1)!;
 }
 
-/** 그 세션의 도구가 자기 우편 도구(실행 인자의 MCP 자식)를 한 번 부른다 — 결과 JSON 또는 오류 글. */
-export async function tool(session: string, args: object): Promise<any> {
+/** 그 세션의 도구가 자기 우편 도구(실행 인자의 MCP 자식)를 한 번 부른다 — 결과 JSON 또는 오류 글. own = 세션에 치지 않고 도구가 스스로(사람의 입력으로 세지 않는다). */
+export async function tool(session: string, args: object, own = false): Promise<any> {
   counter += 1;
   const out = join(rig.home, `tool-${counter}.json`);
   writeFileSync(`${out}.args`, JSON.stringify(args));
   await until(() => existsSync(agentFile(session, "tools")), `${session} mail tool listed`);
-  await ok("term", "send", session, "--", `@mcp ${out} ${out}.args`);
-  await ok("term", "key", session, "Enter");
+  if (own) {
+    writeFileSync(agentFile(session, "call.tmp"), `${out} ${out}.args`);
+    renameSync(agentFile(session, "call.tmp"), agentFile(session, "call"));
+  } else {
+    await ok("term", "send", session, "--", `@mcp ${out} ${out}.args`);
+    await ok("term", "key", session, "Enter");
+  }
   await until(() => existsSync(out), `${JSON.stringify(args).slice(0, 60)} tool in ${session}`);
   const { isError, content } = JSON.parse(readFileSync(out, "utf8")) as { isError?: boolean; content: [{ text: string }] };
   return isError ? content[0].text : JSON.parse(content[0].text);

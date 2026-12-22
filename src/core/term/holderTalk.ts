@@ -224,6 +224,21 @@ export function relays(caps: OuterCaps, op: string): boolean {
   return caps.talk[op] !== undefined && caps.outerTalk?.[op] !== undefined;
 }
 
+/**
+ * 남기기(worker-start.keepOpen · keep-open)를 이 조합에 어떻게 전하나 — send: 둘 다 안다 · needless: holder 가 작업자를 스스로 닫지 않아 전할 것이 없다 ·
+ * blocked: holder 는 닫는데 바깥이 남기기를 모른다(보내면 옛 바깥은 연결을 끊는다 — 만들었는지 모르는 오류가 된다). 보내지 않고 분명히 거절한다. 순수 함수.
+ */
+export function keepOpenRoute(caps: OuterCaps): "send" | "needless" | "blocked" {
+  const knows = (talk: Record<string, string[]> | undefined): boolean => talk?.["worker-start"]?.includes("keepOpen") === true && talk["keep-open"] !== undefined;
+  return !knows(caps.talk) ? "needless" : knows(caps.outerTalk) ? "send" : "blocked";
+}
+
+/** 남기기를 전하지 못해 거절하는 문구({@link keepOpenRoute} blocked). nothing 은 «무엇이 안 일어났나». */
+export function keepOpenBlocked(caps: OuterCaps, nothing: string): string {
+  return `The running term daemon (${caps.version}) is too old for --keep-open, and a worker closes by itself after it reports; nothing ${nothing}. `
+    + "Run `ainecto` again to update the daemon (open sessions stay), then try again.";
+}
+
 /** caps 답 → 바깥 기능. 모양이 틀리면 undefined. 순수 함수. */
 export function outerCaps(data: unknown): OuterCaps | undefined {
   if (!data || typeof data !== "object") return undefined;

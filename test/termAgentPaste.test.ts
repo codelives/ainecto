@@ -1,4 +1,4 @@
-import { AGENT_PASTE_CLOSE, AGENT_PASTE_OPEN, encodeAgentData, evaluateAgentInput, foregroundOf, reporterInFront, type AgentInputFacts, type Sight } from "../src/core/term/agentPaste";
+import { AGENT_PASTE_CLOSE, AGENT_PASTE_OPEN, commandsRunning, encodeAgentData, evaluateAgentInput, foregroundOf, reporterInFront, type AgentInputFacts, type Sight } from "../src/core/term/agentPaste";
 import { pasteBytes } from "../src/core/term/keys";
 import { parseDarwinProcesses, parseLinuxStat, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
 
@@ -46,6 +46,23 @@ describe("한 줄 만들기(05b 전송)", () => {
     const bytes = pasteBytes(line, true);
     expect(bytes).toBe(`\x1b[200~${line}\x1b[201~`);
     expect(bytes.split("\x1b[201~")).toHaveLength(2);
+  });
+});
+
+describe("뒤에서 도는 명령(저절로 닫기 · 검토 P0-1)", () => {
+  const T = 200;
+  /** 12-23 실측 — 도구 200 이 PTY 자식. 우편 도구·caffeinate 는 도구의 그룹, Codex 의 MCP 서버·code-mode-host 는 자기 그룹이지만 모두 이 터미널에 남는다. */
+  const resident = [proc(T, { ppid: 1, exe: "codex" }), proc(201, { ppid: T, pgid: T, exe: "node" }), proc(202, { ppid: T, exe: "node_repl" }), proc(203, { ppid: T, exe: "codex-code-mode-host" })];
+  const running = (...more: TtyProcess[]): boolean => commandsRunning({ ok: true, rows: [...resident, ...more] }, T);
+
+  it("늘 떠 있는 자식만 있으면 없다 · 이 터미널을 떠난 자손(새 세션 · 자기 PTY · 손자)이 있으면 돈다 · 남의 프로세스는 보지 않는다 · 못 보면 돈다고 본다", () => {
+    expect(running()).toBe(false);
+    expect(running(proc(300, { ppid: T, tpgid: 0, exe: "sleep" })), "새 세션").toBe(true);
+    expect(running(proc(300, { ppid: T, tpgid: -1, exe: "sleep" })), "Linux 의 터미널 없음").toBe(true);
+    expect(running(proc(300, { ppid: 203, tpgid: 300, exe: "zsh" })), "자기 PTY 의 손자").toBe(true);
+    expect(running(proc(300, { ppid: 1, tpgid: 0, exe: "sleep" })), "이 세션의 자손이 아니다").toBe(false);
+    expect(commandsRunning({ ok: false, reason: "ps failed" }, T)).toBe(true);
+    expect(commandsRunning({ ok: true, rows: [] }, T)).toBe(true);
   });
 });
 

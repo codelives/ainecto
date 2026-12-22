@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agyMainReady, delegationRefusal, HOLDER_TALK, holderCaps, OUTER_TALK, outdatedHolder, outerWorkerMarks, supportsRulesIntent, supportsWorkerV1, supportsWorkerV2, type HolderCaps,
+import { agyMainReady, delegationRefusal, HOLDER_TALK, holderCaps, keepOpenRoute, OUTER_TALK, outdatedHolder, outerWorkerMarks, supportsRulesIntent, supportsWorkerV1, supportsWorkerV2, type HolderCaps,
   type OuterCaps } from "../src/core/term/holderTalk";
 import { parseClientMessage } from "../src/core/term/protocol";
 
@@ -119,6 +119,16 @@ describe("07 작업자 기능 판정 — 바깥 표지와 실제 holder 말이 �
       expect({ side, worker: supportsWorkerV2({ ...full, [side]: old }) }).toEqual({ side, worker: true });
     }
     expect(supportsWorkerV2({ ...full, talk: without("worker-start", "after") })).toBe(false);
+  });
+
+  it("남기기의 길(검토 P0-4) — 둘 다 알면 보낸다 · 스스로 닫지 않는 옛 holder 면 필요 없다 · holder 는 닫는데 바깥이 칸이나 op 를 모르면 막는다", () => {
+    expect(keepOpenRoute(full)).toBe("send");
+    for (const old of [without("worker-start", "keepOpen"), without("keep-open")]) {
+      expect(keepOpenRoute({ ...full, talk: old })).toBe("needless");
+      expect(keepOpenRoute({ ...full, talk: old, outerTalk: old })).toBe("needless");
+      expect(keepOpenRoute({ ...full, outerTalk: old })).toBe("blocked");
+    }
+    expect(keepOpenRoute({ ...full, outerTalk: undefined })).toBe("blocked");
   });
 
   it("rules-new.intent(총괄 웹·resume «5.1») — 양쪽 말에 있어야 새 요청 · ★한쪽에서 intent 만 빠지면 07·workerV2 은 그대로", () => {

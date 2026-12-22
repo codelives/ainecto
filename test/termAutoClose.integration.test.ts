@@ -1,10 +1,15 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import { openTermClient } from "../src/core/term/client";
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { daemonCaps, openTermClient } from "../src/core/term/client";
 import { termPaths } from "../src/core/term/paths";
 import { buildWorkerInput } from "../src/core/term/termRules";
 import {
-  agentFile, attachInPty, call, coordinator, firstArgs, inside, json, LONG, noticed, ok, pastes, rig, sessions, sleep, tool, until, useAgentRig, useTermRig, VERIFIED,
+  agentFile, attachInPty, call, coordinator, daemonPids, firstArgs, holderPids, inside, json, LONG, noticed, ok, pastes, rig, ROOT, sessions, sleep, tool, TSX, until,
+  useAgentRig, useTermRig, VERIFIED,
 } from "./termRig";
 
 /**
@@ -36,7 +41,7 @@ async function hire(lead: string, name: string, extra: object = {}): Promise<Wor
 }
 
 const report = async ({ name, attemptId }: Worker): Promise<void> => {
-  expect(await tool(name, { action: "send", seq: 1, type: "done", attemptId, outcome: "succeeded", result: `${name} 결과`, evidence: "근거" })).toMatchObject({ status: "stored" });
+  expect(await tool(name, { action: "send", seq: 1, type: "done", attemptId, outcome: "succeeded", result: `${name} 결과`, evidence: "근거" }, true)).toMatchObject({ status: "stored" });
 };
 
 /** 총괄이 온 우편을 모두 읽고 확인한다. */
@@ -148,6 +153,33 @@ describe.runIf(VERIFIED)("끝난 작업자 저절로 닫기 — 닫지 않는 �
     viewer.pty.kill();
   }, LONG * 3);
 
+  it("뒤에서 명령이 도는데 루트만 done 이면 남고 그 명령이 끝나면 닫힌다(검토 P0-1) · 보고 전에 사람이 친 작업자는 지웠어도 남는다(P0-3) — 견줄 작업자는 닫힌다", async () => {
+    const lead = await coordinator();
+    mode("shell", "shell");
+    const [ctl, shell, early] = [await hire(lead, "ctl"), await hire(lead, "shell"), await hire(lead, "early")];
+    await ok("term", "send", "early", "--", "이것도 봐 줘");
+    await ok("term", "key", "early", "ctrl-u");
+    for (const worker of [shell, early, ctl]) await report(worker);
+    expect((await sessions() as unknown as { name: string; agentState: string }[]).find((row) => row.name === "shell")?.agentState).toBe("done");
+    await handleAll();
+    await closed("ctl");
+    await sleep(QUIET_MS);
+    expect(await names()).toEqual(["early", "keep", "lead", "shell"]);
+    mode("shell", "");
+    await closed("shell");
+    await sleep(QUIET_MS);
+    expect(await names()).toEqual(["early", "keep", "lead"]);
+
+    // 후속 일을 받으면 새 시도다 — 그 시도에서 사람이 치지 않았으면 닫힌다.
+    const next = await call("lead", { op: "worker-continue", taskId: early.taskId, attemptId: early.attemptId, brief: "이어서" });
+    expect(next).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
+    if (!next.ok) return;
+    expect(await tool("early", { action: "send", seq: 2, type: "done", attemptId: next.data.attemptId, outcome: "succeeded", result: "끝", evidence: "근거" }, true))
+      .toMatchObject({ status: "stored" });
+    await handleAll();
+    await closed("early");
+  }, LONG * 2);
+
   it("총괄이 결과를 확인하기 전 · 확인했어도 총괄의 턴이 끝나기 전에는 남는다 — 턴이 끝나면 닫힌다", async () => {
     const lead = await coordinator();
     const w = await hire(lead, "w");
@@ -165,5 +197,39 @@ describe.runIf(VERIFIED)("끝난 작업자 저절로 닫기 — 닫지 않는 �
     expect(await names(), "총괄이 일하는 중").toContain("w");
     mode("lead", "");
     await closed("w");
+  }, LONG * 2);
+});
+
+describe.runIf(VERIFIED)("끝난 작업자 저절로 닫기 — 옛 바깥 데몬(검토 P0-4)", () => {
+  /** 0.24.0 — 자동 닫기를 모르는 실제 구 코드. */
+  const OLD_COMMIT = "3ff1450";
+  let oldRoot = "";
+
+  beforeAll(async () => {
+    oldRoot = await mkdtemp(join(tmpdir(), "aterm-autoclose-old-"));
+    execFileSync("/bin/sh", ["-c", `git -C "${ROOT}" archive ${OLD_COMMIT} | tar -x -C "${oldRoot}"`]);
+    symlinkSync(join(ROOT, "node_modules"), join(oldRoot, "node_modules"));
+  });
+
+  afterAll(async () => {
+    if (oldRoot) await rm(oldRoot, { recursive: true, force: true });
+  });
+
+  it("새 holder + 옛 바깥 — --keep-open 은 만들기 전에 거절하고 keep-open 도 «그대로 둔다»고 하지 않는다 · 남기기 없는 위임은 그대로", async () => {
+    const lead = await coordinator();
+    const holder = holderPids();
+    // 총괄의 우편 도구(새 코드)도 끝낸다 — 바깥이 끊기면 새 바깥을 먼저 다시 띄워 옛 조합이 되지 않는다.
+    const mine = execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").filter((line) => line.includes(rig.marker) && line.includes("term mail bridge"));
+    for (const pid of [...mine.map((line) => Number.parseInt(line, 10)), ...daemonPids()]) process.kill(pid, "SIGKILL");
+    await until(() => daemonPids().length === 0, "new outer gone");
+    execFileSync(process.execPath, ["--import", TSX, `--conditions=${rig.marker}`, join(oldRoot, "src/bin/ainecto.ts"), "term", "ls"], { env: rig.env });
+    const found = await daemonCaps(termPaths(rig.home));
+    expect(found.daemon && found.caps && { holder: found.caps.talk["keep-open"] !== undefined, outer: found.caps.outerTalk?.["keep-open"] !== undefined }).toEqual({ holder: true, outer: false });
+    expect(holderPids()).toEqual(holder);
+    const start = (...extra: string[]) => inside("lead", ["term", "new", "w", "--parent", lead, "--task", randomUUID(), ...extra, "--", "codex"], "일");
+    expect(await start("--keep-open")).toMatchObject({ code: 1, err: { error: { code: "TERM_MAIL_UNSUPPORTED", message: expect.stringContaining("--keep-open") } } });
+    expect(await names()).toEqual(["keep", "lead"]);
+    expect(await start()).toMatchObject({ code: 0, out: { data: { dispatch: { state: "submitted" } } } });
+    expect(await json("term", "keep-open", "w")).toMatchObject({ ok: false, error: { code: "TERM_MAIL_UNSUPPORTED" } });
   }, LONG * 2);
 });

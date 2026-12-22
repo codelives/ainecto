@@ -8,7 +8,9 @@ import { FULL_TERMINAL_RESET } from "../../core/term/screen";
 import { noSession, TermError } from "../../core/term/errors";
 import { KEY_NAMES } from "../../core/term/keys";
 import { isUuid, termPaths, type TermPaths } from "../../core/term/paths";
-import { agyMainReady, delegationRefusal, outdatedHolder, outdatedHolderText, relays, supportsRulesIntent, supportsWorkerV2 } from "../../core/term/holderTalk";
+import {
+  agyMainReady, delegationRefusal, keepOpenBlocked, keepOpenRoute, outdatedHolder, outdatedHolderText, supportsRulesIntent, supportsWorkerV2,
+} from "../../core/term/holderTalk";
 import { listedSessions, type TermRequestBody } from "../../core/term/protocol";
 import { checkWorkerBrief, renderTermRules, TERM_RULES_VERSION } from "../../core/term/termRules";
 import { lookupTarget } from "../../core/term/target";
@@ -108,7 +110,9 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       const ref = singleName(splitArgs(rest, {}).positionals, "term keep-open <uuid|name>");
       const target = await lookupTarget(paths, ref);
       const found = await daemonCaps(paths);
-      if (found.daemon && !(found.caps && relays(found.caps, "keep-open"))) {
+      const caps = found.daemon ? found.caps : undefined;
+      if (caps && keepOpenRoute(caps) === "blocked") throw new TermError("TERM_MAIL_UNSUPPORTED", keepOpenBlocked(caps, "was changed"));
+      if (found.daemon && !(caps && keepOpenRoute(caps) === "send")) {
         throw new TermError("TERM_BAD_REQUEST", "The running term service does not close workers on its own, so there is nothing to keep open; nothing was changed.");
       }
       const data = await onSession(paths, ref, { op: "keep-open", ...target });
@@ -226,12 +230,13 @@ async function newWorker(paths: TermPaths, request: { name: string; kind: Extrac
       if (kind.model !== undefined && ![caps.talk, caps.outerTalk].every((talk) => talk?.["worker-start"]?.includes("model"))) {
         throw new TermError("TERM_MAIL_UNSUPPORTED", delegationRefusal(caps, "was started", CLI_VERSION));
       }
+      const keep = kind.keepOpen ? keepOpenRoute(caps) : undefined;
+      if (keep === "blocked") throw new TermError("TERM_MAIL_UNSUPPORTED", keepOpenBlocked(caps, "was started"));
       return { op: "worker-start", holder: caps.holder, parentInstance: kind.parent, taskId: kind.task, name: request.name, tool: kind.tool, brief,
         ...(typeof request.cwd === "string" ? { cwd: resolve(request.cwd) } : {}), ...(request.project ? { project: request.project } : {}),
         ...(kind.after !== undefined ? { after: kind.after } : {}), ...request.tty,
         ...(kind.model !== undefined ? { model: kind.model } : {}), ...(kind.effort !== undefined ? { effort: kind.effort } : {}),
-        // 이 칸을 모르는 holder 는 작업자를 스스로 닫지 않는다 — 싣지 않아도 남는다.
-        ...(kind.keepOpen && caps.talk["worker-start"]?.includes("keepOpen") ? { keepOpen: true as const } : {}) };
+        ...(keep === "send" ? { keepOpen: true as const } : {}) };
     });
   } catch (error) {
     if (error instanceof TermError && resultUnknown(error.code)) {

@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
-import { hintOnly, MIXED, titledRule, uniformStyle, type CellStyle, type InputBox, type PromptScreen, type PromptState, type StyledScreen } from "./screen";
+import {
+  hintOnly, MIXED, titledRule, uniformStyle, type CellStyle, type InputBox, type PromptScreen, type PromptState, type StatusSight, type StyledScreen,
+} from "./screen";
 
 /**
  * 대체 화면(전체 화면) 입력란 판독(0.21.1 · 설계 _workspace/astra-fullscreen-reader-design.md «4»·«6» 1) — Claude·Codex 가 대체 화면에 그린
@@ -20,6 +22,8 @@ const FORMS = {
     cycle: "(shift+tab to cycle)",
     /** 모드 줄의 « · » 뒤 항목은 내용을 보지 않는다(Ryan 12-19 «앞부분만 보기» — Claude 가 판마다 항목을 바꾼다: `N shell(s)`·`← for agents`…). */
     separator: " · ",
+    /** 그 항목 중 뒤에서 도는 것의 수 — `1 shell`·`3 background tasks`. 무엇의 수인지는 보지 않는다(판마다 낱말이 다르다). */
+    running: /^\d+ /,
     /** 하단 작업 목록의 줄머리. */
     tasks: ["⏺", "◯"],
     /** 완성 목록(12-18 탐침 실측) — `/` 목록의 선택 행은 들여쓴 화살표, `@` 목록은 입력란 바로 위 네 칸 들여쓴 `+`(파일)·`*`(에이전트)·`◇`(MCP 자료 · 12-22 실측). */
@@ -61,6 +65,8 @@ const FORMS = {
      * ★경고가 없으면 글이 든 줄에도 이것만 남아 완성 목록이 덮은 화면과 같다 — {@link codexFooter} 의 bare.
      */
     context: /^\d+% context left(?: · |$)/,
+    /** 하위 에이전트를 띄운 뒤 상태 줄 끝에 붙는 지금 대화의 이름(12-23 실측 0.178.0 — 그 에이전트가 끝나도 남는다. 폭이 모자라면 다음 줄로 접힌다). */
+    agents: /(?:^| · )Main \[[^\]]+\]$/,
     /**
      * 추론 단계 persistent 의 표시 — 마지막 줄 오른쪽 맨 앞(12-22 실측 0.178.0 · Ryan 컨펌 두 모양). 시간(묶음 1 — `4s`·`3m 05s`·`1h 00m 00s`)은 턴이 도는
      * 동안에만 붙고 쉬는 중에는 없다(녹화·소스 확인). 같은 자리의 `∞ Sleeping`·`Pursuing goal` 은 받지 않는다.
@@ -315,6 +321,18 @@ function claudeFooter(screen: StyledScreen, from: number, rows: number): boolean
     if (!FORMS.claude.tasks.some((head) => text.startsWith(head)) || hidden(screen, row)) return false;
   }
   return true;
+}
+
+/**
+ * 입력칸 아래에 뒤에서 도는 일이 보이나(저절로 닫기) — Claude 는 모드 줄의 «N …» 항목이나 그 아래 작업 목록, Codex 는 하위 에이전트를 띄운 흔적. Codex 는 하위
+ * 에이전트를 상태 보고(OSC 7501)에도 프로세스에도 남기지 않아 끝났는지 알 수 없다. 뒤에서 도는 명령은 프로세스로 본다(agentPaste.commandsRunning).
+ */
+export function backgroundShown({ tool, lines }: StatusSight): boolean {
+  const rows = lines.map((line) => line.trim()).filter((line) => line !== "");
+  if (tool === "codex") return FORMS.codex.agents.test(rows.slice(0, -1).join(" "));
+  const mode = rows.findIndex(modeLine);
+  return tool === "claude" && mode >= 0
+    && (mode < rows.length - 1 || rows[mode]!.split(FORMS.claude.separator).some((item) => FORMS.claude.running.test(item)));
 }
 
 function modeLine(text: string): boolean {

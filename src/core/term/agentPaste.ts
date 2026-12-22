@@ -78,6 +78,18 @@ function descends(table: ReadonlyMap<number, { ppid: number }>, pid: number, roo
   return false;
 }
 
+/**
+ * 이 세션에서 띄운 명령이 아직 도는가(저절로 닫기) — PTY 자식의 자손 중 이 터미널을 떠난 것(전경 그룹이 PTY 와 다르다)이 하나라도 있으면 참. 관찰하지 못했으면
+ * 모르는 것이라 참이다. 12-23 실측(Claude 2.1.356 · Codex 0.178.0): 둘 다 명령을 새 세션으로 띄우고(tpgid 0 · Codex 의 tty 명령은 자기 PTY), 늘 떠 있는
+ * 우편 도구·MCP 서버·caffeinate 는 이 터미널에 남는다. 순수 함수.
+ */
+export function commandsRunning(probe: ForegroundProbe, ptyPid: number): boolean {
+  if (!probe.ok) return true;
+  const table = new Map(probe.rows.map((row) => [row.pid, row]));
+  const pty = table.get(ptyPid);
+  return pty === undefined || probe.rows.some((row) => row.tpgid !== pty.tpgid && descends(table, row.pid, ptyPid));
+}
+
 export interface AgentInputFacts {
   /**
    * 보고한 도구의 신원 — 루트 보고가 새로 시작될 때(보고 세대의 시작) 한 번 본 전경 그룹(판정은 그 우두머리). 같은 세대 안의 상태 변화로는 다시 정하지 않는다.

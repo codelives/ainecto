@@ -54,6 +54,7 @@ if (server) {
  * 변형은 $HOME/agent-<세션>.mode 의 낱말들(그때그때 읽는다) — stuck: 붙인 줄의 Enter 를 무시 · ask: 붙이면 0.9초 동안 blocked · working: 제출 뒤 working 에 머묾 ·
  * lag: 받은 입력을 2초 늦게 그린다(그 순간의 칸 그대로 — 화면 반영이 늦은 앱) · quiet: 칸이 바뀌지 않는 키에는 아무것도 출력하지 않는다.
  * turn: 제출 뒤 이 낱말이 지워질 때까지 working · child: 제출 뒤 루트는 idle 이지만 하위 하나가 이 낱말이 지워질 때까지 working.
+ * shell: 제출 뒤 루트는 done 이지만 이 낱말이 지워질 때까지 뒤에서 명령 하나가 돈다(실측 Codex 0.178.0 — 새 세션으로 띄우고, 상태 보고 없이, 끝나면 화면만 다시 그린다).
  * full: 대체 화면에 경고 0개 Codex 처럼 그린다(상태 줄 · 마지막 줄은 빈칸이면 단축키 안내, 글이 들면 빈 줄) · list: full 에서 글이 들면 위 선 바로 위에 완성 목록을 그린다.
  * 칸 속 줄바꿈은 다음 줄로(두 칸 들여) 그린다.
  */
@@ -88,6 +89,23 @@ function draw() {
   else process.stdout.write(frame);
 }
 
+/** 우편 도구를 한 번 부르고 결과를 파일에 쓴다. */
+async function useTool(out, input) {
+  const message = await request("tools/call", { name: "mail_exchange", arguments: JSON.parse(readFileSync(input, "utf8")) });
+  writeFileSync(`${out}.tmp`, JSON.stringify(message.result));
+  renameSync(`${out}.tmp`, out);
+}
+
+// 도구가 스스로 부르는 자리 — $HOME/agent-<세션>.call 의 `<결과 파일> <인자 파일>`. PTY 에 치지 않으므로 사람의 입력이 아니다.
+setInterval(() => {
+  try {
+    renameSync(file("call"), file("calling"));
+  } catch {
+    return;
+  }
+  void useTool(...readFileSync(file("calling"), "utf8").split(" "));
+}, 50);
+
 process.stdin.setRawMode(true);
 process.stdout.write("\x1b[?2004h");
 process.stdout.on("resize", draw);
@@ -118,6 +136,11 @@ process.stdin.on("data", (chunk) => {
   draw();
   if (paste) {
     report("working");
+    if (has("shell")) {
+      spawn("/bin/sh", ["-c", `while grep -qw shell '${file("mode")}'; do sleep 0.05; done`], { detached: true, stdio: "ignore" }).on("exit", draw);
+      report("done");
+      return;
+    }
     const word = ["turn", "child"].find(has);
     if (word) {
       if (word === "child") report("working:id=helper"), report("idle");
@@ -130,13 +153,7 @@ process.stdin.on("data", (chunk) => {
     return;
   }
   const tool = /^@mcp (\S+) (\S+)$/.exec(line);
-  if (tool) {
-    void request("tools/call", { name: "mail_exchange", arguments: JSON.parse(readFileSync(tool[2], "utf8")) }).then((message) => {
-      writeFileSync(`${tool[1]}.tmp`, JSON.stringify(message.result));
-      renameSync(`${tool[1]}.tmp`, tool[1]);
-    });
-    return;
-  }
+  if (tool) return void useTool(tool[1], tool[2]);
   try {
     execFileSync("/bin/sh", ["-c", line], { stdio: "ignore" });
   } catch {
