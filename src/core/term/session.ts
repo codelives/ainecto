@@ -11,7 +11,7 @@ import { answerProblem, answerStep, type AnswerExpect, type AnswerStep } from ".
 import { compute as builtInCompute, type ComputeModule, type ComputeView, type ScreenModes } from "./compute";
 import { errorCode, inputCancelled, inputExpired, TermError } from "./errors";
 import { InputQueue, type UserInput } from "./inputQueue";
-import { pasteBytes } from "./keys";
+import { carriesText, pasteBytes } from "./keys";
 import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_REFLECT_WAIT_MS } from "./limits";
 import { Mailbox, type InsertResult } from "./mailbox";
 import type { MailSetup } from "./mailLaunch";
@@ -188,6 +188,8 @@ export class TermSession {
   private tasked = false;
   /** 마지막 입력 쓰기 때의 {@link drawn} — 그 뒤에 그린 출력이 없으면 그 입력이 아직 화면에 없을 수 있다({@link blankInput}). */
   private typedAt = -1;
+  /** 그 뒤에 그린 출력이 아직 없는 입력 쓰기에 글이 들었나({@link carriesText}) — 글 없는 키뿐이면 앱이 아무것도 그리지 않는 것이 정상일 수 있다. */
+  private textPending = false;
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
   private readonly headlessAnswers: boolean[] = [];
   private exited = false;
@@ -653,11 +655,12 @@ export class TermSession {
   }
 
   /**
-   * 이 도구의 입력칸이 비었다고 확인되나 — 마지막 입력 쓰기 뒤에 그린 출력이 있어야 한다. 앱이 친 글을 늦게 그리면 화면의 빈칸은 증거가 아니다
-   * (그 사이엔 붙이지 않고, 앱이 다시 그리면 그때 다시 본다).
+   * 이 도구의 입력칸이 비었다고 확인되나 — 친 글이 있으면 그 쓰기 뒤에 그린 출력이 있어야 한다. 앱이 친 글을 늦게 그리면 화면의 빈칸은 증거가 아니다
+   * (그 사이엔 붙이지 않고, 앱이 다시 그리면 그때 다시 본다). 글 없는 키(Ctrl+U·화살표·Esc)뿐이면 출력이 없어도 빈칸이다 — 앱이 다시 그리지 않아 밤새
+   * 막히지 않게. 쓰기 직전 판정은 입력 실행자의 반영 대기(마지막 쓰기 + INPUT_REFLECT_WAIT_MS) 뒤라, 남는 틈은 그보다 늦게 그리는 이전 입력 불러오기(↑)·자동 채움(Tab)뿐이다.
    */
   private blankInput(): boolean {
-    return this.drawn > this.typedAt && this.inputSight()?.state === "blank";
+    return (this.drawn > this.typedAt || !this.textPending) && this.inputSight()?.state === "blank";
   }
 
   /**
@@ -968,7 +971,10 @@ export class TermSession {
   /** PTY 에 쓰는 곳은 여기 하나 — 입력 실행자와 터미널 응답(input=false: 앱의 질의에 대한 답 — 입력칸을 바꾸지 않는다)만 부른다. */
   private writePty(data: string | Buffer, input = true): void {
     if (data.includes("\r") || data.includes("\n")) this.enters += 1;
-    if (input) this.typedAt = this.drawn;
+    if (input) {
+      this.textPending = carriesText(data) || (this.textPending && this.drawn === this.typedAt);
+      this.typedAt = this.drawn;
+    }
     if (!this.exited) {
       this.pty.write(data);
     }

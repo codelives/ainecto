@@ -159,32 +159,32 @@ const PROMPT_HINTS: ReadonlyMap<string, CellStyle> = new Map<string, CellStyle>(
 const RULE_LINE = /^─+$/;
 
 /**
- * 입력칸 판정 — 커서 줄을 감싼 위아래 `─` 가로줄 사이가 입력칸, 그 첫 줄의 첫 글자가 지원 프롬프트여야 한다(아니면 판정 불가 — 메뉴·대화상자가 덮은 화면).
+ * 입력칸 판정 — 커서 줄을 감싼 위아래 `─` 가로줄 사이가 입력칸, 그 첫 줄의 첫 칸이 지원 프롬프트여야 한다(아니면 판정 불가 — 메뉴·대화상자가 덮은 화면).
+ * ★경계선은 첫 칸부터 화면 폭을 채운 줄만이다 — 초안에 붙여 넣은 선·프롬프트는 앱이 들여 그려 첫 칸에 오지 않는다(재검토 P0 3).
  * 빈칸 = 보이는 커서가 프롬프트 한 칸 뒤(입력 시작점)에 있고, 그 뒤 글은 없거나 «그 앱의» 자리 안내 속성 하나로 줄 끝까지, 다른 입력 줄은 모두 빈 줄.
  * ★색만으로 통과하지 않는다 — 커서가 옮겨 간 회색 글·공백·여러 줄·흐린 화살표·붙여넣기 표지·다른 앱의 안내 색은 모두 초안이다.
  * 숨은 커서·대체 화면·가로줄을 못 찾음은 판정 불가.
  */
-export function promptState(screen: StyledScreen, alternate: boolean): PromptState {
-  return alternate ? "unknown" : (promptBox(screen)?.state ?? "unknown");
+export function promptState(screen: StyledScreen, cols: number, alternate: boolean): PromptState {
+  return alternate ? "unknown" : (promptBox(screen, cols)?.state ?? "unknown");
 }
 
 /** 일반 화면의 입력칸 — {@link promptState} 의 판정과 그 칸의 자리·도구. 판정 불가면 undefined. */
-export function promptBox(screen: StyledScreen): (InputBox & { state: "blank" | "draft"; tool: "claude" | "codex" }) | undefined {
+export function promptBox(screen: StyledScreen, cols: number): (InputBox & { state: "blank" | "draft"; tool: "claude" | "codex" }) | undefined {
   const { lines, cursor } = screen;
   if (cursor === undefined) return undefined;
-  const isRule = (row: number): boolean => RULE_LINE.test((lines[row] ?? "").trim());
+  const isRule = (row: number): boolean => lines[row]?.length === cols && RULE_LINE.test(lines[row]!);
   let top = cursor.row - 1;
   while (top >= 0 && !isRule(top)) top -= 1;
   let bottom = cursor.row + 1;
   while (bottom < lines.length && !isRule(bottom)) bottom += 1;
   if (top < 0 || bottom >= lines.length) return undefined;
   const first = lines[top + 1] ?? "";
-  const at = first.search(/\S/);
-  const hint = at >= 0 ? PROMPT_HINTS.get(first.charAt(at)) : undefined;
+  const hint = PROMPT_HINTS.get(first.charAt(0));
   if (hint === undefined) return undefined;
-  const start = at + 2;
-  const box = { top, bottom, start, tool: first.charAt(at) === "❯" ? "claude" as const : "codex" as const };
-  if (cursor.row !== top + 1 || cursor.col !== start || first.slice(at + 1, start).trim() !== "") return { ...box, state: "draft" };
+  const start = 2;
+  const box = { top, bottom, start, tool: first.charAt(0) === "❯" ? "claude" as const : "codex" as const };
+  if (cursor.row !== top + 1 || cursor.col !== start || first.slice(1, start).trim() !== "") return { ...box, state: "draft" };
   for (let row = top + 2; row < bottom; row += 1) {
     if (lines[row] !== "") return { ...box, state: "draft" };
   }

@@ -209,6 +209,15 @@ function singleByte(base: string, ctrl: boolean, shift: boolean): string | undef
   return !ctrl && !shift && plain !== undefined && plain.length === 1 ? plain : undefined;
 }
 
+/**
+ * 이 입력이 입력칸에 글을 넣을 수 있나 — 제어 글자(Ctrl 키·Enter·Esc·백스페이스)와 온전한 CSI·SS3 시퀀스(화살표·포커스·빈 붙여넣기)만이면 아니다.
+ * 모르는 모양(끊긴 시퀀스·Alt+글자 등)은 글로 본다. 순수 함수.
+ */
+export function carriesText(data: string | Buffer): boolean {
+  const text = typeof data === "string" ? data : data.toString("latin1");
+  return /[^\x00-\x1f\x7f]/.test(text.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|O[ -~])/g, ""));
+}
+
 /** 앱이 bracketed paste(`CSI ? 2004 h`)를 켰을 때만 감싼다(설계 2-2). */
 export function pasteBytes(text: string, bracketedPasteMode: boolean): string {
   return bracketedPasteMode ? `\x1b[200~${text}\x1b[201~` : text;

@@ -52,7 +52,8 @@ if (server) {
 /**
  * 입력칸 — 두 가로줄 사이 `❯ `(Codex 는 `› `)와 친 글, 커서는 글 끝. 화면 폭에서 접고 이어진 줄은 두 칸 들인다. Ctrl-U 는 칸을 비우고 백스페이스는 한 글자 지운다.
  * 변형은 $HOME/agent-<세션>.mode 의 낱말들(그때그때 읽는다) — stuck: 붙인 줄의 Enter 를 무시 · ask: 붙이면 0.9초 동안 blocked · working: 제출 뒤 working 에 머묾 ·
- * lag: 받은 입력을 2초 늦게 그린다(그 순간의 칸 그대로 — 화면 반영이 늦은 앱).
+ * lag: 받은 입력을 2초 늦게 그린다(그 순간의 칸 그대로 — 화면 반영이 늦은 앱) · quiet: 칸이 바뀌지 않는 키에는 아무것도 출력하지 않는다.
+ * 칸 속 줄바꿈은 다음 줄로(두 칸 들여) 그린다.
  */
 const LAG_MS = 2000;
 const mark = args.some((arg) => arg.startsWith("mcp_servers.")) ? "›" : "❯";
@@ -70,8 +71,10 @@ function draw() {
   const cols = process.stdout.columns ?? 80;
   const width = cols - 3;
   const rows = [];
-  const shown = [...typed];
-  do rows.push(shown.splice(0, width).join("")); while (shown.length > 0);
+  for (const line of typed.split(/[\r\n]/)) {
+    const shown = [...line];
+    do rows.push(shown.splice(0, width).join("")); while (shown.length > 0);
+  }
   const rule = "─".repeat(cols);
   const body = rows.map((row, index) => `${index === 0 ? `${mark} ` : "  "}${row}`);
   const frame = `\x1b[H\x1b[2J${[rule, ...body, rule].join("\r\n")}\x1b[${rows.length + 1};${rows.at(-1).length + 3}H`;
@@ -87,10 +90,12 @@ process.stdin.on("data", (chunk) => {
   appendFileSync(file("in"), text);
   const submit = text.endsWith("\r");
   if (text.includes("\x1b[200~")) pasted = true;
+  const before = typed;
   for (const char of text.replace(/\x1b\[20[01]~/g, "").replace(/\r$/, "")) {
     typed = char === "\x15" ? "" : char === "\x7f" ? typed.slice(0, -1) : typed + char;
   }
   if (typed === "" && !submit) pasted = false;
+  if (!submit && typed === before && has("quiet")) return;
   if (!submit || (pasted && has("stuck"))) {
     draw();
     if (pasted && !submit && has("ask")) {

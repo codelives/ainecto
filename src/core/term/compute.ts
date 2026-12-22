@@ -108,11 +108,11 @@ function inspectPrompt(view: ComputeView, detail: "input"): PromptState | InputS
 function inspectPrompt(view: ComputeView, detail?: "ask" | "input"): PromptState | AskSight | InputSight {
   const screen = styledScreen(view.terminal.buffer.active, view.terminal.rows, { scrollback: false }, view.flags.cursorVisible);
   if (detail === "input") {
-    const box = alternate(view) ? fullScreenBox(screen, view.terminal.cols, view.terminal.rows) : promptBox(screen);
+    const box = alternate(view) ? fullScreenBox(screen, view.terminal.cols, view.terminal.rows) : promptBox(screen, view.terminal.cols);
     if (!box) return agyInput(screen) ?? "unknown";
     return { kind: "input", tool: box.tool, state: box.state, ...(box.state === "blank" ? { text: "", end: true } : inputText(screen, box)) };
   }
-  if (!alternate(view)) return promptState(screen, false);
+  if (!alternate(view)) return promptState(screen, view.terminal.cols, false);
   return detail === "ask"
     ? fullScreenPromptState(screen, view.terminal.cols, view.terminal.rows, detail)
     : fullScreenPromptState(screen, view.terminal.cols, view.terminal.rows);
@@ -153,7 +153,7 @@ export const compute: ComputeModule = {
   paste: (view, text) => pasteBytes(text, view.terminal.modes.bracketedPasteMode),
   reset: (view) => terminalResetSequence(view.terminal.modes, alternate(view)),
   prompt: (view) => promptState(
-    styledScreen(view.terminal.buffer.active, view.terminal.rows, { scrollback: false }, view.flags.cursorVisible), alternate(view)),
+    styledScreen(view.terminal.buffer.active, view.terminal.rows, { scrollback: false }, view.flags.cursorVisible), view.terminal.cols, alternate(view)),
   inspectPrompt,
   checks: [
     {
@@ -197,6 +197,14 @@ export const compute: ComputeModule = {
       rows: 6,
       output: `${"─".repeat(30)}\r\n› [Mail] 2 messages. Run\r\n  take one\r\n${"─".repeat(30)}\x1b[3;11H`,
       input: { kind: "input", tool: "codex", state: "draft", text: "[Mail] 2 messages. Run\ntake one", end: true },
+    },
+    {
+      // 초안에 붙여 넣은 터미널 화면 — 들여 그린 선과 프롬프트는 입력칸의 경계가 아니다(재검토 P0 3).
+      name: "prompt box (a pasted rule and prompt inside the draft)",
+      cols: 30,
+      rows: 7,
+      output: `${"─".repeat(30)}\r\n❯ DRAFT\r\n  ────────\r\n  ❯\r\n${"─".repeat(30)}\x1b[4;5H`,
+      prompt: "draft",
     },
     {
       // 0.21.1 — 대체 화면의 Claude 빈 입력란(화살표+NBSP · 상태 줄 · 모드 줄)은 새 판독만 빈칸, 옛 판독은 그대로 판정 불가.

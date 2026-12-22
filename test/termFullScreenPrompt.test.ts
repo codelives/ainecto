@@ -138,7 +138,7 @@ describe("전체 화면 입력란 판독(0.21.1 웹 보내기 03)", () => {
   });
 
   it("일반 화면은 옛 판독 규칙 그대로(새 판독 = 옛 판독)", async () => {
-    const rule = "─".repeat(30);
+    const rule = "─".repeat(40);
     for (const [output, expected] of [
       [`${rule}\r\n❯ \r\n${rule}\x1b[2;3H`, "blank"],
       [`${rule}\r\n❯ hello\r\n${rule}\x1b[2;8H`, "draft"],

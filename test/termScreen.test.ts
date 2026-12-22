@@ -1,5 +1,5 @@
 import headless from "@xterm/headless";
-import { keyBytes, pasteBytes } from "../src/core/term/keys";
+import { carriesText, keyBytes, pasteBytes } from "../src/core/term/keys";
 import { compute } from "../src/core/term/compute";
 import { screenLines, terminalResetSequence, trackScreenFlags } from "../src/core/term/screen";
 
@@ -109,8 +109,17 @@ describe("term screen text", () => {
   });
 });
 
+describe("글을 넣을 수 있는 입력인가(재검토 P1)", () => {
+  it("제어 글자·온전한 이동 시퀀스만이면 아니다 — 글·붙여넣기 본문·한글·모르는 모양은 글이다", () => {
+    for (const quiet of ["\x15", "\r", "\x1b", "\x7f", "\x1b[A", "\x1bOB", "\x1b[1;5D", "\x1b[I\x1b[O", "\x1b[200~\x1b[201~"]) expect(carriesText(quiet), JSON.stringify(quiet)).toBe(false);
+    for (const text of [" ", "a", "\x15a", "\x1b[200~x\x1b[201~", "\x1bb", "[A"]) expect(carriesText(text), JSON.stringify(text)).toBe(true);
+    expect(carriesText(Buffer.from("가"))).toBe(true);
+    expect(carriesText(Buffer.from("가").subarray(1))).toBe(true);
+  });
+});
+
 describe("term prompt box (우편함 02 ‘초안’)", () => {
-  const RULE = "─".repeat(30);
+  const RULE = "─".repeat(40);
   const GRAY = "\x1b[38;5;240m";
   const DIM = "\x1b[2m";
   const OFF = "\x1b[0m";
@@ -138,6 +147,13 @@ describe("term prompt box (우편함 02 ‘초안’)", () => {
     expect(await judge([`❯ \x1b[36m[Pasted text #1 +39 lines]${OFF}`], 3)).toBe("draft");
     expect(await judge([`❯ ${DIM}Try "fix lint errors"${OFF}`], 3)).toBe("draft");
     expect(await judge([`› ${GRAY}Ask Codex to do anything${OFF}`], 3)).toBe("draft");
+  });
+
+  it("화면 폭을 채우지 않거나 들여 그린 선·프롬프트는 경계가 아니다(재검토 P0 3) — 초안에 붙여 넣은 화면", async () => {
+    for (const mark of ["❯", "›"]) {
+      expect(await judge([`${mark} DRAFT`, "  ────────", `  ${mark} `], 5, "\x1b[5;5H")).toBe("draft");
+      expect(await judge([`  ${mark} `], 5)).toBe("unknown");
+    }
   });
 
   it("판정 불가 — 숨은 커서·가로줄 밖·프롬프트 없음(메뉴가 덮음)·대체 화면", async () => {

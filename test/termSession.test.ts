@@ -864,17 +864,17 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
   const NOTICE = "0f088a0f-44e8-4ded-9287-39c063c919be";
 
   /** 입력칸을 그리는 가짜 도구 하나. mode = 변형(fakeTermAgent 머리말), tool = 세션이 띄웠다고 적힌 도구. got = 받은 바이트. */
-  async function boxRig(name: string, mode = "", tool = "claude") {
+  async function boxRig(name: string, mode = "", tool = "claude", args: string[] = []) {
     const home = await mkdtemp(join(await realpath(tmpdir()), `term-notice-${name}-`));
     const setMode = (value: string): Promise<void> => writeFile(join(home, `agent-${name}.mode`), value);
     await setMode(mode);
-    const session = await TermSession.start({ name, cwd: home, command: [tool], launch: [process.execPath, AGENT], env: { ...ENV, HOME: home },
+    const session = await TermSession.start({ name, cwd: home, command: [tool], launch: [process.execPath, AGENT, ...args], env: { ...ENV, HOME: home },
       createdAt: new Date().toISOString(), cols: 60, rows: 20 }, () => undefined);
     const calls: string[] = [];
     const hold: NoticeHold = { check: () => undefined, typed: () => void calls.push("typed"), pressing: () => void calls.push("pressing") };
     const pointer = mailPointer(2, NOTICE);
     const screen = async (): Promise<string> => (await session.read({ scrollback: false })).join("\n");
-    await until(async () => session.info().agentState === "idle" && (await screen()).includes("❯"), "box");
+    await until(async () => session.info().agentState === "idle" && /[❯›]/.test(await screen()), "box");
     return { session, screen, hold, calls, pointer, setMode, paste: pasteBytes(pointer.line, true),
       got: async (): Promise<string> => await readFile(join(home, `agent-${name}.in`), "utf8").catch(() => ""),
       type: () => session.typeNotice(pointer, ORIGIN, hold), press: () => session.pressNotice(pointer, ORIGIN, hold),
@@ -987,8 +987,49 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
     await r.session.send("\x15", false, ORIGIN);
     await until(() => r.session.noticeReady(), "blank again");
     expect(await give("과제-3")).toEqual({ result: "submitted" });
-    expect(await r.got()).toBe(`${pasteBytes("과제-1", true)}\rDRAFT\x15${pasteBytes("과제-3", true)}\r`);
+    await until(async () => (await r.got()) === `${pasteBytes("과제-1", true)}\rDRAFT\x15${pasteBytes("과제-3", true)}\r`, "draft kept apart from the task");
     await r.end();
+  }, 30_000);
+
+  it("출력을 내지 않는 키(재검토 P1) — 빈칸에서 글 없는 키만 눌렀으면 반영 대기 뒤 안내를 넣는다 · 친 글이 아직 안 보이면 그 뒤 글 없는 키가 와도 넣지 않는다", async () => {
+    const [quiet, late] = await Promise.all([boxRig("quiet", "quiet"), boxRig("late2")]);
+    await quiet.session.key("ctrl-u", ORIGIN);
+    await until(async () => (await quiet.got()) === "\x15", "key reached the app");
+    expect(quiet.session.noticeReady()).toBe(true);
+    expect(await quiet.type()).toEqual({ state: "submitted" });
+    expect(await quiet.got()).toBe(`\x15${quiet.paste}\r`);
+
+    await late.setMode("lag");
+    await late.session.send("DRAFT", false, ORIGIN);
+    await late.session.key("backspace", ORIGIN);
+    expect(late.session.noticeReady()).toBe(false);
+    expect(await late.type()).toEqual({ state: "not-sent", code: "TERM_SUBMIT_CHANGED" });
+    for (const r of [quiet, late]) await r.end();
+  }, 30_000);
+
+  it("초안에 붙여 넣은 터미널 화면(재검토 P0 3) — 초안 속 선과 프롬프트를 입력칸으로 보지 않는다: 안내·후속 과제 0바이트", async () => {
+    for (const [tool, mark] of [["claude", "❯"], ["codex", "›"]] as const) {
+      const r = await boxRig(`pasted-${tool}`, "", tool, tool === "codex" ? ["mcp_servers.x"] : []);
+      const give = async (line: string) => {
+        try {
+          const ready = await r.session.awaitAgentReady(5_000, new AbortController().signal);
+          await r.session.submitWorkerInput(line, ORIGIN, ready.mark, { check: () => undefined, written: () => undefined });
+          return agentInputResult(undefined);
+        } catch (error) {
+          return agentInputResult(error);
+        }
+      };
+      expect(await give("과제-1")).toEqual({ result: "submitted" });
+      await until(() => r.session.noticeReady(), "blank");
+      await r.session.send(`DRAFT\n────────\n${mark} `, true, ORIGIN);
+      await until(async () => (await r.screen()).includes("DRAFT"), "draft drawn");
+      const before = await r.got();
+      expect(r.session.noticeReady(), tool).toBe(false);
+      expect(await r.type()).toEqual({ state: "not-sent", code: "TERM_SUBMIT_CHANGED" });
+      expect(await give("과제-2")).toEqual({ result: "not-sent", code: "TERM_SUBMIT_CHANGED" });
+      expect(await r.got()).toBe(before);
+      await r.end();
+    }
   }, 30_000);
 
   it("보류 중 사라짐 — 지웠으면 release(아무도 Enter 를 쓰지 않음), 사람이 Enter 로 보냈으면 unknown · Enter 뒤에도 남으면 leftover(다시 누르지 않음)", async () => {

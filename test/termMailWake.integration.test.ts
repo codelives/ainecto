@@ -149,6 +149,15 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 붙이기 전의 경합", 
     await noticed("lead");
   }, LONG);
 
+  it("사람이 빈칸에서 출력 없는 키만 누르고 떠나도(재검토 P1) 나중에 온 우편을 한 번 알린다", async () => {
+    const lead = await coordinator();
+    const w1 = await hire(lead, "w1");
+    mode("lead", "quiet");
+    await ok("term", "key", "lead", "ctrl-u");
+    await send("w1", done(1, w1.attemptId));
+    expect(await drain("lead", await noticed("lead"))).toMatchObject([{ kind: "done", attemptId: w1.attemptId }]);
+  }, LONG);
+
   it("로컬 터미널이 붙어 있는 동안 0회 — 떼면 1회", async () => {
     const lead = await coordinator();
     const w1 = await hire(lead, "w1");
