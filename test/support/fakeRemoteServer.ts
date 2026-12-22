@@ -61,6 +61,10 @@ export class FakeRemoteServer {
   termRulesV1: unknown;
   /** 참이면 termRulesV1 을 실은 sessions 를 400 INVALID 로 거절한다(«5.2» 5). */
   refuseRules = false;
+  /** PC 가 마지막으로 올린 sessions 본문의 agentLaunchV1 칸(기본 Agent 광고 · KAN-2042). */
+  agentLaunchV1: unknown;
+  /** 있으면 agentLaunchV1 을 실은 sessions 를 400 INVALID 로 거절한다 — 값은 오류 본문의 violations(틀린 칸을 알려 주지 않는 서버면 빈 목록). */
+  refuseAgents: Array<{ path: string; message: string }> | undefined;
   /** 있으면 parentInstance 를 실은 줄이 있는 sessions 를 이 오류로 거절한다(작업자의 총괄 표시). */
   refuseParents: { status: number; code: string } | undefined;
   /** npm 꼬리표(계약 1절) — 있으면 OPEN poll 응답에 cli 칸으로. */
@@ -169,6 +173,7 @@ export class FakeRemoteServer {
         this.mailV1 = undefined;
         this.holderOutdated = undefined;
         this.termRulesV1 = undefined;
+        this.agentLaunchV1 = undefined;
         reply(201, { linkId: this.linkId, linkToken: this.linkToken,
           limits: { pollHoldSeconds: 1, frameMaxBytes: 1024 * 1024, bodyMaxBytes: this.bodyMaxBytes },
           ...(this.features ? { features: this.features } : {}), ...(this.principal ? { principal: this.principal } : {}) });
@@ -187,6 +192,10 @@ export class FakeRemoteServer {
           reply(400, { code: "INVALID", message: "Invalid request body." });
           return;
         }
+        if (this.refuseAgents && body.agentLaunchV1 !== undefined) {
+          reply(400, { code: "INVALID", message: "Invalid request body.", ...(this.refuseAgents.length > 0 ? { violations: this.refuseAgents } : {}) });
+          return;
+        }
         if (this.refuseParents && (body.sessions as Array<Record<string, unknown>>).some((row) => row.parentInstance !== undefined)) {
           reply(this.refuseParents.status, { code: this.refuseParents.code, message: "refused" });
           return;
@@ -196,6 +205,7 @@ export class FakeRemoteServer {
         this.mailV1 = body.mailV1;
         this.holderOutdated = body.holderOutdated;
         this.termRulesV1 = body.termRulesV1;
+        this.agentLaunchV1 = body.agentLaunchV1;
         reply(200, {});
         return;
       case "poll": {

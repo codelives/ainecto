@@ -209,6 +209,11 @@ export function agyMainReady(caps: OuterCaps): boolean {
   return caps.agyMainV1 === true && supportsWorkerV2(caps);
 }
 
+/** 바깥과 holder 가 둘 다 이 op 들을 이 CLI 의 칸까지 빠짐없이 아는가 — 모르는 칸은 버려져 다른 뜻으로 실행된다. 순수 함수. */
+export function relaysFully(caps: OuterCaps, ops: readonly string[]): boolean {
+  return speaksWorker(caps.talk, ops) && speaksWorker(caps.outerTalk, ops);
+}
+
 /** 바깥과 holder 가 둘 다 이 op 를 아는가 — 새 op 를 보내기 전에 본다(판 번호로 짐작하지 않는다). 순수 함수. */
 export function relays(caps: OuterCaps, op: string): boolean {
   return caps.talk[op] !== undefined && caps.outerTalk?.[op] !== undefined;

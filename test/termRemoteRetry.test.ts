@@ -68,4 +68,20 @@ describe.skipIf(process.platform === "win32")("DaemonControl — RETRY 는 다�
       control.close();
     }
   });
+
+  it("겹쳐 불러도 연결은 하나 · 닫은 뒤의 요청은 다시 열지 않고 거절한다(KAN-2042 — 채널별 줄과 poll 한 바퀴가 함께 부른다)", async () => {
+    const fake = await fakeDaemon(0);
+    let connections = 0;
+    server!.on("connection", () => (connections += 1));
+    const control = new DaemonControl(termPaths(home), new TermAccess());
+    await Promise.all(["a", "b", "c"].map((name) => control.request({ op: "send", name, text: "x", paste: false })));
+    expect(connections).toBe(1);
+    const late = control.sibling();
+    const opening = late.request({ op: "send", name: "d", text: "x", paste: false });
+    late.close();   // 여는 중에 채널이 닫혔다 — 보내지 않는다
+    await expect(opening).rejects.toMatchObject({ code: "TERM_INPUT_CANCELLED" });
+    control.close();
+    await expect(control.request({ op: "send", name: "e", text: "x", paste: false })).rejects.toMatchObject({ code: "TERM_INPUT_CANCELLED" });
+    expect(fake.requests()).toBe(3);
+  });
 });

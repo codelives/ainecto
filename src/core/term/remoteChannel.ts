@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
+import { isAgentId, type AgentId } from "../agent/agents";
 import type { PairedBrowser } from "../pc/pcKeys";
 import { isUuid } from "./paths";
+import { parseAgentSelection, type AgentSelection } from "./protocol";
 import { isWebMainTool, WEB_EFFORTS, webOptionsProblem, type WebEffort, type WebMainTool, type WebOptions } from "./webLaunch";
 import {
   channelTranscript,
@@ -42,6 +44,7 @@ type CryptoKey = Awaited<ReturnType<typeof importMessageKey>>;
  * 봉인     PC→웹(frame·answer) 번호는 채널마다 하나 — 봉인 «전에» 동기로 배정(같은 번호 두 번 없음) · 2^32(C-E4)에 닿으면 MESSAGE_LIMIT
  * 실행 확인  executedThrough = 이 연결에서 데몬이 연속으로 처리를 마친 마지막 웹→PC 번호(confirm 0 · input·key·resize 는 실패해도 · 답한 CRUD — A6 ·
  *          이미지 제외). ★명령 한 건의 실패로 채널을 닫지 않는다(0.21.6) — 실패는 그 명령의 결과(답 또는 결과 줄)일 뿐이다
+ * agent*   기본 Agent 조회·만들기(KAN-2042) — CRUD 순번. 조회는 뒤 명령보다 늦게 끝날 수 있다: 실행 확인 지점은 앞 번호가 모두 끝난 뒤에만 넘긴다(remote.ts)
  * mail     우편 조작(05c) — CRUD 순번(submit 과 같은 줄) · 결과(partial·unknown 포함)는 봉인 답이 알리고 답 뒤 실행 확인
  * </pre>
  */
@@ -69,7 +72,8 @@ export function answerCodeOf(code: string): AnswerCode {
   return (ANSWER_CODES as readonly string[]).includes(code) ? code as AnswerCode : "TERM_FAILED";
 }
 
-export const COMMAND_KINDS = ["confirm", "input", "key", "resize", "create", "create-main", "kill", "label", "device", "image", "submit", "mail"] as const;
+export const COMMAND_KINDS = ["confirm", "input", "key", "resize", "create", "create-main", "kill", "label", "device", "image", "submit", "mail",
+  "agentOptions", "agentCreate"] as const;
 export type CommandKind = (typeof COMMAND_KINDS)[number];
 
 /** poll 의 cmd 항목(A3) — 봉인 밖 평문 칸. kind·session·opId·projectUuid 는 AAD 칸이고, requestId 는 서버 상관 id(봉인 밖). */
@@ -101,6 +105,16 @@ export type ChannelCommand =
    * 명령·argv·폴더·환경·소유자·재개·첫 입력은 받지 않는다(칸이 있으면 명령이 아니다).
    */
   | { kind: "create-main"; opId: string; name: string; projectUuid?: string; tool: WebMainTool; options: WebOptions }
+  /**
+   * 기본 Agent 의 고급 설정 후보 조회(KAN-2042 «4.2») — 세션 없음 · 이름·생성 한도를 쓰지 않는다. createId = 그 팝업이 만들 때 쓸 opId(같은 폴더·같은 참조).
+   * 답 result = holder 의 조회 답(agent·createId·state·context?·modes?·models?·reason?).
+   */
+  | { kind: "agentOptions"; opId: string; createId: string; projectUuid?: string; agent: AgentId; mode: string }
+  /**
+   * 기본 Agent 만들기 — 선 위 칸은 create 와 같다. 웹은 고른 식별자만 싣는다(실행 인자·명령·폴더·환경 칸이 있으면 명령이 아니다 — holder 가 다시 계산한다).
+   * main = «기본 지휘 규칙». 답 result = {state, actual?, rules?} 또는 확인된 거절 {state, field?, requested?, actual?, reason?}.
+   */
+  | { kind: "agentCreate"; opId: string; name: string; projectUuid?: string; agent: AgentId; mode: string; selection?: AgentSelection; main?: true }
   | { kind: "kill"; opId: string; session: string; instance: string }
   | { kind: "label"; opId: string; session: string; instance: string; label: string }
   /** 기기 관리(approve-new-device §3-4) — 세션 없음 · 답 있음. 무엇을 하는지는 봉인 안에만(서버는 kind 만 본다). */
@@ -477,6 +491,10 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
     }
     case "create-main":
       return createMain(wire, body);
+    case "agentOptions":
+      return agentOptions(wire, body);
+    case "agentCreate":
+      return agentCreate(wire, body);
     case "kill":
       return targets(true) ? { kind: "kill", opId: opId!, session: session!, instance: instance! } : undefined;
     case "label": {
@@ -512,15 +530,51 @@ const CREATE_MAIN_KEYS = ["opId", "name", "tool", "mode", "projectUuid", "model"
  */
 function createMain(wire: WireCommand, body: Record<string, unknown>): Extract<ChannelCommand, { kind: "create-main" }> | undefined {
   if (!Object.keys(body).every((key) => CREATE_MAIN_KEYS.includes(key))) return undefined;
-  const { opId, name, tool, mode, projectUuid, model, effort } = body;
-  if (typeof opId !== "string" || !isUuid(opId) || typeof name !== "string" || name === "" || !isWebMainTool(tool) || typeof mode !== "string") return undefined;
-  if (projectUuid !== undefined && (typeof projectUuid !== "string" || !isUuid(projectUuid))) return undefined;
-  if (wire.session !== name || wire.opId !== opId || wire.projectUuid !== projectUuid) return undefined;
+  const ids = operationIds(wire, body);
+  const { name, tool, mode, model, effort } = body;
+  if (!ids || typeof name !== "string" || name === "" || wire.session !== name || !isWebMainTool(tool) || typeof mode !== "string") return undefined;
   if (model !== undefined && typeof model !== "string") return undefined;
   if (effort !== undefined && !WEB_EFFORTS.some((item) => item === effort)) return undefined;
   const options: WebOptions = { mode, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort: effort as WebEffort } : {}) };
   if (webOptionsProblem(tool, options) !== undefined) return undefined;
-  return { kind: "create-main", opId, name, ...(projectUuid !== undefined ? { projectUuid } : {}), tool, options };
+  return { kind: "create-main", ...ids, name, tool, options };
+}
+
+/** 봉인 본문의 opId·프로젝트 — 소문자 UUID 이고 선 위 칸과 같을 때만(순수). 총괄 생성과 기본 Agent 두 명령이 같이 쓴다. */
+function operationIds(wire: WireCommand, body: Record<string, unknown>): { opId: string; projectUuid?: string } | undefined {
+  const { opId, projectUuid } = body;
+  if (typeof opId !== "string" || !isUuid(opId) || wire.opId !== opId || wire.projectUuid !== projectUuid) return undefined;
+  if (projectUuid === undefined) return { opId };
+  return typeof projectUuid === "string" && isUuid(projectUuid) ? { opId, projectUuid } : undefined;
+}
+
+const AGENT_OPTIONS_KEYS = ["opId", "createId", "projectUuid", "agent", "mode"];
+const AGENT_CREATE_KEYS = ["opId", "name", "projectUuid", "agent", "mode", "selection", "main"];
+
+/** 봉인 후보 조회 본문(순수 — KAN-2042 «4.2») — 정의한 칸만 · 선 위 session 없음. 권한 id 가 있는지는 holder 가 본다. */
+function agentOptions(wire: WireCommand, body: Record<string, unknown>): Extract<ChannelCommand, { kind: "agentOptions" }> | undefined {
+  const ids = operationIds(wire, body);
+  const mode = text(body.mode);
+  const { agent, createId } = body;
+  if (!ids || !mode || !isAgentId(agent) || wire.session !== undefined || !Object.keys(body).every((key) => AGENT_OPTIONS_KEYS.includes(key))) return undefined;
+  return typeof createId === "string" && isUuid(createId) ? { kind: "agentOptions", ...ids, createId, agent, mode } : undefined;
+}
+
+/** 봉인 기본 Agent 만들기 본문(순수) — 정의한 칸만 · 이름 안팎 일치 · 고른 값은 holder 와 같은 파서. */
+function agentCreate(wire: WireCommand, body: Record<string, unknown>): Extract<ChannelCommand, { kind: "agentCreate" }> | undefined {
+  const ids = operationIds(wire, body);
+  const name = text(body.name);
+  const mode = text(body.mode);
+  const { agent, main } = body;
+  if (!ids || !name || !mode || !isAgentId(agent) || wire.session !== name || !Object.keys(body).every((key) => AGENT_CREATE_KEYS.includes(key))) return undefined;
+  if (main !== undefined && main !== true) return undefined;
+  const command = { kind: "agentCreate" as const, ...ids, name, agent, mode, ...(main === true ? { main: true as const } : {}) };
+  if (body.selection === undefined) return command;
+  try {
+    return { ...command, selection: parseAgentSelection(body.selection) };
+  } catch {
+    return undefined;   // 틀린 모양 — 부르는 쪽(receive)이 채널을 닫고 사유를 남긴다
+  }
 }
 
 /** 봉인 우편 조작 본문(순수 — 계약 D) — 정의한 칸만, 수는 0 이상 정수, 버리기 건수는 1 이상. 선 위 칸 대조는 부르는 쪽(targets)이 이미 했다. */

@@ -6,12 +6,14 @@ import { loadPcKeys } from "../pc/pcKeys";
 import { daemonCaps, openTermClient, resultUnknown, TermAccess, termRequest, termRequestAfterCaps, type TermClient, type TermScope } from "./client";
 import { DaemonLog } from "./daemonLog";
 import { transcriptUserId } from "./e2e";
-import { TermError } from "./errors";
+import type { AgentCapabilities } from "./agentDesk";
+import { AGENT_EXECUTABLES, installedAgents } from "./agentLaunchRun";
+import { inputCancelled, TermError } from "./errors";
 import { isUuid, webSessionFolder, type TermPaths } from "./paths";
-import { appliedSize, listedEnded, listedSessions, RETRY_CODE, sessionInstance, type SessionOwner, type TermRequestBody } from "./protocol";
-import { agyMainReady, HOLDER_TALK, outdatedHolder, relays, supportsRulesIntent, type OuterCaps, type OutdatedHolder } from "./holderTalk";
+import { AGENT_OPS, appliedSize, listedEnded, listedSessions, RETRY_CODE, sessionInstance, type SessionOwner, type TermRequestBody } from "./protocol";
+import { agyMainReady, outdatedHolder, outerCaps, relays, relaysFully, supportsRulesIntent, type OuterCaps, type OutdatedHolder } from "./holderTalk";
 import { RULES_SKIPS, type RulesSkip, type TermRulesInfo } from "./termRules";
-import type { WebMainTool } from "./webLaunch";
+import { WEB_MAIN_TOOLS, type WebMainTool } from "./webLaunch";
 import {
   answerCodeOf,
   ChannelBook,
@@ -20,6 +22,7 @@ import {
   type ChannelBrowser,
   type ChannelCommand,
   type CloseReason,
+  type CommandKind,
   type HelloTrust,
   type ImageSkip,
   type WireCommand,
@@ -29,12 +32,12 @@ import { CALL_TIMEOUT_MS, retryWait } from "./remoteLimits";
 import { endedThatFit, listing, sessionsKey, uploadSessions, type Listing, type WireEnded } from "./remoteSessions";
 import { mailAnswer, mailFailure, readMailResult, type MailResult } from "./mailView";
 import { PC_SESSION_NAME } from "./protocol";
-import { DAEMON_RESPONSE_TIMEOUT_MS, DAEMON_START_ATTEMPTS } from "./limits";
+import { DAEMON_RESPONSE_TIMEOUT_MS, DAEMON_START_ATTEMPTS, INPUT_REFLECT_WAIT_MS } from "./limits";
 import { RemoteViewer, type ViewerLink } from "./remoteViewer";
 import { shellLineCommand } from "../os/launch";
 import { ensurePrivateDir } from "../fs/privateFiles";
-import { existsSync } from "node:fs";
-import { rmdir } from "node:fs/promises";
+import { existsSync, rmdirSync } from "node:fs";
+import { isAgentId } from "../agent/agents";
 import { cliTagsOf, type CliTags } from "../pc/pcUpgrade";
 import type { PcNotifier } from "../pc/pcNotify";
 import { DeviceManager } from "../pc/pcDevices";
@@ -51,6 +54,7 @@ import type { RequestRelay } from "../pc/pcPairRelay";
  * 채널      poll 의 hello → 고정 핀으로 검증 → welcome(또는 refuse PAIRING_REQUIRED) · cmd confirm(n=0) 복호 뒤에만 활성(remoteChannel.ts)
  * 보기      poll 의 가장 최근 watch {channels:[{channelId, session}]} — 활성 채널의 그 세션만 채널 키로 봉인한 화면을 흘린다
  * 명령      cmd 를 받은 순서 그대로 복호·대조 → 데몬(인스턴스 검사는 데몬이 적용하는 자리에서 §14-6 4) · CRUD 는 봉인 answer(requestId)
+ *           기본 Agent 조회·만들기(수 초)는 poll 을 붙잡지 않는다 — 같은 채널의 뒤 명령만 그 뒤에 줄 선다(KAN-2042 «5.2»)
  *           input·key·resize 가 거절되면 실행 확인 지점을 올리지 않고 그 채널을 닫는다(A6) · 결번·되감기·복호 실패도 닫는다
  * 원격 상태  poll 의 remote — off-by-web·off-by-pc 면 채널을 모두 닫고(REMOTE_OFF) poll 만 잇는다(웹 PC 줄에 이유가 보인다)
  * 끝        멈춤 신호 → close · 같은 PC 의 다른 다리가 열면(CLOSED REPLACED) 그대로 끝 · 401/403·그 밖 4xx → 사유와 함께 1
@@ -99,6 +103,10 @@ export type RemoteLogRecord =
   | { event: "remote_mail_refused"; linkId: string }
   /** 서버가 총괄 칸(termRulesV1)을 실은 목록을 거절했다(400 · 목록만으로 413) — 이 링크 동안 웹 총괄 생성을 알리지 않는다(총괄 웹·resume «5.2» 5). */
   | { event: "remote_rules_refused"; linkId: string; status?: number }
+  /** 서버가 기본 Agent 광고(agentLaunchV1)를 실은 목록을 400 으로 거절했다 — 이 링크 동안 그 칸만 뺀다(KAN-2042 «4.1» 4). */
+  | { event: "remote_agents_refused"; linkId: string }
+  /** 기본 Agent 권한 보고를 새로 받았다(모델 조회 0) — 알릴 Agent(구판 바깥·holder 면 supported false). 못 받으면 remote_daemon_error 줄이 있다. */
+  | { event: "remote_agents"; linkId: string; supported: boolean; agents: string[] }
   /** 서버가 작업자의 총괄 표시(parentInstance)를 실은 목록을 거절했다(400 · 목록만으로 413) — 이 링크 동안 그 칸 없이 올린다(웹은 평면 목록). */
   | { event: "remote_parents_refused"; linkId: string; status?: number }
   /** 연결 주체(term 우편함 05a) — 이 링크로 holder 에 소유자를 등록했나 · 못 했으면 이유(종전대로 일반 세션만). 사용자 id 는 남기지 않는다. */
@@ -262,6 +270,8 @@ interface Link extends ViewerLink {
   sessionParentV1: boolean;
   /** 서버가 open 답 features 로 웹 총괄 생성(termRulesV1 — 목록의 termRulesV1 칸·create-main)을 안다고 알렸나. 옛 서버면 false. */
   termRulesV1: boolean;
+  /** 서버가 open 답 features 로 기본 Agent 고급 설정(agentLaunchV1 — 목록의 광고 칸·agentOptions·agentCreate)을 안다고 알렸나. 옛 서버면 false. */
+  agentLaunchV1: boolean;
   /** open 답의 principal(05a — 이 링크의 인증 주체) 원문. 옛 서버면 undefined. */
   principal: unknown;
 }
@@ -349,6 +359,16 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     let holderRules: WebMainTool[] | null | undefined;
     /** 이 링크가 termRulesV1 을 실은 목록을 거절했다(400 · 목록만으로 413) — 이 링크 동안 끈다(총괄 웹·resume «5.2» 5). */
     let rulesRefused = false;
+    /**
+     * 지금 바깥·holder 의 기본 Agent 권한 보고(KAN-2042 «4.1») — null = 모른다(구판) · undefined = 아직 못 받음. ★다시 묻는 동안과 일시 실패에는 앞 보고를
+     * 그대로 알린다 — 칸을 뺐다 넣으면 서버가 아직 안 가져간 조회·만들기의 채널을 닫는다.
+     */
+    let agentReport: AgentCapabilities | null | undefined;
+    /** 그 보고를 받은 때의 설치본({@link installedAgents}) — undefined 거나 지금과 다르면 다시 묻는다. */
+    let agentReportOf: string | undefined;
+    let askingAgents = false;
+    /** 이 링크가 agentLaunchV1 을 실은 목록을 400 으로 거절했다 — 이 링크 동안 그 칸만 뺀다. */
+    let agentsRefused = false;
     /** 이 링크가 parentInstance 를 실은 목록을 거절했다(400 · 목록만으로 413) — 이 링크 동안 뺀다. */
     let parentsRefused = false;
     /**
@@ -357,6 +377,25 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
      */
     const rulesOn = (): WebMainTool[] | undefined =>
       link.termRulesV1 && person && access.scope !== undefined && !rulesRefused && holderRules ? holderRules : undefined;
+    /** 이 링크에 알리는 기본 Agent 권한 보고 — 서버가 알렸고 · 이 링크의 주체가 holder 에 등록됐고 · 바깥·holder 가 세 op 를 다 알고 · 서버가 거절하지 않았을 때만. */
+    const agentsOn = (): AgentCapabilities | undefined =>
+      (link.agentLaunchV1 && access.scope !== undefined && !agentsRefused && agentReport) || undefined;
+    /** 권한 보고가 없거나 설치본이 바뀌었으면 받아 온다 — 외부 프로그램을 띄우는 일이라 목록 올리기를 붙잡지 않고, 받으면 목록을 다시 견준다. */
+    const askAgents = (): void => {
+      if (askingAgents || !link.agentLaunchV1 || access.scope === undefined || agentsRefused) return;
+      const installed = installedAgents(deps.sessionEnv);
+      if (agentReportOf === installed) return;
+      askingAgents = true;
+      const asked = link;
+      void holderAgents(deps, access).then((report) => {
+        askingAgents = false;
+        if (ending || link !== asked || report === undefined) return;   // 다음 목록 때 다시 묻는다
+        agentReport = report;
+        agentReportOf = installed;
+        deps.log.write({ event: "remote_agents", linkId: link.linkId, supported: report !== null, agents: Object.keys(report ?? {}) });
+        void syncList();
+      });
+    };
     /**
      * 이 링크에 웹 우편 조작을 쓴다고 알리나(사용 의사 · 설계 «7.1 1·3») — 서버가 알렸고 · 실제 holder·바깥이 그 op 를 다 알고 · 이 링크의 주체가 holder 에
      * 등록됐고(묶인 세션을 본다) · 서버가 거절하지 않았을 때만. 화면의 우편 칸·우편 명령도 이것이 참일 때만.
@@ -404,6 +443,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
           deps.log.write({ event: "remote_list_stale", asked: asked.linkId, linkId: link.linkId });
           return;
         }
+        askAgents();
         // ★서버가 알렸고 지금 holder 도 아는 기능만 이 링크에 쓴다고 알린다(사용 의사) — 첫 open 은 늘 옛 모양이다.
         const submit = link.submitV1 && holderSubmit === true;
         const mail = mailOn();
@@ -414,9 +454,11 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         const outdated = link.holderOutdatedV1 && holderGen ? holderGen : undefined;
         // 웹 총괄 생성 — 세션이 0개여도 싣는다(우편·제출·줄 확장과 독립).
         const rules = rulesOn();
-        const key = uploadKey(sessions, submit, mail, outdated, rows, rules);
+        const agents = agentsOn();
+        const key = uploadKey(sessions, submit, mail, outdated, rows, rules, agents);
         const base = { linkId: link.linkId, sessions, ...(submit ? { submitV1: true } : {}), ...(mail ? { mailV1: true } : {}),
-          ...(outdated ? { holderOutdated: outdated } : {}), ...(rows ? { sessionRowV1: true } : {}), ...(rules ? { termRulesV1: rules } : {}) };
+          ...(outdated ? { holderOutdated: outdated } : {}), ...(rows ? { sessionRowV1: true } : {}), ...(rules ? { termRulesV1: rules } : {}),
+          ...(agents ? { agentLaunchV1: agents } : {}) };
         // 상한 안에 들어가는 앞쪽 끝 기록만 — 나머지는 책에 남아 다음 poll 에 이어서(리뷰 0.16.6 P1-1).
         const ended = current.ended.slice(0, endedThatFit(base, current.ended, bodyMax));
         if (key === uploaded && ended.length === 0) {
@@ -437,6 +479,13 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
           const status = error instanceof PcCallError ? error.status : undefined;
           const invalid = status === 400 && (error as PcCallError).code === "INVALID";
           const refusedList = invalid || (status === 413 && ended.length === 0);
+          // 기본 Agent 광고가 틀렸다는 거절이면 그 칸만 뺀다(가장 새 칸 — 서버가 틀린 칸을 알려 주지 않으면 이것부터). 다른 기능은 그대로다.
+          if (agents && invalid && ((error as PcCallError).invalidPaths?.some((path) => path.includes("agentLaunchV1")) ?? true)) {
+            agentsRefused = true;
+            deps.log.write({ event: "remote_agents_refused", linkId: link.linkId });
+            void syncList();
+            return;
+          }
           if (refusedList && sessions.some((session) => session.parentInstance !== undefined)) {
             parentsRefused = true;
             deps.log.write({ event: "remote_parents_refused", linkId: link.linkId, ...(status !== undefined ? { status } : {}) });
@@ -495,6 +544,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         holderMail = undefined;
         holderGen = undefined;
         holderRules = undefined;
+        agentReportOf = undefined;   // 앞 보고를 알리는 채 다시 묻는다
         deps.log.write({ event: "remote_list_watch_reconnect" });
         void watchSessions().then(() => syncList());
       });
@@ -707,6 +757,11 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
       applyWatching,
       mailOn,
       rulesOn,
+      agentsOn: () => agentsOn() !== undefined,
+      agentsChanged: () => {
+        agentReportOf = undefined;
+        askAgents();
+      },
     });
     let reopens = 0;
     let attempt = 0;
@@ -745,6 +800,9 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             mailRefused = false;
             rulesRefused = false;
             parentsRefused = false;
+            agentReport = undefined;
+            agentReportOf = undefined;
+            agentsRefused = false;
           } catch (reopenError) {
             if (ending) break;
             if (reopenError instanceof PcCallError && reopenError.retryable) continue;
@@ -821,6 +879,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     }
 
     const outcome = ending ?? { exitCode: 1, reason: "The remote terminal stopped.", close: true };
+    await commands.stop();
     await syncing;
     await deps.notifier.flush();
     if (outcome.close) {
@@ -904,6 +963,7 @@ async function openLink(deps: BridgeDeps, access: TermAccess, generation: number
   return { linkId: opened.linkId, generation, ...limits, submitV1: known.includes("submitV1"), mailV1: known.includes("mailV1"),
     holderOutdatedV1: known.includes("holderOutdatedV1"), sessionRowV1: known.includes("sessionRowV1"),
     sessionParentV1: known.includes("sessionParentV1"), termRulesV1: known.includes("termRulesV1"),
+    agentLaunchV1: known.includes("agentLaunchV1"),
     principal: opened.principal };
 }
 
@@ -1016,7 +1076,8 @@ function daemonFailed(deps: BridgeDeps, op: string, session: string | undefined,
  *   같은 상한({@link DAEMON_START_ATTEMPTS}, 넘으면 그 RETRY 오류). 고치기 전에는 실패로 올라가 채널을 닫았다(W40).
  */
 export class DaemonControl {
-  private client: TermClient | undefined;
+  private client: Promise<TermClient> | undefined;
+  private closed = false;
 
   constructor(private readonly paths: TermPaths, private readonly access: TermAccess) {}
 
@@ -1025,14 +1086,21 @@ export class DaemonControl {
     return this.access.connect();
   }
 
-  async request(body: TermRequestBody): Promise<unknown> {
+  /** 같은 범위의 다른 연결 하나 — 웹 채널마다의 기본 Agent 조회·만들기(그 연결을 닫으면 holder 가 하던 일을 멈추고 참조를 버린다). */
+  sibling(): DaemonControl {
+    return new DaemonControl(this.paths, this.access);
+  }
+
+  /** 본문 대신 함수를 주면 같은 연결에서 기능(caps)을 먼저 묻고 그 답으로 만든다 — 모자라면 함수가 던져 보내지 않는다. */
+  async request(body: TermRequestBody | ((caps: OuterCaps | undefined) => TermRequestBody)): Promise<unknown> {
     for (let retries = 0; ; ) {
-      const client = await this.connected();
+      const opened = this.connected();
+      const client = await opened;
       try {
-        return await client.request(body);
+        return await client.request(typeof body === "function" ? body(outerCaps(await client.request({ op: "caps" }))) : body);
       } catch (error) {
         if (!(error instanceof TermError && error.code === RETRY_CODE)) throw error;
-        if (this.client === client) this.client = undefined;
+        this.forget(opened);
         client.close();
         retries += 1;
         if (retries >= DAEMON_START_ATTEMPTS) throw error;
@@ -1040,20 +1108,31 @@ export class DaemonControl {
     }
   }
 
-  private async connected(): Promise<TermClient> {
-    if (!this.client) {
-      const client = await openTermClient(this.paths, this.access.connect());
+  /** 여는 중이면 함께 기다린다 — 채널별 줄과 poll 한 바퀴가 겹쳐 불러도 연결은 하나다. */
+  private connected(): Promise<TermClient> {
+    if (this.closed) return Promise.reject(inputCancelled("its connection was closed"));
+    if (this.client) return this.client;
+    const opened: Promise<TermClient> = openTermClient(this.paths, this.access.connect()).then((client) => {
       if (!client) throw new TermError("TERM_DAEMON_GONE", "No term daemon is running.");
-      client.onClose(() => {
-        if (this.client === client) this.client = undefined;
-      });
-      this.client = client;
-    }
-    return this.client;
+      if (this.closed) {
+        client.close();
+        throw inputCancelled("its connection was closed");
+      }
+      client.onClose(() => this.forget(opened));
+      return client;
+    });
+    this.client = opened;
+    opened.catch(() => this.forget(opened));   // 못 열었다 — 다음 요청이 다시 연다(오류는 기다리던 요청이 받는다)
+    return opened;
+  }
+
+  private forget(opened: Promise<TermClient>): void {
+    if (this.client === opened) this.client = undefined;
   }
 
   close(): void {
-    this.client?.close();
+    this.closed = true;
+    void this.client?.then((client) => client.close(), () => undefined);
     this.client = undefined;
   }
 }
@@ -1076,12 +1155,39 @@ interface RunnerHooks {
   mailOn(): boolean;
   /** 이 링크가 지금 웹 총괄 생성을 알리는 도구(총괄 웹·resume «5.2») — 아니면 create-main 은 데몬에 넘기지 않는다. */
   rulesOn(): readonly WebMainTool[] | undefined;
+  /** 이 링크가 지금 기본 Agent 고급 설정을 알리나(KAN-2042 «4.1») — 아니면 조회·만들기는 데몬에 넘기지 않는다. */
+  agentsOn(): boolean;
+  /** 만들 때 본 것이 알린 권한 보고와 다르다 — 보고를 다시 받는다. */
+  agentsChanged(): void;
 }
 
-/** 명령 하나의 데몬 결과 — 답에 실을 인스턴스(만들기는 새 세션의 것) · 총괄 생성이면 holder 가 돌려준 시작문 결과. */
+/** 명령 하나의 데몬 결과 — 답에 실을 인스턴스(만들기는 새 세션의 것) · holder 가 돌려준 시작문 결과 · 봉인 답의 result. */
 interface Applied {
   instance?: string;
   rules?: TermRulesInfo;
+  result?: Record<string, unknown>;
+}
+
+/** 명령 하나의 실패 — 바깥에는 코드만(허용 목록), message 는 봉인 답의 detail · result 가 있으면 그것이 사유다. */
+interface Failure {
+  code: string;
+  message: string;
+  result?: Record<string, unknown>;
+}
+
+type CreateCommand = Extract<ChannelCommand, { kind: "create" | "create-main" | "agentCreate" }>;
+/** 데몬에 바로 가는 명령 — 결과 모양이 따로인 것(기기·이미지·제출·우편·조회)을 뺀 나머지. */
+type DirectCommand = CreateCommand | Extract<ChannelCommand, { kind: "input" | "key" | "resize" | "kill" | "label" }>;
+
+/** 세션을 만드는 명령인가 — 이름 거절·만든 뒤 알림·답이 세 만들기에 같다. */
+const creates = (command: ChannelCommand): command is CreateCommand =>
+  command.kind === "create" || command.kind === "create-main" || command.kind === "agentCreate";
+
+/** 기본 Agent 만들기의 확인된 거절 — 띄우지 않았거나 띄운 것을 치웠다(세션 0). result 는 봉인 답으로 가고 로그에는 상태가 든 코드만 남는다. */
+class AgentRefused extends TermError {
+  constructor(readonly result: Record<string, unknown> & { state: string }) {
+    super(`TERM_AGENT_${result.state.toUpperCase()}`, "The agent was not started with the chosen settings; no session was made.");
+  }
 }
 
 /**
@@ -1091,6 +1197,12 @@ interface Applied {
 class CommandRunner {
   /** 여러 바이트 글자가 메시지 경계에서 갈려도 잇는다 — (채널, 세션)마다(바이트는 그대로, 글자로 바꾸는 곳만 한 곳). */
   private readonly decoders = new Map<string, StringDecoder>();
+  /** 채널마다 아직 끝나지 않은 명령의 줄 — 기본 Agent 조회·만들기(수 초)가 도는 동안만 있다. */
+  private readonly lanes = new Map<string, Promise<void>>();
+  /** 채널마다 기본 Agent 조회·만들기의 holder 연결 — 참조(context)가 이 연결에 묶인다. 채널이 닫히면 끊어 하던 일을 멈춘다. */
+  private readonly agents = new Map<string, DaemonControl>();
+  /** 쓰는 중인 웹 세션 폴더 — 같은 만들기 id 의 조회와 만들기가 한 폴더를 쓴다. */
+  private readonly folders = new Map<string, { users: number; made: boolean; kept: boolean }>();
 
   constructor(
     private readonly deps: BridgeDeps,
@@ -1106,6 +1218,14 @@ class CommandRunner {
     for (const key of this.decoders.keys()) {
       if (key.startsWith(`${channelId}\u0000`)) this.decoders.delete(key);
     }
+    this.agents.get(channelId)?.close();
+    this.agents.delete(channelId);
+  }
+
+  /** 다리가 끝난다 — 하던 조회·만들기를 멈추고 줄이 비기를 기다린다. */
+  async stop(): Promise<void> {
+    for (const control of this.agents.values()) control.close();
+    await Promise.all(this.lanes.values());
   }
 
   /** cmd 하나 — 목록 올리기는 poll 한 바퀴 끝에 다리가 한다(바뀐 때만 올라간다). */
@@ -1136,12 +1256,115 @@ class CommandRunner {
         await this.hooks.applyWatching();
         return;
       case "command":
-        if (outcome.command.kind === "device") await this.device(wire, outcome.command, outcome.browser);
-        else if (outcome.command.kind === "image") await this.image(wire, outcome.command);
-        else if (outcome.command.kind === "submit") await this.submit(wire, outcome.command, polledAt);
-        else if (outcome.command.kind === "mail") await this.mail(wire, outcome.command, polledAt);
-        else await this.execute(wire, outcome.command, outcome.browser, polledAt);
+        await this.inOrder(wire, outcome.command, outcome.browser, polledAt);
         return;
+    }
+  }
+
+  /**
+   * 복호한 명령을 채널 순서대로(KAN-2042 «5.2») — 보통은 poll 한 바퀴가 끝까지 기다린다. 기본 Agent 조회·만들기는 기다리지 않아 다른 채널의 입력과 다음
+   * poll 이 이어지고, 그동안 온 같은 채널의 명령은 앞 명령이 끝난 뒤에 한다(그 사이 채널이 닫혔으면 하지 않는다).
+   * ★조회만은 앞 명령을 기다리지 않는다 — 읽기만이고, 새 조회가 닿아야 holder 가 같은 Agent 의 앞 조회를 멈춘다. 실행 확인 지점은 앞 번호 뒤에 넘긴다.
+   */
+  private async inOrder(wire: WireCommand, command: Exclude<ChannelCommand, { kind: "confirm" }>, browser: ChannelBrowser, polledAt: number): Promise<void> {
+    const { channelId } = wire;
+    const ahead = this.lanes.get(channelId);
+    const query = command.kind === "agentOptions";
+    if (!ahead && !query && command.kind !== "agentCreate") {
+      await this.perform(wire, command, browser, polledAt);
+      return;
+    }
+    const work = query ? this.agentOptions(wire, command, polledAt) : (ahead ?? Promise.resolve()).then(async () => {
+      if (this.book.isActive(channelId)) await this.perform(wire, command, browser, polledAt);
+      else this.deps.log.write({ event: "remote_command_skipped", channelId, n: wire.n, why: "unknown-channel" });
+    });
+    const lane: Promise<void> = Promise.all([ahead, work.catch((error: unknown) => daemonFailed(this.deps, command.kind, wire.session, error))]).then(() => {
+      if (query && this.book.executed(channelId, wire.n)) this.hooks.refreshChannel(channelId);
+      if (this.lanes.get(channelId) === lane) this.lanes.delete(channelId);
+    });
+    this.lanes.set(channelId, lane);
+  }
+
+  private async perform(wire: WireCommand, command: Exclude<ChannelCommand, { kind: "confirm" | "agentOptions" }>, browser: ChannelBrowser,
+    polledAt: number): Promise<void> {
+    if (command.kind === "device") await this.device(wire, command, browser);
+    else if (command.kind === "image") await this.image(wire, command);
+    else if (command.kind === "submit") await this.submit(wire, command, polledAt);
+    else if (command.kind === "mail") await this.mail(wire, command, polledAt);
+    else await this.execute(wire, command, browser, polledAt);
+  }
+
+  /** 이 채널의 기본 Agent 연결 — 부르는 쪽이 채널이 열려 있음을 본 그 자리에서(await 전에) 받는다. */
+  private agentControl(channelId: string): DaemonControl {
+    let control = this.agents.get(channelId);
+    if (!control) {
+      control = this.control.sibling();
+      this.agents.set(channelId, control);
+    }
+    return control;
+  }
+
+  /**
+   * 기본 Agent 의 고급 설정 후보 조회(KAN-2042 «4.2») — 세션·이름·생성 한도를 쓰지 않는다. 답 봉투 {opId, kind:"agentOptions", ok, detail?, result}.
+   * ok:true 는 «이 PC 가 물어봤다»는 뜻이고 결과는 result.state(ready·unsupported·authRequired·timeout·failed) — 읽기만이라 답을 못 받은 조회도
+   * 다시 시도할 수 있는 timeout·failed 로 답한다. ok:false 는 묻지 않았다(원격 꺼짐·이 링크가 알리지 않음·기한 지남).
+   */
+  private async agentOptions(wire: WireCommand, command: Extract<ChannelCommand, { kind: "agentOptions" }>, polledAt: number): Promise<void> {
+    const { opId, createId, projectUuid, agent, mode } = command;
+    this.deps.log.write({ event: "remote_command", type: command.kind, channelId: wire.channelId, n: wire.n, opId,
+      ...(wire.requestId ? { requestId: wire.requestId } : {}) });
+    const body = (result: Record<string, unknown>): Record<string, unknown> => ({ opId, kind: command.kind, ok: true, result: { agent, createId, ...result } });
+    let answer: Record<string, unknown>;
+    let code: string | undefined;
+    let deadline = 0;
+    try {
+      const control = this.agentControl(wire.channelId);
+      if (this.remote() !== "on") throw new TermError("REMOTE_OFF", "Terminals from the web are turned off on this PC.");
+      deadline = this.webDeadline(wire, polledAt);
+      const data = await this.inSessionFolder(projectUuid, createId, (cwd) => control.request((caps) => {
+        this.assertAgents(caps);
+        return { op: "agent-options", agent, mode, channel: wire.channelId, createId, cwd, env: this.deps.sessionEnv, deadline };
+      }), false);
+      const result = data as { state?: unknown; reason?: unknown } | undefined;
+      if (typeof result?.state !== "string") throw new TermError("TERM_DAEMON_BAD_RESPONSE", "The term holder answered without a state.");
+      if (result.state !== "ready") code = result.state;
+      if (result.reason === "notInstalled") this.hooks.agentsChanged();
+      answer = body({ ...result });
+    } catch (error) {
+      code = errorCode(error);
+      this.deps.log.write({ event: "remote_daemon_error", op: command.kind, code });
+      answer = code === "REMOTE_OFF" || code === "TERM_BAD_REQUEST"
+        ? { opId, kind: command.kind, ok: false, detail: `${code}: ${error instanceof Error ? error.message : String(error)}`, result: {} }
+        : body({ state: Date.now() >= deadline ? "timeout" : "failed", reason: code });
+    }
+    // 본문 상한(64 KiB)을 넘긴 목록은 잘라 보내지 않는다 — 웹이 아직 기다리면 작은 실패 답으로.
+    await this.sendResult(wire, command.kind, "", opId, answer, answer.ok === true, code, false,
+      { body: body({ state: "failed", reason: "tooLarge" }), code: "tooLarge", until: polledAt + (wire.answerMs ?? 0) });
+  }
+
+  /**
+   * 웹이 기다리는 명령을 holder 에 넘길 기한 — 웹이 기다리는 끝과 데몬 응답 기한 중 빠른 쪽(holder 도 시작 직전에 이 기한을 본다). 한 번 정하고 단계마다
+   * 새로 주지 않는다. 요청 id·기한이 없거나 이미 지났으면 던진다(아무것도 하지 않는다).
+   */
+  private webDeadline(wire: WireCommand, polledAt: number): number {
+    const deadline = wire.answerMs === undefined ? undefined : Math.min(polledAt + wire.answerMs, Date.now() + DAEMON_RESPONSE_TIMEOUT_MS);
+    if (!wire.requestId || deadline === undefined || Date.now() >= deadline) {
+      throw new TermError("TERM_BAD_REQUEST", "The web already stopped waiting for this request (or sent no deadline); no session was started.");
+    }
+    return deadline;
+  }
+
+  /** 기본 Agent 요청을 지금 보내도 되나 — 이 링크가 알리는 중이고, 방금 물은 바깥·holder 가 세 op 를 칸까지 다 안다. */
+  private assertAgents(caps: OuterCaps | undefined): void {
+    if (!this.hooks.agentsOn() || !caps || !relaysFully(caps, AGENT_OPS)) {
+      throw new TermError("TERM_BAD_REQUEST", "This PC does not offer agent settings right now; nothing was started.");
+    }
+  }
+
+  /** 웹 총괄을 지금 만들어도 되나 — 이 링크가 그 도구를 알린다(주체·서버·거절 여부까지 본 값). create-main 과 기본 Agent 의 «기본 지휘 규칙»이 같은 자격이다. */
+  private assertMainOffered(tool: string): void {
+    if (!this.hooks.rulesOn()?.some((offered) => offered === tool)) {
+      throw new TermError("TERM_BAD_REQUEST", `This PC does not offer coordinator rules for ${tool} right now; no session was started.`);
     }
   }
 
@@ -1280,14 +1503,16 @@ class CommandRunner {
 
   /**
    * 봉인 답 한 벌 보내기(모든 CRUD 답의 한 곳) — AAD {answer, session, opId} 로 봉인 → requestId 가 있으면 서버 answer(바깥 code 는 허용 목록만) →
-   * raise 면 실행 확인 지점을 올린다. 결과 줄은 늘 남는다(봉인을 못 해도).
+   * raise 면 실행 확인 지점을 올린다. 결과 줄은 늘 남는다(봉인을 못 해도). 프로젝트는 요청의 선 위 칸 그대로 AAD 에(봉인 본문과 같음을 받을 때 봤다).
+   * smaller 가 있으면 서버가 본문 상한(413)으로 거절했을 때 그때까지 한해 그 답을 대신 보낸다.
    */
-  private async sendResult(wire: WireCommand, kind: "device" | "image" | "submit" | "mail", session: string, opId: string, body: Record<string, unknown>,
-    ok: boolean, code: string | undefined, raise: boolean): Promise<void> {
+  private async sendResult(wire: WireCommand, kind: CommandKind, session: string, opId: string, body: Record<string, unknown>,
+    ok: boolean, code: string | undefined, raise: boolean, smaller?: { body: Record<string, unknown>; code: string; until: number }): Promise<void> {
     const failure = ok ? undefined : { code: code ?? "TERM_FAILED" };
+    const linkId = this.linkId();   // 봉인하는 사이 다시 열려도 새 링크로 보내지 않는다
     let box: { n: number; c: string };
     try {
-      box = await this.book.seal(wire.channelId, { kind: "answer", session, opId }, body);
+      box = await this.book.seal(wire.channelId, { kind: "answer", session, opId, ...(wire.projectUuid ? { projectUuid: wire.projectUuid } : {}) }, body);
     } catch (error) {
       // 채널이 이미 닫혔다(자기 키를 지운 device 등) — 답은 못 간다(웹은 «결과 미확정»).
       const reason = error instanceof ChannelSealError && error.reason !== "CHANNEL_GONE" ? error.reason : undefined;
@@ -1298,27 +1523,30 @@ class CommandRunner {
     if (wire.requestId) {
       try {
         await this.deps.http.call("answer", {
-          linkId: this.linkId(), requestId: wire.requestId, channelId: wire.channelId, ...box, ok: failure === undefined,
+          linkId, requestId: wire.requestId, channelId: wire.channelId, ...box, ok: failure === undefined,
           ...(failure ? { code: answerCodeOf(failure.code) } : {}),
         }, { signal: this.stopSignal });
-      } catch {
-        // 응답 줄은 공용 입구가 남겼다 — 웹은 기한이면 «결과 미확정».
+      } catch (error) {
+        // 응답 줄은 공용 입구가 남겼다 — 웹은 기한이면 «결과 미확정»(504 ANSWER_TIMEOUT · §13-1).
+        if (smaller && error instanceof PcCallError && error.status === 413 && Date.now() < smaller.until) {
+          await this.sendResult(wire, kind, session, opId, smaller.body, ok, smaller.code, raise);
+          return;
+        }
       }
     }
     const raised = raise && this.book.executed(wire.channelId, wire.n);
-    this.logResult(wire, kind, session, failure === undefined, failure?.code, raised ? wire.n : undefined);
+    this.logResult(wire, kind, session, failure === undefined, failure?.code ?? code, raised ? wire.n : undefined);
     if (raised) this.hooks.refreshChannel(wire.channelId);
   }
 
-  private async execute(wire: WireCommand, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" | "submit" | "mail" }>, browser: ChannelBrowser,
-    polledAt: number): Promise<void> {
-    const creating = command.kind === "create" || command.kind === "create-main";
+  private async execute(wire: WireCommand, command: DirectCommand, browser: ChannelBrowser, polledAt: number): Promise<void> {
+    const creating = creates(command);
     const session = creating ? command.name : command.session;
     const opId = "opId" in command ? command.opId : undefined;
     this.deps.log.write({ event: "remote_command", type: command.kind, channelId: wire.channelId, n: wire.n, session,
       ...(opId ? { opId } : {}), ...(wire.requestId ? { requestId: wire.requestId } : {}),
       ...(command.kind === "input" ? { bytes: command.bytes.length } : {}) });
-    let failure: { code: string; message: string } | undefined;
+    let failure: Failure | undefined;
     let applied: Applied = {};
     if (this.remote() !== "on") {
       // ★이중 거절 — 서버가 먼저 막지만 PC 도 원격이 꺼졌으면 하지 않는다.
@@ -1329,14 +1557,15 @@ class CommandRunner {
       try {
         applied = await this.apply(wire, command, polledAt);
       } catch (error) {
-        failure = { code: errorCode(error), message: error instanceof Error ? error.message : String(error) };
+        failure = { code: errorCode(error), message: error instanceof Error ? error.message : String(error),
+          ...(error instanceof AgentRefused ? { result: error.result } : {}) };
         // ★코드만 — 원문(경로 등)은 봉인 답의 detail 에만(§11-5). 원인은 데몬 로그의 응답 줄에 있다.
         this.deps.log.write({ event: "remote_daemon_error", op: command.kind, session, code: failure.code });
       }
     }
-    const crud = creating || command.kind === "kill" || command.kind === "label";
     // ★명령 한 건의 실패는 그 명령의 결과일 뿐 — 채널을 닫지 않는다(0.21.6 · Ryan 12-20: 휠 한 번의 거절로 채널이 닫혀 «실행됐는지 모르는 입력
     //   7건»이 떴다). 닫는 것은 채널로 더 할 일이 없을 때뿐 — 원격이 꺼졌거나(REMOTE_OFF) 웹이 겨눈 세션이 바뀌었다(SESSION_REPLACED · 웹이 다시 연다).
+    const crud = creating || command.kind === "kill" || command.kind === "label" ? command : undefined;
     const code = crud ? undefined : failure?.code;
     if (code === "SESSION_REPLACED" || code === "REMOTE_OFF") {
       this.logResult(wire, command.kind, session, false, code);
@@ -1344,57 +1573,31 @@ class CommandRunner {
       return;
     }
     if (creating && !failure) {
-      // 데몬이 실제로 만든 뒤에만(§11-7) — 첫 명령이 있으면(총괄 생성은 늘 도구) «명령 시작», 없으면 «새 셸». 명령 원문·폴더는 싣지 않는다.
-      const started = command.kind === "create-main" || (command.command !== undefined && command.command.trim() !== "");
+      // 데몬이 실제로 만든 뒤에만(§11-7) — 첫 명령이 있으면(총괄·기본 Agent 는 늘 도구) «명령 시작», 없으면 «새 셸». 명령 원문·폴더는 싣지 않는다.
+      const started = command.kind !== "create" || (command.command !== undefined && command.command.trim() !== "");
       void this.deps.notifier.notify({ kind: started ? "command" : "shell", keyId: browser.keyId, browserName: browser.name });
     }
     // 만들기·끄기·label 의 결과를 모르면(데몬이 답 전에 끊김·시간 초과) 거절로 답하지 않는다 — 웹이 다시 보내 두 번 실행되지 않게
     // (설계 4절 규칙 3 · 실제 거절 답만 확정 거절). 웹은 답 기한으로 «결과 미확정»을 본다.
-    const answers = crud && !(failure && resultUnknown(failure.code));
-    if (answers && !(await this.answer(wire, command, applied, failure))) return;   // 봉인 못 함 — 채널을 닫았다
+    if (crud && !(failure && resultUnknown(failure.code))) {
+      // 봉인 본문 {opId, kind, session, instance?, ok, detail? | result?} — result 는 총괄·기본 Agent 만들기의 것(명령·환경·원문 없음).
+      const result = failure ? failure.result : applied.result;
+      await this.sendResult(wire, command.kind, session, crud.opId, {
+        opId: crud.opId,
+        kind: command.kind,
+        session,
+        ...(applied.instance ? { instance: applied.instance } : {}),
+        ok: failure === undefined,
+        ...(failure && !failure.result ? { detail: `${failure.code}: ${failure.message}` } : {}),
+        ...(result ? { result } : {}),
+      }, failure === undefined, failure?.code, true);
+      return;
+    }
     // 실행 확인 지점은 처리한 명령마다 넘긴다(실패도) — 한 건이 멈춰 세우면 뒤 입력이 모두 «미확인»으로 남는다. 답 없는 명령(input·key·resize)의
     // 실패는 웹에 따로 가지 않는다 — 결과 줄(code)에만 남는다.
     const raised = this.book.executed(wire.channelId, wire.n);
     this.logResult(wire, command.kind, session, failure === undefined, failure?.code, raised ? wire.n : undefined);
     if (raised) this.hooks.refreshChannel(wire.channelId);
-  }
-
-  /**
-   * CRUD 답 — 봉인 본문 {opId, kind, session?, instance?, ok, detail?} · 총괄 생성 성공이면 result {rules}(holder 의 시작문 결과 — 명령·환경·원문 없음).
-   * 바깥 code 는 허용 목록만(A7). 봉인을 못 하면 채널을 닫고 false.
-   */
-  private async answer(wire: WireCommand, command: Extract<ChannelCommand, { kind: "create" | "create-main" | "kill" | "label" }>, applied: Applied,
-    failure: { code: string; message: string } | undefined): Promise<boolean> {
-    const creating = command.kind === "create" || command.kind === "create-main";
-    const session = creating ? command.name : command.session;
-    const projectUuid = creating ? command.projectUuid : undefined;
-    let box: { n: number; c: string };
-    try {
-      box = await this.book.seal(wire.channelId, { kind: "answer", session, opId: command.opId, ...(projectUuid ? { projectUuid } : {}) }, {
-        opId: command.opId,
-        kind: command.kind,
-        session,
-        ...(applied.instance ? { instance: applied.instance } : {}),
-        ok: failure === undefined,
-        ...(failure ? { detail: `${failure.code}: ${failure.message}` } : {}),
-        ...(command.kind === "create-main" && !failure && applied.rules ? { result: { rules: applied.rules } } : {}),
-      });
-    } catch (error) {
-      const reason = error instanceof ChannelSealError && error.reason !== "CHANNEL_GONE" ? error.reason : "COMMAND_FAILED";
-      this.logResult(wire, command.kind, session, false, failure?.code ?? reason);
-      await this.hooks.closeChannel(wire.channelId, reason);
-      return false;
-    }
-    if (!wire.requestId) return true;   // 서버 상관 id 가 없으면 돌려줄 곳이 없다(결과 줄은 남는다)
-    try {
-      await this.deps.http.call("answer", {
-        linkId: this.linkId(), requestId: wire.requestId, channelId: wire.channelId, ...box, ok: failure === undefined,
-        ...(failure ? { code: answerCodeOf(failure.code) } : {}),
-      }, { signal: this.stopSignal });
-    } catch {
-      // 응답 줄은 공용 입구가 남겼다 — 웹은 기한(504 ANSWER_TIMEOUT)이면 «결과 미확정»(§13-1).
-    }
-    return true;
   }
 
   private logResult(wire: WireCommand, type: string, session: string, ok: boolean, code?: string, executedThrough?: number): void {
@@ -1407,8 +1610,7 @@ class CommandRunner {
    * 명령 하나를 데몬에 — ★세션을 겨누는 명령은 인스턴스를 싣는다. 비교는 데몬이 적용하는 자리에서(§14-6 4 — 여기서 미리 보지 않는다).
    * 데몬 응답에 인스턴스가 없으면 옛 데몬이다(검사를 하지 않았다) — 실패로 친다.
    */
-  private async apply(wire: WireCommand, command: Exclude<ChannelCommand, { kind: "confirm" | "device" | "image" | "submit" | "mail" }>,
-    polledAt: number): Promise<Applied> {
+  private async apply(wire: WireCommand, command: DirectCommand, polledAt: number): Promise<Applied> {
     const channelId = wire.channelId;
     switch (command.kind) {
       case "input": {
@@ -1448,27 +1650,45 @@ class CommandRunner {
       case "create-main": {
         // ★만들 때마다 다시 본다(«5.2» 4) — 이 링크가 지금 그 도구를 알리고, 기한·요청 id 가 있고 아직 안 지났을 때만. 기한은 웹이 기다리는 끝과
         //   데몬 응답 기한 중 빠른 쪽(holder 도 이 기한으로 시작 직전을 본다).
-        if (!this.hooks.rulesOn()?.includes(command.tool)) {
-          throw new TermError("TERM_BAD_REQUEST", `This PC does not offer coordinator rules for ${command.tool} right now; no session was started.`);
-        }
-        const deadline = wire.answerMs === undefined ? undefined : Math.min(polledAt + wire.answerMs, Date.now() + DAEMON_RESPONSE_TIMEOUT_MS);
-        if (!wire.requestId || deadline === undefined || Date.now() >= deadline) {
-          throw new TermError("TERM_BAD_REQUEST", "The web already stopped waiting for this request (or sent no deadline); no session was started.");
-        }
+        this.assertMainOffered(command.tool);
+        const deadline = this.webDeadline(wire, polledAt);
         const applied = await this.created(command, undefined, async (cwd, project) => {
           // ★같은 연결에서 caps 를 읽고 그 holder 에 고정한다 · 자동 재전송 없음(연결이 바뀌면 결과 미확정 — 다시 보내지 않는다).
           const result = await termRequestAfterCaps(this.deps.paths, this.control.connect(), (caps) => {
-            if (!caps || !webMainReady(caps) || (command.tool === "agy" && !agyMainReady(caps))) {
-              throw new TermError("TERM_BAD_REQUEST", "This PC's term service changed and no longer offers coordinator rules; no session was started.");
-            }
+            assertMainReady(caps, command.tool);
             return { op: "rules-new", holder: caps.holder, name: command.name, cwd, tool: command.tool, env: this.deps.sessionEnv,
               ...(project !== undefined ? { project } : {}), deadline, intent: { kind: "web", ...command.options } };
           });
           if (!result.daemon) throw new TermError("TERM_DAEMON_GONE", "No term daemon is running.");
           return result.data;
         });
-        if (!applied.rules) throw new TermError("TERM_DAEMON_NO_RESPONSE", "The term holder did not say whether the coordinator rules were added.");
-        return applied;
+        return { ...applied, result: { rules: addedRules(applied) } };
+      }
+      case "agentCreate": {
+        // 고른 식별자만 넘긴다 — 권한·후보의 재확인, 실행 인자, 화면 대조는 holder 한 곳이다. 거절(띄우지 않음·치움)은 던져 방금 만든 폴더를 치운다.
+        const { agent, mode, selection, main } = command;
+        const tool = AGENT_EXECUTABLES[agent];
+        const control = this.agentControl(channelId);
+        if (main) this.assertMainOffered(tool);
+        const deadline = this.webDeadline(wire, polledAt);
+        let outcome: Record<string, unknown> = {};
+        const applied = await this.created(command, undefined, async (cwd, project) => {
+          const data = await control.request((caps) => {
+            this.assertAgents(caps);
+            if (main) assertMainReady(caps, tool);
+            return { op: "agent-create", name: command.name, agent, mode, ...(selection ? { selection } : {}), channel: channelId, createId: command.opId, cwd,
+              env: this.deps.sessionEnv, ...(project !== undefined ? { project } : {}), ...(main ? { main } : {}), deadline };
+          });
+          try {
+            outcome = agentOutcome(data);
+          } catch (error) {
+            // 알린 권한 보고와 지금 PC 가 다르다 — 보고를 다시 받는다(모델 조회 없음).
+            if (error instanceof AgentRefused && (error.result.field === "mode" || error.result.reason === "notInstalled")) this.hooks.agentsChanged();
+            throw error;
+          }
+          return data;
+        });
+        return { ...applied, result: { ...outcome, ...(main ? { rules: addedRules(applied) } : {}) } };
       }
       case "kill": {
         const instance = checked(await this.control.request({ op: "kill", name: command.session, instance: command.instance }));
@@ -1485,7 +1705,7 @@ class CommandRunner {
   }
 
   /**
-   * 만들기 한 벌(create·create-main) — 폴더를 주면 그대로(절대 만들거나 지우지 않는다) · 비면 세션 폴더를 만들고, 거절되면 방금 만든 것만 지운다.
+   * 만들기 한 벌(create·create-main·agentCreate) — 폴더를 주면 그대로(절대 만들거나 지우지 않는다) · 비면 세션 폴더를 만들고, 거절되면 방금 만든 것만 지운다.
    * 프로젝트 꼬리표는 폴더를 주든 말든 같은 검사(isUuid)를 지나야 데몬에 간다. 결과를 모르면 폴더를 남긴다(설계 4절 규칙 3).
    */
   private async created(command: { opId: string; name: string; projectUuid?: string }, given: string | undefined,
@@ -1494,21 +1714,8 @@ class CommandRunner {
     if (project !== undefined && !isUuid(project)) {
       throw new TermError("TERM_BAD_REQUEST", `The project "${project}" is not a UUID, so the session was not made.`);
     }
-    let cwd = given;
-    let made: string | undefined;
-    if (cwd === undefined) {
-      const fresh = await this.sessionFolder(project, command.opId);
-      cwd = fresh.folder;
-      if (fresh.made) made = fresh.folder;
-    }
-    let created: unknown;
-    try {
-      created = await send(cwd, project);
-    } catch (error) {
-      // 결과를 모르면 지우지 않는다 — 그 폴더에서 세션이 이미 돌고 있을 수 있다(설계 4절 규칙 3).
-      if (made && !(error instanceof TermError && resultUnknown(error.code))) await this.dropSessionFolder(command.opId, made);
-      throw error;
-    }
+    const created = given !== undefined ? await send(given, project)
+      : await this.inSessionFolder(project, command.opId, (cwd) => send(cwd, project), true);
     if (project !== undefined && createdProject(created) !== project) {
       this.deps.log.write({ event: "remote_create_project_dropped", opId: command.opId, session: command.name });
     }
@@ -1524,24 +1731,61 @@ class CommandRunner {
   }
 
   /**
-   * 웹이 폴더를 비운 만들기 — {@link webSessionFolder}(꼬리표가 있으면 프로젝트 아래)를 만든다. 폴더 이름은 브라우저가 봉인 전에 정한
-   * 연산 ID(UUID — 만들기마다 새 값, §12-2)라 세션마다 새 폴더가 되고, remote_command 로그 줄(같은 opId)로 어느 만들기의 폴더인지 잇는다.
+   * 웹이 폴더를 비운 만들기와 그 앞의 조회 — {@link webSessionFolder}(꼬리표가 있으면 프로젝트 아래)를 만들어 그 안에서 일한다. 폴더 이름은 브라우저가 봉인 전에 정한
+   * 만들기 ID(UUID — 만들기마다 새 값, §12-2)라 세션마다 새 폴더가 되고, remote_command 로그 줄(같은 opId)로 어느 만들기의 폴더인지 잇는다.
+   * ★같은 폴더를 쓰던 일이 모두 끝났고 세션이 이어받지 않았으면 이번에 만든 빈 폴더만 지운다. 만들기(starts)가 성공했거나 결과를 모르면 남긴다 —
+   *   그 폴더에서 세션이 이미 돌고 있을 수 있다(설계 4절 규칙 3).
    */
-  private async sessionFolder(projectUuid: string | undefined, opId: string): Promise<{ folder: string; made: boolean }> {
-    const folder = webSessionFolder(this.deps.appHome, projectUuid, opId);
-    const made = !existsSync(folder);
-    await ensurePrivateDir(folder);
-    return { folder, made };
+  private async inSessionFolder<T>(projectUuid: string | undefined, createId: string, work: (folder: string) => Promise<T>, starts: boolean): Promise<T> {
+    const folder = webSessionFolder(this.deps.appHome, projectUuid, createId);
+    const use = this.folders.get(folder) ?? { users: 0, made: !existsSync(folder), kept: false };
+    this.folders.set(folder, use);
+    use.users += 1;
+    try {
+      await ensurePrivateDir(folder);
+      const done = await work(folder);
+      use.kept ||= starts;
+      return done;
+    } catch (error) {
+      use.kept ||= starts && error instanceof TermError && resultUnknown(error.code);
+      throw error;
+    } finally {
+      use.users -= 1;
+      if (use.users === 0) {
+        this.folders.delete(folder);
+        if (use.made && !use.kept) this.dropSessionFolder(createId, folder);
+      }
+    }
   }
 
-  /** 거절된 만들기 — 방금 만든 세션 폴더를 비어 있을 때만 지운다(rmdir, 재귀 아님). 못 지우면 한 줄 남기고 넘어간다. */
-  private async dropSessionFolder(opId: string, folder: string): Promise<void> {
+  /** 방금 만든 세션 폴더를 비어 있을 때만 지운다(rmdir, 재귀 아님 · 다음 일이 같은 폴더를 새로 만드는 것과 섞이지 않게 동기로). 못 지우면 한 줄 남기고 넘어간다. */
+  private dropSessionFolder(opId: string, folder: string): void {
     try {
-      await rmdir(folder);
+      rmdirSync(folder);
     } catch (error) {
       this.deps.log.write({ event: "remote_session_folder_kept", opId, code: errorCode(error) });
     }
   }
+}
+
+/** 총괄로 만든 답의 시작문 결과 — holder 가 말하지 않았으면 결과를 모르는 것이다. */
+function addedRules(applied: Applied): TermRulesInfo {
+  if (!applied.rules) throw new TermError("TERM_DAEMON_NO_RESPONSE", "The term holder did not say whether the coordinator rules were added.");
+  return applied.rules;
+}
+
+/**
+ * agent-create 응답 → 봉인 답의 result {state: started|verified, actual?}. 확인된 거절(인스턴스 없음 — 세션 0)은 그 칸만 골라 {@link AgentRefused} 로,
+ * 어느 쪽도 아니면 결과를 모르는 것이다. 세션 정보(폴더·명령)는 싣지 않는다. 순수 함수.
+ */
+function agentOutcome(data: unknown): Record<string, unknown> {
+  const { state, actual, field, requested, reason } = (data ?? {}) as Record<string, unknown>;
+  if (typeof state === "string" && sessionInstance(data)) return { state, ...(actual !== undefined ? { actual } : {}) };
+  if (typeof state !== "string" || state === "started" || state === "verified") {
+    throw new TermError("TERM_DAEMON_NO_RESPONSE", "The term holder did not say whether the agent was started.");
+  }
+  throw new AgentRefused({ state, ...(field !== undefined ? { field } : {}), ...(requested !== undefined ? { requested } : {}),
+    ...(actual !== undefined ? { actual } : {}), ...(reason !== undefined ? { reason } : {}) });
 }
 
 /** 총괄 생성 응답의 시작문 결과 — 웹이 받는 두 모양(main·system·applied / plain·applied false·사유)일 때만. 아니면 undefined. 순수 함수. */
@@ -1641,9 +1885,10 @@ function serverFeatures(value: unknown): string[] {
 }
 
 /** 올린 목록의 열쇠 — ★실제 보낸 모양(세션 + 사용 의사 칸)으로 견준다(설계 «7 연동 순서» 3). 순수 함수. */
-function uploadKey(sessions: Listing["sessions"], submit: boolean, mail: boolean, outdated?: OutdatedHolder, rows = false, rules?: readonly string[]): string {
+function uploadKey(sessions: Listing["sessions"], submit: boolean, mail: boolean, outdated?: OutdatedHolder, rows = false, rules?: readonly string[],
+  agents?: AgentCapabilities): string {
   return `${sessionsKey(sessions)}${submit ? "\u0000submitV1" : ""}${mail ? "\u0000mailV1" : ""}${outdated ? `\u0000holderOutdated:${outdated.holderVersion}` : ""}`
-    + (rows ? "\u0000sessionRowV1" : "") + (rules ? `\u0000termRulesV1:${rules.join(",")}` : "");
+    + (rows ? "\u0000sessionRowV1" : "") + (rules ? `\u0000termRulesV1:${rules.join(",")}` : "") + (agents ? `\u0000agentLaunchV1:${JSON.stringify(agents)}` : "");
 }
 
 /** 지금 holder 가 웹 사용자 제출(op submit)을 아나 — 바깥의 caps.talk(holder 말). 데몬이 없거나 옛 구조·못 물으면 false(남기고). */
@@ -1676,9 +1921,7 @@ async function holderMails(deps: BridgeDeps): Promise<boolean> {
   try {
     const answer = await daemonCaps(deps.paths);
     const caps = answer.daemon ? answer.caps : undefined;
-    const knows = (talk: Record<string, string[]> | undefined, op: string): boolean =>
-      HOLDER_TALK[op]!.every((field) => talk?.[op]?.includes(field) === true);
-    return caps !== undefined && knows(caps.talk, "mail-action") && knows(caps.outerTalk, "mail-action") && caps.talk.read?.includes("channel") === true
+    return caps !== undefined && relaysFully(caps, ["mail-action"]) && caps.talk.read?.includes("channel") === true
       && relays(caps, "remote-link");
   } catch (error) {
     daemonFailed(deps, "caps", undefined, error);
@@ -1694,17 +1937,43 @@ async function holderRulesTools(deps: BridgeDeps): Promise<WebMainTool[] | null>
   try {
     const answer = await daemonCaps(deps.paths);
     const caps = answer.daemon ? answer.caps : undefined;
-    return caps !== undefined && webMainReady(caps) ? ["claude", ...(agyMainReady(caps) ? ["agy" as const] : [])] : null;
+    const tools = WEB_MAIN_TOOLS.filter((tool) => webMainReady(caps, tool));
+    return tools.length > 0 ? tools : null;
   } catch (error) {
     daemonFailed(deps, "caps", undefined, error);
     return null;
   }
 }
 
-/** 이 조합이 웹 총괄 생성을 받나 — 목록 광고와 만들 때의 재확인이 같은 판정을 쓴다. 순수 함수. */
-function webMainReady(caps: OuterCaps): boolean {
-  const knows = (talk: Record<string, string[]> | undefined, op: string): boolean => HOLDER_TALK[op]!.every((field) => talk?.[op]?.includes(field) === true);
-  return supportsRulesIntent(caps) && ["remote-link", "remote-join"].every((op) => knows(caps.talk, op) && knows(caps.outerTalk, op));
+/** 이 조합이 그 도구의 웹 총괄 생성을 받나 — 목록 광고와 만들 때의 재확인이 같은 판정을 쓴다. 순수 함수. */
+function webMainReady(caps: OuterCaps | undefined, tool: string): caps is OuterCaps {
+  return caps !== undefined && supportsRulesIntent(caps) && relaysFully(caps, ["remote-link", "remote-join"]) && (tool !== "agy" || agyMainReady(caps));
+}
+
+/** 만들기 직전, 보내는 그 연결에서 — 아니면 던진다(보내지 않는다). */
+function assertMainReady(caps: OuterCaps | undefined, tool: string): asserts caps is OuterCaps {
+  if (!webMainReady(caps, tool)) {
+    throw new TermError("TERM_BAD_REQUEST", "This PC's term service changed and no longer offers coordinator rules; no session was started.");
+  }
+}
+
+/**
+ * 기본 Agent 권한 보고(KAN-2042 «4.1» 3) — 바깥·holder 가 세 op 를 칸까지 다 알 때만 묻는다. 모델 조회 0. null = 구판이라 모른다 · undefined = 이번에는 못 받았다
+ * (일시 실패 — 부르는 쪽은 앞 보고를 그대로 쓴다). 답이 응답 기한 안에 닿도록 holder 에는 조금 이른 기한을 준다(판 읽기가 멈춘 Agent 하나가 전체를 막지 않게).
+ */
+async function holderAgents(deps: BridgeDeps, access: TermAccess): Promise<AgentCapabilities | null | undefined> {
+  try {
+    const answer = await daemonCaps(deps.paths);
+    if (!answer.daemon) return undefined;
+    if (!answer.caps || !relaysFully(answer.caps, AGENT_OPS)) return null;
+    const report = await termRequest(deps.paths, { op: "agent-capabilities", cwd: deps.paths.dir, env: deps.sessionEnv,
+      deadline: Date.now() + DAEMON_RESPONSE_TIMEOUT_MS - INPUT_REFLECT_WAIT_MS }, access.connect());
+    // 서버가 아는 Agent 만 — 더 새 holder 의 모르는 Agent 하나로 광고 전체가 거절되지 않게.
+    return report.daemon ? Object.fromEntries(Object.entries(report.data as AgentCapabilities).filter(([agent]) => isAgentId(agent))) : undefined;
+  } catch (error) {
+    daemonFailed(deps, "agent-capabilities", undefined, error);
+    return undefined;
+  }
 }
 
 /** 웹 사용자 제출의 결과(term 우편함 03) — written · not-sent(쓰기 전 거절 확정) · partial(본문만) · unknown(썼는지 모름). */

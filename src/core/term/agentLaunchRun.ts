@@ -20,6 +20,21 @@ import type { TermAgentTool } from "./termRules";
  */
 export const AGENT_EXECUTABLES: Readonly<Record<AgentId, TermAgentTool>> = { "claude-code": "claude", codex: CODEX, antigravity: AGY };
 
+/**
+ * 지금 설치된 기본 Agent 의 실행 파일(실경로) 표지 — 프로그램을 띄우지 않고 PATH 만 본다. 다리는 이 값이 바뀌면 권한 보고를 다시 받는다(설계 4.1-3).
+ * 실경로를 못 풀면(막 바뀌는 중) 찾은 경로 그대로 — 다음에 볼 때 달라진다.
+ */
+export function installedAgents(env: NodeJS.ProcessEnv): string {
+  return JSON.stringify(Object.values(AGENT_EXECUTABLES).map((command) => {
+    const path = resolveCommand(command, env);
+    try {
+      return path === undefined ? null : realpathSync(path);
+    } catch {
+      return path;
+    }
+  }));
+}
+
 /** 조회 하나의 실행 조건 — 부르는 쪽(holder)이 정한다. */
 export interface AgentLaunchRun {
   spawnImpl: AgentSpawn;

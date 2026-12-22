@@ -201,11 +201,11 @@ export interface AgentSelection {
   effort?: string;
 }
 
-const AGENT_OPS: ReadonlySet<string> = new Set(["agent-capabilities", "agent-options", "agent-create"]);
+export const AGENT_OPS = ["agent-capabilities", "agent-options", "agent-create"] as const;
 
 /** 기본 Agent 실행 설정 요청인가 — 바깥이 holder 말을 먼저 보고 기한을 지키는 op. */
 export function isAgentRequest(request: TermRequestBody): request is TermAgentRequestBody {
-  return AGENT_OPS.has(request.op);
+  return AGENT_OPS.some((op) => op === request.op);
 }
 
 /** 사람 전용 op(decide·--owner 조회)에 바깥이 붙이는 소유자 확인 결과(07 «5.1» 4) — OS 사용자·연결 상대 pid·생성 시각·제어 터미널. CLI 입력으로 받지 않는다. */
@@ -498,7 +498,7 @@ export function parseClientMessage(line: string): TermClientMessage {
       return { id, op, name: stringField(record, "name"), cols: sizeField(record, "cols"), rows: sizeField(record, "rows"), ...optionalInstance(record) };
     default:
       if (WORKER_OPS.has(op)) return { id, ...parseWorkerRequest(op, record) };
-      if (AGENT_OPS.has(op)) return { id, ...parseAgentRequest(op, record) };
+      if ((AGENT_OPS as readonly string[]).includes(op)) return { id, ...parseAgentRequest(op, record) };
       throw new TermProtocolError(`Unknown op "${op}".`);
   }
 }
@@ -889,12 +889,13 @@ function parseAgentRequest(op: string, record: Record<string, unknown>): TermAge
   const popup = { ...common, agent, mode: nonEmptyField(record, "mode"), channel: nonEmptyField(record, "channel"), createId: uuidField(record, "createId") };
   if (op === "agent-options") return { op, ...popup };
   return { op: "agent-create", ...popup, name: nonEmptyField(record, "name"), ...callerField(record),
-    ...(record.selection === undefined ? {} : { selection: selectionField(record.selection) }),
+    ...(record.selection === undefined ? {} : { selection: parseAgentSelection(record.selection) }),
     ...(record.cols === undefined ? {} : { cols: sizeField(record, "cols") }), ...(record.rows === undefined ? {} : { rows: sizeField(record, "rows") }),
     ...(record.project === undefined ? {} : { project: projectField(record, "project") }), ...(record.main === true ? { main: true as const } : {}) };
 }
 
-function selectionField(value: unknown): AgentSelection {
+/** 고른 고급값 — 정의한 칸만. 다리의 봉인 본문(remoteChannel)과 holder 가 같은 파서를 쓴다. */
+export function parseAgentSelection(value: unknown): AgentSelection {
   const record = asRecord(value);
   exactKeys(record, ["context", "model", "effort"], `"selection"`);
   return { context: uuidField(record, "context"), model: nonEmptyField(record, "model"), ...(record.effort === undefined ? {} : { effort: nonEmptyField(record, "effort") }) };

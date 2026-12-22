@@ -347,6 +347,46 @@ describe("E2E 채널 장부 — hello·confirm·순서·봉인", () => {
     await expect(book.seal("c1", { kind: "frame", session: "a" }, {})).rejects.toMatchObject({ reason: "CHANNEL_GONE" });
   });
 
+  it("기본 Agent 두 명령(KAN-2042 «4.2») — 프로젝트가 있든 없든 AAD 와 봉인 본문이 같을 때만 · 정의한 칸만 · 식별자만 받는다 · 어긋나면 채널을 닫는다", async () => {
+    const { book, browser, trust } = await world();
+    const channel = await open(book, browser, trust, "c1");
+    const project = "0a1b2c3d-4e5f-4607-8899-aabbccddeeff";
+    const create = "2b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9";
+    const context = "3b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9";
+    const query = { opId: OP, createId: create, agent: "codex", mode: "readOnly" };
+    const take = async (kind: string, body: object, meta: object) => await book.receive(wire("c1", await channel.seal(kind, body, meta)));
+    expect(await take("agentOptions", query, { opId: OP })).toMatchObject({ type: "command", command: { kind: "agentOptions", ...query } });
+    expect(await take("agentOptions", { ...query, projectUuid: project }, { opId: OP, projectUuid: project }))
+      .toMatchObject({ type: "command", command: { kind: "agentOptions", projectUuid: project } });
+    const made = { opId: create, name: "review", agent: "codex", mode: "mine", selection: { context, model: "m-one", effort: "low" }, main: true };
+    const session = { session: "review", opId: create };
+    expect(await take("agentCreate", made, session)).toMatchObject({ type: "command", command: { kind: "agentCreate", ...made } });
+    expect(await take("agentCreate", { opId: create, name: "review", projectUuid: project, agent: "antigravity", mode: "plan" }, { ...session, projectUuid: project }))
+      .toEqual({ type: "command", browser: expect.anything(),
+        command: { kind: "agentCreate", opId: create, name: "review", projectUuid: project, agent: "antigravity", mode: "plan" } });
+
+    const { selection: _selection, ...plain } = made;
+    const bad: Array<[string, string, object, object]> = [
+      ["조회: 안에만 프로젝트", "agentOptions", { ...query, projectUuid: project }, { opId: OP }],
+      ["조회: 밖에만 프로젝트", "agentOptions", query, { opId: OP, projectUuid: project }],
+      ["조회: 밖에 세션", "agentOptions", query, { opId: OP, session: "review" }],
+      ["조회: createId 없음", "agentOptions", { opId: OP, agent: "codex", mode: "mine" }, { opId: OP }],
+      ["조회: 모르는 Agent", "agentOptions", { ...query, agent: "opencode" }, { opId: OP }],
+      ["조회: 웹이 정한 폴더", "agentOptions", { ...query, cwd: "/tmp" }, { opId: OP }],
+      ["만들기: 이름 다름", "agentCreate", plain, { ...session, session: "other" }],
+      ["만들기: 안에만 프로젝트", "agentCreate", { ...plain, projectUuid: project }, session],
+      ["만들기: 실행 인자", "agentCreate", { ...plain, args: ["--yolo"] }, session],
+      ["만들기: 모델 없는 추론", "agentCreate", { ...plain, selection: { context, effort: "low" } }, session],
+      ["만들기: 재개", "agentCreate", { ...plain, selection: { context, model: "m-one", resume: true } }, session],
+      ["만들기: main 이 false", "agentCreate", { ...plain, main: false }, session],
+    ];
+    for (const [index, [what, kind, body, meta]] of bad.entries()) {
+      const id = `bad-${index}`;
+      const other = await open(book, browser, trust, id);
+      expect(await book.receive(wire(id, await other.seal(kind, body, meta))), what).toEqual({ type: "close", reason: "DECRYPT_FAILED" });
+    }
+  });
+
   it("웹→PC 번호가 2^32 에 닿으면 MESSAGE_LIMIT(C-E4)", async () => {
     const { book, browser, trust } = await world();
     await open(book, browser, trust, "c1");

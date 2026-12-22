@@ -11,6 +11,8 @@ export class PcCallError<Op extends string = string> extends Error {
     readonly code?: string,
     /** 413 본문 상한 거절이면 서버가 알려 준 상한(오류 본문의 maxBytes) — 다리가 끝 기록을 그 안으로 나눠 다시 보낸다. */
     readonly maxBytes?: number,
+    /** 모양 거절(400)이면 서버가 알려 준 틀린 칸의 경로들(오류 본문의 violations[].path) — 다리가 그 선택 칸만 뺀다. 알려 주지 않았으면 undefined. */
+    readonly invalidPaths?: readonly string[],
   ) {
     super(message);
     this.name = "PcCallError";
@@ -63,12 +65,12 @@ export function createPcHttp<Op extends string, R extends { event: string }, O e
   sessionHeader?: string;
   logging: PcCallLogging<R, O>;
   /** 오류 종류 — 기능마다 이름을 달리 둘 때. */
-  error?: (message: string, op: Op, status?: number, code?: string, maxBytes?: number) => PcCallError<Op>;
+  error?: (message: string, op: Op, status?: number, code?: string, maxBytes?: number, invalidPaths?: readonly string[]) => PcCallError<Op>;
   fetchImpl?: typeof fetch;
 }): PcHttp<Op, O> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const base = `${input.endpoint.replace(/\/+$/, "")}/${input.path}/`;
-  const fail = input.error ?? ((message, op, status, code, maxBytes) => new PcCallError(message, op, status, code, maxBytes));
+  const fail = input.error ?? ((message, op, status, code, maxBytes, invalidPaths) => new PcCallError(message, op, status, code, maxBytes, invalidPaths));
   const { log } = input.logging;
   let sessionToken: string | undefined;
 
@@ -118,7 +120,8 @@ export function createPcHttp<Op extends string, R extends { event: string }, O e
           outcome = { ok: false, status: response.status, code };
           // 서버 오류 본문은 {code, message}(api ApiExceptionHandler 한 곳) — 설명은 message 칸.
           const maxBytes = response.status === 413 && typeof parsed?.maxBytes === "number" && parsed.maxBytes > 0 ? parsed.maxBytes : undefined;
-          throw fail(typeof parsed?.message === "string" ? parsed.message : `HTTP ${response.status}`, op, response.status, code, maxBytes);
+          throw fail(typeof parsed?.message === "string" ? parsed.message : `HTTP ${response.status}`, op, response.status, code, maxBytes,
+            violationPaths(parsed?.violations));
         }
         outcome = { ok: true, status: response.status, body: parsed ?? {} };
         return parsed ?? {};
@@ -133,6 +136,12 @@ export function createPcHttp<Op extends string, R extends { event: string }, O e
       }
     },
   };
+}
+
+/** 오류 본문의 violations[].path — 하나도 없으면 undefined. 순수 함수. */
+function violationPaths(value: unknown): string[] | undefined {
+  const paths = Array.isArray(value) ? value.flatMap((item: { path?: unknown } | null) => (typeof item?.path === "string" ? [item.path] : [])) : [];
+  return paths.length > 0 ? paths : undefined;
 }
 
 function parseJson(text: string): Record<string, unknown> | undefined {

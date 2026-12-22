@@ -1,51 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cli, daemonPids, env, holderPids, LONG, MAIL_TOOL_ARGS, ok, outside, pcBridgeSession, quote, rig, ROOT, sessions, sleep, TSX, until, useTermRig, VERIFIED } from "./termRig";
+import { cli, daemonPids, env, holderPids, LONG, MAIL_TOOL_ARGS, ok, outside, pcBridgeSession, rig, ROOT, sessions, sleep, TSX, until, useTermRig, VERIFIED } from "./termRig";
 import { openTermClient } from "../src/core/term/client";
 import { shellLineCommand } from "../src/core/os/launch";
 import { termPaths } from "../src/core/term/paths";
 import { renderTermRules } from "../src/core/term/termRules";
+import { fakeAgents } from "./support/fakeAgents";
 
 /**
  * KAN-2042 순서 2 — 기본 Agent 의 권한 보고·조회·만들기. 진짜 CLI·바깥·holder·PTY, 도구 자리만 대역(조회 = fakeAgentLaunch · 화면 = fakeAgentTui).
  * 종료 조건(설계 7절 2행): 조회 때 PTY·매니페스트·이력 0 · 확인 전 입력 0 · 이름 경합·취소·조기 종료·권한 소실·불일치 때 공개 0 · 정상이면 instance 하나.
  */
 useTermRig();
-beforeEach(tools);
+beforeEach(fakeAgents);
 
-const FAKE = join(ROOT, "test/fixtures/fakeAgentLaunch.mjs");
-const TUI = join(ROOT, "test/fixtures/fakeAgentTui.mjs");
 const CALL = join(ROOT, "test/fixtures/webMainCall.ts");
-const ROWS = ["g-hydro-high\tG Hydro (High)", "g-hydro-low\tG Hydro (Low)"];
-const HELP: Record<string, string> = {
-  claude: `  --permission-mode <mode>  Permission mode to use (choices: "acceptEdits",\n                            "bypassPermissions", "manual", "plan")\n  --model <model>`,
-  codex: "  -s, --sandbox <SANDBOX_MODE>",
-  agy: "  --mode     Set the agent execution mode for this session (accept-edits, auto, plan)\n  --model    Model",
-};
 type Data = Record<string, any>;
 const home = (file: string): string => join(rig.home, file);
 const read = (file: string): string => (existsSync(home(file)) ? readFileSync(home(file), "utf8") : "");
 const lines = (file: string): string[] => read(file).split("\n").filter(Boolean);
 const mode = (words: string): void => writeFileSync(home("tui.mode"), words);
-
-function tools(): void {
-  const bin = home("bin");
-  mkdirSync(bin);
-  for (const tool of ["claude", "codex", "agy"]) {
-    const node = quote(process.execPath);
-    writeFileSync(home(`help-${tool}`), `${HELP[tool]}\n`);
-    writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $1" >> "$HOME/calls.log"\ncase "$1" in\n--help) exec cat "$HOME/help-${tool}"${tool === "agy" ? " >&2" : ""};;\n`
-      + `--version|models|app-server) exec ${node} ${quote(FAKE)} "$@";;\nesac\nexec ${node} ${quote(TUI)} ${tool} "$@"\n`);
-    chmodSync(join(bin, tool), 0o755);
-  }
-  rig.env.PATH = `${bin}:${rig.env.PATH}`;
-  // 기본 만들기는 로그인 셸을 지난다 — 셸이 PATH 를 다시 짜도 대역이 먼저다(이 PC 의 진짜 도구를 띄우지 않는다).
-  for (const profile of [".zprofile", ".bash_profile", ".profile"]) writeFileSync(home(profile), `export PATH="$HOME/bin:$PATH"\n`);
-  rig.env.FAKE_AGY_ROWS = JSON.stringify(ROWS);
-  rig.env.FAKE_LAUNCH_LOG = home("launch.log");
-  writeFileSync(home("scenario"), "");
-}
 
 /** 세션 화면을 띄운 기록(대역 TUI). */
 const spawned = (): { pid: number; name: string; args: string[] }[] => lines("tui.log").map((line) => JSON.parse(line));

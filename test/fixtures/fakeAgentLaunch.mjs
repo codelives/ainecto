@@ -2,14 +2,17 @@
 //   codex app-server      → 줄 하나 = JSON-RPC 하나(실측 모양: jsonrpc 칸 없음). 받은 method 를 FAKE_LAUNCH_LOG 에 한 줄씩 남긴다.
 //   models                → agy models — stdout 에 FAKE_AGY_ROWS(JSON 배열의 «ID\t표시명» 줄), stderr 에 진행 안내.
 //   --version             → 한 줄.
-// FAKE_LAUNCH_SCENARIO 로 동작을 고른다:
+// FAKE_LAUNCH_SCENARIO(없으면 $HOME/scenario 의 낱말)로 동작을 고른다:
 //   codex: ok(3페이지) · provider(config.model_provider 있음) · repeat-cursor · page-error · empty · no-account · crash · hang · policy · dirty
 //   agy  : ok · exit1 · hang · empty
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
-const scenario = process.env.FAKE_LAUNCH_SCENARIO ?? "ok";
+const chosen = join(homedir(), "scenario");
+const scenario = process.env.FAKE_LAUNCH_SCENARIO ?? ((existsSync(chosen) && readFileSync(chosen, "utf8").trim()) || "ok");
 const log = (line) => { if (process.env.FAKE_LAUNCH_LOG) appendFileSync(process.env.FAKE_LAUNCH_LOG, `${line}\n`); };
 log(`pid ${process.pid} ${JSON.stringify(args)}`);
 

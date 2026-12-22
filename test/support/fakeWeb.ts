@@ -145,6 +145,28 @@ export class WebChannel {
     return { opId, requestId, meta };
   }
 
+  /** 기본 Agent 후보 조회(KAN-2042 «4.2») — 선 위에 session 없음 · 봉인 본문 {opId, createId, projectUuid?, agent, mode}. */
+  async agentOptions(body: { createId: string; agent: string; mode?: string; projectUuid?: string } & Record<string, unknown>,
+    options: { answerMs?: number } = { answerMs: 30_000 }): Promise<Crud> {
+    const opId = randomUUID();
+    return await this.agentLaunch("agentOptions", { mode: "mine", ...body, opId }, { opId, ...(body.projectUuid ? { projectUuid: body.projectUuid } : {}) }, options);
+  }
+
+  /** 기본 Agent 만들기 — 선 위는 create 와 같다. opId = 조회 때의 createId. */
+  async agentCreate(body: { opId?: string; name: string; agent: string; mode?: string; projectUuid?: string } & Record<string, unknown>,
+    options: { answerMs?: number } = { answerMs: 30_000 }): Promise<Crud> {
+    const opId = body.opId ?? randomUUID();
+    return await this.agentLaunch("agentCreate", { mode: "mine", ...body, opId },
+      { session: body.name, opId, ...(body.projectUuid ? { projectUuid: body.projectUuid } : {}) }, options);
+  }
+
+  private async agentLaunch(kind: string, body: unknown, meta: CmdMeta & { opId: string }, options: { answerMs?: number }): Promise<Crud> {
+    const requestId = randomUUID();
+    const sealed = await this.channel.seal(kind, body, meta);
+    this.fake.push({ type: "cmd", channelId: this.id, ...sealed, requestId, ...(options.answerMs !== undefined ? { answerMs: options.answerMs } : {}) });
+    return { opId: meta.opId, requestId, meta };
+  }
+
   async kill(session: string, instance: string): Promise<Crud> {
     const opId = randomUUID();
     const requestId = randomUUID();
