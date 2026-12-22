@@ -43,6 +43,8 @@ export interface DeskHost {
   discard(worker: TermSession): void;
   /** 사람 전용 op 의 소유자 확인(설계 «5.1» 4) — 아니면 TERM_OWNER_REQUIRED 로 던진다. */
   owner(proof: OwnerProof | undefined, caller: LineageEntry[] | undefined): Promise<void>;
+  /** 고른 모델·추론 수준의 실행 인자(AgentDesk.workerModel) — 이 PC 의 도구가 받지 않는 값이면 던진다. */
+  modelArgs(tool: TermAgentTool, selection: { model: string; effort?: string }, at: { cwd: string; env: Record<string, string> }, context: DeskContext): Promise<readonly string[]>;
   /** 장부 변화(관계 생김·끝)를 목록 구독자에게. */
   changed(): void;
 }
@@ -119,7 +121,9 @@ export class WorkerDesk {
     const cwd = request.cwd ?? main.spec.cwd;
     // 웹 목록은 프로젝트로 거른다 — 따로 정하지 않은 작업자는 총괄과 같은 프로젝트에 보인다.
     const project = request.project ?? main.spec.project;
-    const mail = await this.host.mailFacts(request.tool, { cwd, env: main.spec.env }, context);
+    const at = { cwd, env: main.spec.env };
+    const [mail, model] = await Promise.all([this.host.mailFacts(request.tool, at, context), request.model === undefined ? []
+      : this.host.modelArgs(request.tool, { model: request.model, ...(request.effort !== undefined ? { effort: request.effort } : {}) }, at, context)]);
     this.assertMain(main, request.parentInstance);
     this.assertCurrent(context);
     const attemptId = randomUUID();
@@ -134,7 +138,8 @@ export class WorkerDesk {
     this.tasks.set(request.taskId, reserved);
     this.host.claimName(request.name);
     const conversation = request.tool === "claude" ? resume ?? randomUUID() : undefined;
-    const plan = withMailTool(planWorkerLaunch(request.tool, conversation === undefined ? undefined : { id: conversation, resume: resume !== undefined }), request.tool, mail);
+    const plan = withMailTool(planWorkerLaunch(request.tool, conversation === undefined ? undefined : { id: conversation, resume: resume !== undefined }, model),
+      request.tool, mail);
     let worker: TermSession;
     try {
       worker = await this.host.spawnWorker(main, { name: request.name, cwd, tool: request.tool, launch: plan.argv, rules: plan.rules, mail: plan.mail,

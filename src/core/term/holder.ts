@@ -262,6 +262,7 @@ class Holder {
     linked: (session) => session.owner === undefined || (this.remoteLink !== undefined && this.remoteLink.bridge.alive && sameOwner(this.remoteLink.owner, session.owner)),
     discard: (worker) => this.killSession(worker),
     owner: (proof, caller) => this.ownerCheck(proof, caller),
+    modelArgs: (tool, selection, at, context) => this.agents.workerModel(tool, selection, at, context),
     changed: () => {
       this.notifySessions();
       this.wake.all();

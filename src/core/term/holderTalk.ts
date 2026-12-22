@@ -11,7 +11,7 @@
  */
 export const RULES_NEW_07 = ["holder", "name", "cwd", "tool", "env", "cols", "rows", "project", "caller", "deadline"] as const;
 
-/** 07 의 worker-start 칸 — 지원 판정은 이 배열만 본다. 뒤에 더한 선택 칸(keepOpen)을 모르는 holder 에서도 07 위임은 그대로 켜진다. */
+/** 07 의 worker-start 칸 — 지원 판정은 이 배열만 본다. 뒤에 더한 선택 칸(keepOpen·model·effort)을 모르는 holder 에서도 07 위임은 그대로 켜진다. */
 const WORKER_START_07 = ["holder", "parentInstance", "taskId", "name", "tool", "brief", "cwd", "project", "after", "cols", "rows", "caller", "deadline"] as const;
 
 export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
@@ -59,7 +59,7 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
    * holder 는 CLI 가 기능 묻기로 본 holder uuid(다르면 거절). 바깥·holder 가 모두 알고 바깥이 workerV2 를 알릴 때만 CLI 가 쓴다({@link supportsWorkerV2}).
    */
   "rules-new": [...RULES_NEW_07, "intent"],
-  "worker-start": [...WORKER_START_07, "keepOpen"],
+  "worker-start": [...WORKER_START_07, "keepOpen", "model", "effort"],
   "worker-continue": ["holder", "taskId", "attemptId", "brief", "caller", "deadline"],
   "worker-dispatch": ["holder", "attemptId", "version", "caller", "deadline"],
   "worker-status": ["holder", "query", "caller", "owner", "deadline"],

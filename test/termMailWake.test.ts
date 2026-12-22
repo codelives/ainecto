@@ -113,7 +113,7 @@ async function rig(options: { mail?: { skip: "agy" }; tool?: "claude" | "agy" } 
       return real(worker);
     },
     mailFacts: async () => ({ server: SERVER, command: ["node", "x"] }),
-    linked: () => linked, discard: () => undefined, owner: async () => undefined, changed: () => wake.all(),
+    linked: () => linked, discard: () => undefined, owner: async () => undefined, modelArgs: async () => [], changed: () => wake.all(),
   });
   const wake: MailWake = new MailWake({
     sessions: () => [...sessions.values()].map(real), receives: (session) => desk.receives(session), batch: (session) => desk.wakeBatch(session),

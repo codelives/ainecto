@@ -3,12 +3,15 @@ import { realpathSync } from "node:fs";
 import type { AgentId } from "../agent/agents";
 import { spawnAgent } from "../agent/child";
 import { AGENT_LAUNCH_ADAPTERS, queryAgentOptions } from "./agentLaunch";
-import { agentLaunchArgv, helpDeclares, judgeAgentLaunch, MODE_MINE, type AgentActual, type AgentLaunchAdapter, type AgentLaunchRequest, type AgentLaunchVerdict,
+import { agentLaunchArgv, helpDeclares, judgeAgentLaunch, MODE_MINE, selectionArgs, type AgentActual, type AgentLaunchAdapter, type AgentLaunchRequest, type AgentLaunchVerdict,
   type AgentMode, type AgentModel, type AgentProgram } from "./agentLaunchModel";
-import { agentHelp, resolveAgentProgram, type AgentLaunchLogRecord, type AgentLaunchRun } from "./agentLaunchRun";
+import { AGENT_EXECUTABLES, agentHelp, resolveAgentProgram, type AgentLaunchLogRecord, type AgentLaunchRun } from "./agentLaunchRun";
+import { TermError } from "./errors";
 import { INPUT_REFLECT_WAIT_MS } from "./limits";
 import type { TermAgentRequestBody } from "./protocol";
 import type { SessionSink, TermSession } from "./session";
+import type { TermAgentTool } from "./termRules";
+import { WEB_EFFORTS, webCommand, webOptionsProblem } from "./webLaunch";
 
 /**
  * 기본 Agent 실행 설정의 holder 쪽 일(KAN-2042 순서 2 · 설계 `_workspace/kan2042-design.md` 4.1~4.3) — 권한 보고 · 후보 조회와 그 참조(context) ·
@@ -188,6 +191,37 @@ export class AgentDesk {
       signal.removeEventListener("abort", stop);
       if (session.alive) session.forget(sink);
     }
+  }
+
+  /**
+   * 작업자에 붙일 모델·추론 수준의 인자(`term new --model`) — 이 PC 의 설치본이 지금 알려 준 후보에 있을 때만. 없거나 확인하지 못하면 고를 수 있는 값과 함께
+   * 던진다(아무것도 띄우지 않았다). ★Claude 는 후보 조회가 없어(agentLaunchClaude) 웹 총괄과 같은 글자 모양·수준 검사까지만 한다.
+   */
+  async workerModel(tool: TermAgentTool, selection: { model: string; effort?: string }, at: { cwd: string; env: Record<string, string> },
+    context: { requestId: string; deadline: number; signal: AbortSignal }): Promise<readonly string[]> {
+    const refused = (why: string): TermError => new TermError("TERM_BAD_REQUEST", `${why}; no worker was started.`);
+    if (tool === "claude") {
+      const effort = WEB_EFFORTS.find((known) => known === selection.effort);
+      const options = { mode: MODE_MINE, model: selection.model, ...(effort ? { effort } : {}) };
+      const problem = selection.effort !== undefined && !effort ? `"effort" must be one of ${WEB_EFFORTS.join(", ")}` : webOptionsProblem(tool, options);
+      if (problem) throw refused(problem);
+      return webCommand(tool, options).slice(1);
+    }
+    const adapter = Object.values(AGENT_LAUNCH_ADAPTERS).find(({ agent }) => AGENT_EXECUTABLES[agent] === tool)!;
+    const run: AgentLaunchRun = { spawnImpl: spawnAgent, cwd: at.cwd, env: at.env, deadlineAt: context.deadline, signal: context.signal, opId: context.requestId, log: this.log };
+    const program = await resolveAgentProgram(adapter.agent, run);
+    if (!program) throw refused(`${tool} was not found on this session's PATH`);
+    const options = await queryAgentOptions(adapter, program, run);
+    if (options.state === "authRequired") throw refused(`${tool} is not signed in, so its models could not be checked`);
+    if (options.state !== "ready") throw refused(`${tool} did not list its models (${options.reason}), so the chosen one could not be checked`);
+    const args = selectionArgs(options.models, selection);
+    if (args) return args;
+    const offered = options.models.map(({ id, choices }) => {
+      const efforts = choices.flatMap((choice) => choice.effort ?? []);
+      return efforts.length > 0 ? `${id} (${efforts.join(", ")})` : id;
+    });
+    throw refused(`${tool} on this PC does not offer model "${selection.model}"${selection.effort !== undefined ? ` with effort "${selection.effort}"` : ""}. `
+      + `Models and efforts it offers: ${offered.join("; ")}`);
   }
 
   /** 연결이 끊겼다 — 그 연결이 낸 참조를 버린다. */

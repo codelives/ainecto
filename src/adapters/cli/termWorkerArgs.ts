@@ -58,7 +58,7 @@ export function splitArgs(argv: string[], spec: Record<string, FlagKind>): Parse
   return result;
 }
 
-const NEW_WORKER_USAGE = "term new <name> --parent <coordinatorUUID> --task <taskUUID> [--cwd DIR] [--project UUID] [--after <attemptUUID>] [--keep-open] -- claude|codex|agy"
+const NEW_WORKER_USAGE = "term new <name> --parent <coordinatorUUID> --task <taskUUID> [--cwd DIR] [--project UUID] [--after <attemptUUID>] [--model ID [--effort LEVEL]] [--keep-open] -- claude|codex|agy"
   + "   (the task is read from standard input)";
 
 /**
@@ -67,7 +67,7 @@ const NEW_WORKER_USAGE = "term new <name> --parent <coordinatorUUID> --task <tas
  */
 export type NewCommand =
   | { kind: "plain"; command: string[] | null; tool?: TermAgentTool; resume?: string }
-  | { kind: "worker"; parent: string; task: string; after?: string; keepOpen?: true; tool: TermAgentTool };
+  | { kind: "worker"; parent: string; task: string; after?: string; keepOpen?: true; model?: string; effort?: string; tool: TermAgentTool };
 
 /**
  * 갈래 고르기(총괄 웹·resume 설계 «4.1» 표 — 위에서부터 한 갈래): 1 작업자 옵션 → 작업자(엄격) · 2 `--no-rules` → 원래 명령 그대로 ·
@@ -77,7 +77,7 @@ export type NewCommand =
 export function newCommandKind(args: ParsedTermArgs): NewCommand {
   const { flags, afterDashes } = args;
   const tool = afterDashes.length === 1 ? TERM_AGENT_TOOLS.find((item) => item === afterDashes[0]) : undefined;
-  if (flags.parent === undefined && flags.task === undefined && flags.after === undefined && flags["keep-open"] === undefined) {
+  if (["parent", "task", "after", "keep-open", "model", "effort"].every((flag) => flags[flag] === undefined)) {
     const command = afterDashes.length > 0 ? afterDashes : null;
     if (flags["no-rules"] === true) return { kind: "plain", command };
     if (tool) return { kind: "plain", command, tool };
@@ -86,12 +86,13 @@ export function newCommandKind(args: ParsedTermArgs): NewCommand {
       ? { kind: "plain", command, tool: "claude", resume: id! }
       : { kind: "plain", command };
   }
-  // ★--parent·--task·--after·--keep-open 중 하나라도 있으면 작업자로 고정한다 — 일반 생성으로 떨어지지 않는다.
-  if (args.repeated.length > 0 || flags["no-rules"] === true || !tool) throw usage(NEW_WORKER_USAGE);
+  // ★--parent·--task·--after·--keep-open·--model·--effort 중 하나라도 있으면 작업자로 고정한다 — 일반 생성으로 떨어지지 않는다.
+  if (args.repeated.length > 0 || flags["no-rules"] === true || !tool || (flags.effort !== undefined && flags.model === undefined)) throw usage(NEW_WORKER_USAGE);
   const parent = uuidFlag("--parent", flags.parent);
   const task = uuidFlag("--task", flags.task);
   return { kind: "worker", parent, task, ...(flags.after !== undefined ? { after: uuidFlag("--after", flags.after) } : {}),
-    ...(flags["keep-open"] === true ? { keepOpen: true as const } : {}), tool };
+    ...(flags["keep-open"] === true ? { keepOpen: true as const } : {}),
+    ...(typeof flags.model === "string" ? { model: flags.model } : {}), ...(typeof flags.effort === "string" ? { effort: flags.effort } : {}), tool };
 }
 
 const MAIL_USAGE = "term mail status [--attempt <attemptUUID> | --decisions] [--owner <coordinatorUUID>] | check | ack <receipt>"

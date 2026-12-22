@@ -146,6 +146,15 @@ export function agentLaunchArgv(program: string, modes: readonly AgentMode[], mo
 }
 
 /**
+ * 이름으로 고른 모델 하나의 인자(순수 · 작업자의 `--model`·`--effort`) — 후보에 있는 조합만, 없으면 undefined. 단계마다 원본 ID 가 따로인 앱(agy)은
+ * 단계 없이 그 원본 ID 를 그대로 적어도 그 행이다.
+ */
+export function selectionArgs(models: readonly AgentModel[], { model, effort }: NonNullable<AgentLaunchRequest["selection"]>): readonly string[] | undefined {
+  const listed = models.find((candidate) => candidate.id === model)?.choices.find((choice) => choice.effort === effort);
+  return (listed ?? (effort === undefined ? models.flatMap((candidate) => candidate.choices).find((choice) => choice.args.at(-1) === model) : undefined))?.args;
+}
+
+/**
  * 요청값과 판독값 대조(순수) — 제약 없는 기본 실행은 started(모델을 확인했다고 하지 않는다) · 판독값이 없으면 unverified ·
  * 요청한 칸(권한 · 모델 · 단계)을 차례로 보고, 읽었는데 다르면 mismatch · 못 읽었으면 그 칸의 unverified · 모두 같으면 verified.
  * 명시한 권한도 대조한다.

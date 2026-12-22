@@ -254,6 +254,9 @@ ainecto term restore                              # after a reboot: start again 
   working, someone is watching it or has typed into it since the report, or mail is unread. To keep one open, start it
   with `--keep-open` or run `ainecto term keep-open <name>`. Follow-up work for a closed Claude Code worker reopens the
   same conversation; for Codex and Antigravity the coordinator starts a new worker.
+- A worker's AI model: `ainecto term new … --parent … --task … --model <id> [--effort <level>] -- codex`. Without them the
+  tool uses its own settings. For Codex and Antigravity a value this PC does not offer is refused before anything starts,
+  with the list to choose from; Claude Code has no such list, so only the spelling and the level are checked.
 - Advanced settings for a new session on the web: for Codex and Antigravity you can choose the AI model, the reasoning
   level and the run permission. The choices come from the program installed on this PC. Before the session opens,
   the PC compares what the program shows on its own screen with what you chose; if it differs or can't be read, no

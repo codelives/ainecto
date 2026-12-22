@@ -168,7 +168,9 @@
       "rows",
       "caller",
       "deadline",
-      "keepOpen"
+      "keepOpen",
+      "model",
+      "effort"
     ],
     "worker-continue": [
       "holder",

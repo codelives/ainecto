@@ -6,7 +6,7 @@ import headless from "@xterm/headless";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentSpawn } from "../src/core/agent/child";
 import { AGENT_LAUNCH_ADAPTERS, queryAgentOptions } from "../src/core/term/agentLaunch";
-import { agentLaunchArgv, helpDeclares, judgeAgentLaunch, type AgentOptions, type AgentProgram } from "../src/core/term/agentLaunchModel";
+import { agentLaunchArgv, helpDeclares, judgeAgentLaunch, selectionArgs, type AgentOptions, type AgentProgram } from "../src/core/term/agentLaunchModel";
 import { resolveAgentProgram, type AgentLaunchLogRecord } from "../src/core/term/agentLaunchRun";
 import { agyOptionsFrom } from "../src/core/term/agentLaunchAgy";
 import { codexModesAllowedBy, codexOptionsFrom } from "../src/core/term/agentLaunchCodex";
@@ -209,6 +209,10 @@ describe("agy 어댑터 — `agy models` 읽기 전용 조회", () => {
     expect(argv).toEqual({ ok: true, argv: ["/bin/agy", "--mode", "plan", "--model", "g-hydro-low"] });
     expect(agentLaunchArgv("/bin/agy", options.modes, options.models, { mode: "mine", selection: { model: "g-hydro-high" } }))
       .toEqual({ ok: false, field: "effort" });
+    // 이름으로 고르기(term new --model) — 묶음 키 + 단계, 또는 그 단계의 원본 ID 그대로. 없는 모델·단계는 없음.
+    expect(selectionArgs(options.models, { model: "g-hydro-high", effort: "low" })).toEqual(["--model", "g-hydro-low"]);
+    for (const id of ["g-hydro-low", "g-hydro-high"]) expect(selectionArgs(options.models, { model: id })).toEqual(["--model", id]);
+    for (const wrong of [{ model: "g-none" }, { model: "g-hydro-low", effort: "low" }, { model: "g-hydro-high", effort: "max" }]) expect(selectionArgs(options.models, wrong)).toBeUndefined();
   });
 
   it("무입력(빈 출력) → unsupported · 종료 코드 1 → failed · 멈춤 → timeout 과 자식 종료", async () => {
