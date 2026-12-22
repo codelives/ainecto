@@ -184,6 +184,8 @@ export class TermSession {
   /** 그린 출력 덩어리의 누계 · 자동 안내가 줄에 세운 건수({@link noticeMark}). */
   private drawn = 0;
   private notices = 0;
+  /** 마지막 입력 쓰기 때의 {@link drawn} — 그 뒤에 그린 출력이 없으면 그 입력이 아직 화면에 없을 수 있다({@link blankInput}). */
+  private typedAt = -1;
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
   private readonly headlessAnswers: boolean[] = [];
   private exited = false;
@@ -550,7 +552,7 @@ export class TermSession {
   async typeNotice(pointer: Pointer, origin: InputOrigin, hold: NoticeHold): Promise<NoticeOutcome> {
     const body = pasteBytes(pointer.line, true);
     const front = this.agentFront();
-    this.notices += 1;
+    const before = this.queue.accepted();
     const written = this.queue.submit({
       ...origin,
       bytes: Buffer.byteLength(body, "utf8"),
@@ -561,17 +563,19 @@ export class TermSession {
         hold.check();
         const refused = this.noticeRefusal(mark);
         if (refused) throw refused;
-        if (this.inputSight()?.state !== "blank") throw new TermError("TERM_SUBMIT_CHANGED", "the input box is not empty or could not be read; nothing was typed.");
+        if (!this.blankInput()) throw new TermError("TERM_SUBMIT_CHANGED", "the input box is not empty or could not be read; nothing was typed.");
         front.verify();
       },
       write: () => {
         hold.typed();
         front.mark();
         pointer.enters = this.enters;
+        pointer.others = this.others();
         this.writePty(body);
       },
       enter: { inspect: front.look, ...this.noticeEnter(pointer, front.verify, hold, () => mark) },
     });
+    this.notices += this.queue.accepted() - before;
     // 이 한 건이 줄에 선 뒤의 누계 — 검사 때 이보다 크면 뒤에 사람 입력이 기다린다(양보한다).
     const mark = this.queue.accepted();
     return await this.noticeOutcome(written, pointer, "not-sent");
@@ -580,9 +584,10 @@ export class TermSession {
   /** 보류한 안내의 Enter 한 번 — 같은 검사(다른 입력 없음·붙은 터미널 없음·전경·차단·안내만 온전히)를 다시 거친다. 못 누르면 계속 held. */
   async pressNotice(pointer: Pointer, origin: InputOrigin, hold: NoticeHold): Promise<NoticeOutcome> {
     const front = this.agentFront();
-    this.notices += 1;
+    const before = this.queue.accepted();
     const written = this.queue.submit({ ...origin, bytes: 1, settle: true, submit: true, reflect: true, inspect: front.pin,
       ...this.noticeEnter(pointer, front.verify, hold, () => mark) });
+    this.notices += this.queue.accepted() - before;
     const mark = this.queue.accepted();
     return await this.noticeOutcome(written, pointer, "held");
   }
@@ -594,6 +599,7 @@ export class TermSession {
         const refused = this.noticeRefusal(mark());
         if (refused) throw refused;
         hold.check();
+        if (this.noticeTouched(pointer)) throw new TermError("TERM_SUBMIT_CHANGED", "other input reached the box after the notice; it is left for them");
         if (this.pointerSight(pointer) !== "alone") throw new TermError("TERM_SUBMIT_CHANGED", "the notice is not alone in the input box");
         verify();
       },
@@ -629,9 +635,27 @@ export class TermSession {
     return this.enters;
   }
 
-  /** 자동 안내를 지금 붙여도 될 만한가 — {@link noticeOpen} 에 더해 이 도구의 빈 입력칸이 보인다. */
+  /** 그 안내를 붙인 뒤 다른 입력(웹·로컬·다른 넣기 — 공백·커서 이동·지우기 포함)이 하나라도 들어왔다 — 그 안내에는 자동 Enter 를 다시 누르지 않는다. */
+  noticeTouched(pointer: Pointer): boolean {
+    return this.others() > pointer.others;
+  }
+
+  /** 받은 입력 중 자동 안내가 아닌 것의 누계. */
+  private others(): number {
+    return this.queue.accepted() - this.notices;
+  }
+
+  /** 자동 안내를 지금 붙여도 될 만한가 — {@link noticeOpen} 에 더해 이 도구의 빈 입력칸이 확인된다. */
   noticeReady(): boolean {
-    return this.noticeOpen() && this.inputSight()?.state === "blank";
+    return this.noticeOpen() && this.blankInput();
+  }
+
+  /**
+   * 이 도구의 입력칸이 비었다고 확인되나 — 마지막 입력 쓰기 뒤에 그린 출력이 있어야 한다. 앱이 친 글을 늦게 그리면 화면의 빈칸은 증거가 아니다
+   * (그 사이엔 붙이지 않고, 앱이 다시 그리면 그때 다시 본다).
+   */
+  private blankInput(): boolean {
+    return this.drawn > this.typedAt && this.inputSight()?.state === "blank";
   }
 
   /**
@@ -904,7 +928,7 @@ export class TermSession {
     const hadRoot = this.status.rootState() !== "unknown";
     const reply = this.status.observe(event);
     if (reply !== undefined) {
-      this.writePty(reply);
+      this.writePty(reply, false);
     }
     if (this.status.revision() === revision || !this.mailbox.accepting) return;
     const state = this.status.agentState();
@@ -922,7 +946,7 @@ export class TermSession {
   /** 헤드리스 화면의 질의 응답 — 지금 그리는 덩어리를 흘릴 때 주인이 없었으면 PTY 로 돌려준다. */
   private answerQuery(answer: string): void {
     if (this.headlessAnswers[0] === true) {
-      this.writePty(answer);
+      this.writePty(answer, false);
     }
   }
 
@@ -931,9 +955,10 @@ export class TermSession {
     this.writePty(this.compute().key(this.view(), "enter")!);
   }
 
-  /** PTY 에 쓰는 곳은 여기 하나 — 입력 실행자와 터미널 응답만 부른다. */
-  private writePty(data: string | Buffer): void {
+  /** PTY 에 쓰는 곳은 여기 하나 — 입력 실행자와 터미널 응답(input=false: 앱의 질의에 대한 답 — 입력칸을 바꾸지 않는다)만 부른다. */
+  private writePty(data: string | Buffer, input = true): void {
     if (data.includes("\r") || data.includes("\n")) this.enters += 1;
+    if (input) this.typedAt = this.drawn;
     if (!this.exited) {
       this.pty.write(data);
     }

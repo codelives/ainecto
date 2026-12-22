@@ -924,12 +924,16 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
     await until(async () => (await typed.got()).includes(NOTICE), "pasted");
     await typed.session.send("사람", false, ORIGIN);
     expect(await first).toMatchObject({ state: "held" });
+    await until(async () => (await typed.got()).length > typed.paste.length, "human input reached the app");
     expect(await typed.got()).toBe(`${typed.paste}사람`);
     expect(await typed.press(), "안내에 글이 섞였다").toMatchObject({ state: "held" });
     expect(typed.calls).toEqual(["typed"]);
+    // 사람이 지워 안내만 남아 보여도 누르지 않는다(가 P0-1 — 그 사이 화면 반영이 늦으면 사람 글이 함께 제출된다).
     await typed.session.send("\x7f\x7f", false, ORIGIN);
-    expect(await typed.press()).toEqual({ state: "submitted" });
-    expect(await typed.got()).toBe(`${typed.paste}사람\x7f\x7f\r`);
+    await until(async () => !(await typed.screen()).includes("사람"), "erased");
+    expect(typed.session.pointerSight(typed.pointer)).toBe("alone");
+    expect(await typed.press(), "사람이 손댄 안내").toMatchObject({ state: "held", code: "TERM_SUBMIT_CHANGED" });
+    expect(await typed.got()).toBe(`${typed.paste}사람\x7f\x7f`);
 
     expect(await ask.type()).toMatchObject({ state: "held" });
     expect(await ask.press(), "차단 중").toMatchObject({ state: "held" });
@@ -940,9 +944,32 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
     for (const r of [typed, ask]) await r.end();
   }, 30_000);
 
+  it("화면 반영이 늦은 앱(가 P0-1) — 보류 중 친 글이 아직 안 보여도 Enter 0 · 붙이기 직전 친 글이 안 보이면 붙이지 않고, 다시 그린 빈칸에서 한 번", async () => {
+    const [held, late] = await Promise.all([boxRig("held", "ask"), boxRig("late", "lag")]);
+    expect(await held.type()).toMatchObject({ state: "held" });
+    await held.setMode("lag");
+    await held.session.send("DRAFT", false, ORIGIN);
+    await until(() => held.session.info().agentState === "idle", "unblocked");
+    expect(held.session.pointerSight(held.pointer), "아직 그리지 않았다").toBe("alone");
+    expect(await held.press()).toMatchObject({ state: "held", code: "TERM_SUBMIT_CHANGED" });
+    expect(await held.got()).toBe(`${held.paste}DRAFT`);
+
+    await late.session.send("DRAFT", false, ORIGIN);
+    expect(late.session.noticeReady(), "친 글이 아직 그려지지 않았다").toBe(false);
+    expect(await late.type()).toEqual({ state: "not-sent", code: "TERM_SUBMIT_CHANGED" });
+    await until(async () => (await late.screen()).includes("DRAFT"), "drawn late");
+    expect(late.session.noticeReady()).toBe(false);
+    await late.setMode("");
+    await late.session.send("\x15", false, ORIGIN);
+    await until(() => late.session.noticeReady(), "blank again");
+    expect(await late.type()).toEqual({ state: "submitted" });
+    expect(await late.got()).toBe(`DRAFT\x15${late.paste}\r`);
+    for (const r of [held, late]) await r.end();
+  }, 30_000);
+
   it("보류 중 사라짐 — 지웠으면 release(아무도 Enter 를 쓰지 않음), 사람이 Enter 로 보냈으면 unknown · Enter 뒤에도 남으면 leftover(다시 누르지 않음)", async () => {
     const [erased, sent, stuck] = await Promise.all([boxRig("erased", "ask"), boxRig("sent", "ask"), boxRig("stuck", "stuck")]);
-    const step = async (r: typeof erased) => heldStep(r.session.pointerSight(r.pointer), r.pointer, r.session.enterCount());
+    const step = async (r: typeof erased) => heldStep(r.session.pointerSight(r.pointer), r.pointer, r.session.enterCount(), r.session.noticeTouched(r.pointer));
     for (const r of [erased, sent]) {
       expect(await r.type()).toMatchObject({ state: "held" });
       expect(await step(r)).toBe("press");

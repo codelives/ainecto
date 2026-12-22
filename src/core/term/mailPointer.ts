@@ -12,10 +12,12 @@ export interface Pointer {
   enters: number;
   /** 붙인 줄이 입력칸에 온전히 보인 적이 있다 — 그 전에는 «안 보임»을 지워짐으로 보지 않는다(앱이 늦게 그릴 수 있다). */
   shown: boolean;
+  /** 붙인 순간까지 이 세션이 받은 다른 입력(자동 안내 밖)의 누계 — 늘었으면 사람이 손댔다. 그 안내에는 다시는 Enter 를 누르지 않는다. */
+  others: number;
 }
 
 export function mailPointer(count: number, noticeId: string): Pointer {
-  return { line: `[Mail] ${count} messages. Run ${MAIL_TOOL} take ${noticeId}`, noticeId, enters: 0, shown: false };
+  return { line: `[Mail] ${count} messages. Run ${MAIL_TOOL} take ${noticeId}`, noticeId, enters: 0, shown: false, others: 0 };
 }
 
 /** 넣기 결과 — not-sent: 0바이트 · held: 붙였고 Enter 는 아직 · submitted: Enter 뒤 입력칸을 떠남 · leftover: Enter 뒤에도 남음 · unknown: 확인 불가. */
@@ -33,17 +35,28 @@ export type PointerSight = "alone" | "changed" | "absent" | "unreadable";
 
 export function pointerSight(sight: InputSight | undefined, pointer: Pointer): PointerSight {
   if (!sight) return "unreadable";
-  // 폭에 따라 줄이 바뀐 자리는 공백으로 보일 수도, 없어질 수도 있다 — 공백을 빼고 견준다.
-  const text = sight.text.replace(/\s+/g, "");
-  if (sight.end && text === pointer.line.replace(/\s+/g, "")) return "alone";
-  return text.includes(pointer.noticeId) ? "changed" : "absent";
+  if (sight.end && wrapped(sight.text.split("\n"), pointer.line, 0)) return "alone";
+  return sight.text.replace(/\s+/g, "").includes(pointer.noticeId) ? "changed" : "absent";
+}
+
+/**
+ * 칸의 줄들이 원문 한 줄을 화면 폭에서 접은 것인가 — 접힌 자리(줄 사이)만 너그럽게 본다: 그 자리의 공백 한 칸은 보이지 않을 수 있다.
+ * 그 밖의 공백·글자는 원문과 똑같아야 한다(덧붙인 공백도 «다른 글»이다). 순수 함수.
+ */
+function wrapped(rows: readonly string[], line: string, at: number): boolean {
+  const [row, ...rest] = rows;
+  if (row === undefined || !line.startsWith(row, at)) return false;
+  const next = at + row.length;
+  if (rest.length === 0) return next === line.length;
+  return wrapped(rest, line, next) || (line[next] === " " && wrapped(rest, line, next + 1));
 }
 
 /**
  * 보류한 안내의 다음 — press: 아직 누르지 않은 Enter 만 · release: 제출되지 않고 지워진 것이 확실(다시 후보) · unknown: 사라졌지만 누가 제출했을 수 있음 · wait: 그대로.
+ * touched(붙인 뒤 다른 입력이 들어옴)면 누르지 않는다 — 화면 반영이 늦을 수 있어 칸이 원문과 같아 보여도 사람 글이 섞였을 수 있다. 보류로 남는다.
  */
-export function heldStep(seen: PointerSight, pointer: Pointer, enters: number): "press" | "release" | "unknown" | "wait" {
-  if (seen === "alone") return "press";
+export function heldStep(seen: PointerSight, pointer: Pointer, enters: number, touched: boolean): "press" | "release" | "unknown" | "wait" {
+  if (seen === "alone") return touched ? "wait" : "press";
   if (seen !== "absent" || !pointer.shown) return "wait";
   return enters === pointer.enters ? "release" : "unknown";
 }

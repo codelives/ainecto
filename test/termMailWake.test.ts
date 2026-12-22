@@ -44,6 +44,9 @@ class FakeSession {
   noticeReady = (): boolean => this.open && this.box === "";
   noticeMark = (): string => String(this.changes);
   enterCount = (): number => this.enters;
+  /** 붙인 뒤 사람이 손댔다 — 시험이 바꾼다. */
+  touched = false;
+  noticeTouched = (): boolean => this.touched;
   pointerSight(pointer: Pointer): PointerSight {
     if (this.box === pointer.line) pointer.shown = true;
     return this.box === pointer.line ? "alone" : this.box.includes(pointer.noticeId) ? "changed" : "absent";

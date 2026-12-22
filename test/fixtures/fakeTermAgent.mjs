@@ -51,8 +51,10 @@ if (server) {
 
 /**
  * 입력칸 — 두 가로줄 사이 `❯ `(Codex 는 `› `)와 친 글, 커서는 글 끝. 화면 폭에서 접고 이어진 줄은 두 칸 들인다. Ctrl-U 는 칸을 비우고 백스페이스는 한 글자 지운다.
- * 변형은 $HOME/agent-<세션>.mode 한 단어(그때그때 읽는다) — stuck: 붙인 줄의 Enter 를 무시 · ask: 붙이면 0.9초 동안 blocked · working: 제출 뒤 working 에 머묾.
+ * 변형은 $HOME/agent-<세션>.mode 의 낱말들(그때그때 읽는다) — stuck: 붙인 줄의 Enter 를 무시 · ask: 붙이면 0.9초 동안 blocked · working: 제출 뒤 working 에 머묾 ·
+ * lag: 받은 입력을 2초 늦게 그린다(그 순간의 칸 그대로 — 화면 반영이 늦은 앱).
  */
+const LAG_MS = 2000;
 const mark = args.some((arg) => arg.startsWith("mcp_servers.")) ? "›" : "❯";
 let typed = "";
 let pasted = false;
@@ -63,6 +65,7 @@ const mode = () => {
     return "";
   }
 };
+const has = (word) => mode().split(/\s+/).includes(word);
 function draw() {
   const cols = process.stdout.columns ?? 80;
   const width = cols - 3;
@@ -71,7 +74,9 @@ function draw() {
   do rows.push(shown.splice(0, width).join("")); while (shown.length > 0);
   const rule = "─".repeat(cols);
   const body = rows.map((row, index) => `${index === 0 ? `${mark} ` : "  "}${row}`);
-  process.stdout.write(`\x1b[H\x1b[2J${[rule, ...body, rule].join("\r\n")}\x1b[${rows.length + 1};${rows.at(-1).length + 3}H`);
+  const frame = `\x1b[H\x1b[2J${[rule, ...body, rule].join("\r\n")}\x1b[${rows.length + 1};${rows.at(-1).length + 3}H`;
+  if (has("lag")) setTimeout(() => process.stdout.write(frame), LAG_MS);
+  else process.stdout.write(frame);
 }
 
 process.stdin.setRawMode(true);
@@ -86,9 +91,9 @@ process.stdin.on("data", (chunk) => {
     typed = char === "\x15" ? "" : char === "\x7f" ? typed.slice(0, -1) : typed + char;
   }
   if (typed === "" && !submit) pasted = false;
-  if (!submit || (pasted && mode() === "stuck")) {
+  if (!submit || (pasted && has("stuck"))) {
     draw();
-    if (pasted && !submit && mode() === "ask") {
+    if (pasted && !submit && has("ask")) {
       report("blocked");
       setTimeout(() => report("idle"), 900);
     }
@@ -102,7 +107,7 @@ process.stdin.on("data", (chunk) => {
   draw();
   if (paste) {
     report("working");
-    if (mode() !== "working") report("idle");
+    if (!has("working")) report("idle");
     return;
   }
   const tool = /^@mcp (\S+) (\S+)$/.exec(line);

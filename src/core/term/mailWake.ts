@@ -89,10 +89,10 @@ export class MailWake {
     return session.typeNotice(pointer, origin, this.hold(session, pointer, items)).then((outcome) => this.settle(session, slot, { pointer, items }, outcome, mark));
   }
 
-  /** 보류한 안내 — 온전히 남아 있고 막던 것이 풀렸으면 Enter 만, 지워졌으면 정리한다. */
+  /** 보류한 안내 — 온전히 남아 있고 막던 것이 풀렸으면 Enter 만, 지워졌으면 정리한다. 붙인 뒤 사람이 손댔으면 누르지 않고 보류로 둔다. */
   private resume(session: TermSession, slot: Slot, held: NonNullable<Slot["held"]>): Promise<void> | undefined {
     const { pointer, items } = held;
-    const step = heldStep(session.pointerSight(pointer), pointer, session.enterCount());
+    const step = heldStep(session.pointerSight(pointer), pointer, session.enterCount(), session.noticeTouched(pointer));
     if (step === "wait") return undefined;
     if (step === "release") {
       this.settle(session, slot, held, { state: "not-sent" });
