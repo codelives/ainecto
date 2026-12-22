@@ -506,6 +506,7 @@ describe.runIf(VERIFIED)("웹 목록의 총괄 표시 — 프로젝트 상속과
       fake.listed = [];
       await bridge();
       await until(() => withParents().length > 0, `tried once (${refusal.status})`);
+      expect(withParents()[0]!.body, "끝 기록 없이 목록만").not.toHaveProperty("ended");
       await ok("term", "new", `after${index}`, "--", "cat");
       await until(() => listedRow(`after${index}`) !== undefined, `listed without parents (${refusal.status})`);
       expect(withParents()).toHaveLength(1);

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import headless from "@xterm/headless";
 import * as nodePty from "node-pty";
-import { termRequest, termRequestAfterCaps } from "../src/core/term/client";
+import { openTermClient, termRequest, termRequestAfterCaps } from "../src/core/term/client";
 import { termPaths } from "../src/core/term/paths";
 
 /**
@@ -236,10 +236,18 @@ export function attachInPty(name: string, cols: number, rows: number) {
  */
 export async function pcBridgeSession(command: string[] = ["/bin/sh", "-c", "sleep 600", "pc", "run"]): Promise<void> {
   // 시험 프로세스는 CLI 진입이 아니라 데몬을 못 띄운다 — CLI 로 잠깐 세션 하나를 만들어 데몬을 띄우고 지운다.
+  // ★다리를 만들기 «전에» 지운다 — 나중에 지우면 다리가 그 세션을 이미 올렸을 때만 끝 기록이 다리의 목록에 섞인다(0.23.0 게시 시험이 그 순서로 떨어졌다).
+  //   한 연결로 지우고 만든다 — 그 사이 세션이 0개여도 연결이 있어 holder 가 끝나지 않는다.
   await ok("term", "new", "pc-fixture-warm", "--", "/bin/sh", "-c", "sleep 600");
   const env = Object.fromEntries(Object.entries(rig.env).filter((e): e is [string, string] => typeof e[1] === "string"));
-  await termRequest(termPaths(rig.home), { op: "new", name: "ainecto-pc", cwd: rig.home, command, env, kind: "pc-bridge" }, { start: false });
-  await ok("term", "kill", "pc-fixture-warm");
+  const client = await openTermClient(termPaths(rig.home), { start: false });
+  if (!client) throw new Error("no term daemon after pc-fixture-warm");
+  try {
+    await client.request({ op: "kill", name: "pc-fixture-warm" });
+    await client.request({ op: "new", name: "ainecto-pc", cwd: rig.home, command, env, kind: "pc-bridge" });
+  } finally {
+    client.close();
+  }
 }
 
 /** 판을 파일로 고르는 시험 진입(fixtures/termAt.ts) — 같은 소스로 판 N·N+1 의 바깥을 띄운다. */

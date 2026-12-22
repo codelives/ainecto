@@ -1,6 +1,8 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { accountKey } from "../src/core/pc/pcSettings";
+import { termRequest } from "../src/core/term/client";
+import { termPaths } from "../src/core/term/paths";
 import { renderTermRules } from "../src/core/term/termRules";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
 import { FakeWeb, type Crud, type WebChannel } from "./support/fakeWeb";
@@ -44,6 +46,13 @@ async function bridge(agent = "null"): Promise<void> {
   await ok("term", "new", "keep", "--", "cat");
   await pcBridgeSession([process.execPath, "--import", TSX, `--conditions=${rig.marker}`, join(ROOT, "test/fixtures/bridgeAt.ts"), fake.endpoint, PC_ID, USER_ID, agent,
     JSON.stringify({ keysPath: keysPath(), accountKey: accountKey(fake.endpoint, USER_ID), userId: USER_ID.toUpperCase() })]);
+}
+
+/** open 뒤에 목록을 실제로 바꿔 sessions 를 한 번 받는다 — open 과 같은 목록이면 다리는 다시 올리지 않는다. */
+async function relisted(): Promise<void> {
+  await until(() => fake.ops().includes("open"), "open");
+  await termRequest(termPaths(rig.home), { op: "label", name: "keep", label: "표지-바뀐 이름" }, { start: false });
+  await until(() => fake.listed.some((row) => row.label === "표지-바뀐 이름"), "listed again");
 }
 
 async function answered(channel: WebChannel, crud: Crud): Promise<{ outer: Record<string, unknown>; sealed: Record<string, unknown> }> {
@@ -94,7 +103,7 @@ describe.runIf(VERIFIED)("웹 총괄 생성 — 가짜 서버 한 바퀴(총괄 
     fake.principal = { userId: USER_ID, callerAgentUuid: null, pcId: PC_ID };
     const browser = await FakeWeb.create(fake, ids());
     await bridge();
-    await until(() => fake.calls.some((call) => call.op === "sessions"), "listed");
+    await relisted();
     await sleep(300);
     expect(fake.calls.filter((call) => call.op === "sessions").every((call) => call.body.termRulesV1 === undefined)).toBe(true);
     const tab = await browser.connect();
@@ -114,7 +123,7 @@ describe.runIf(VERIFIED)("웹 총괄 생성 — 가짜 서버 한 바퀴(총괄 
     fake.features = ["termRulesV1"];
     fake.principal = { userId: USER_ID, callerAgentUuid: agentUuid, pcId: PC_ID };
     await bridge(agentUuid);
-    await until(() => fake.calls.some((call) => call.op === "sessions"), "listed");
+    await relisted();
     await sleep(300);
     expect(fake.calls.filter((call) => call.op === "sessions").every((call) => call.body.termRulesV1 === undefined)).toBe(true);
   }, LONG);
