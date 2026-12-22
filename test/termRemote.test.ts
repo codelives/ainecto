@@ -447,6 +447,64 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     await ok("term", "kill", "ainecto-pc");
    }, LONG);
 
+  it("검토 P0-1 — A 범위로 물은 ls 답이 B 로 다시 연 뒤에 닿으면 버린다 · B 의 링크에는 A 의 묶인 줄이 0건 · 다음 견주기가 지금 범위로 다시 묻는다", async () => {
+    const OTHER = "7c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+    const gate = join(rig.home, "ls-gate");
+    mkdirSync(gate);
+    const inBridge = (script: string, args: string[]): Promise<void> =>
+      pcBridgeSession([process.execPath, "--import", TSX, `--conditions=${rig.marker}`, join(ROOT, "test/fixtures", script), ...args]);
+    const bridgeGone = (): Promise<void> => until(async () => !(await sessions()).some((session) => session.name === "ainecto-pc"), "pc session gone");
+    const owners = (): Array<Record<string, unknown>> => existsSync(termPaths(rig.home).remoteLog) ? remoteLog().filter((r) => r.event === "remote_owner") : [];
+    await ok("term", "new", "a", "--", "cat");
+    // A 의 웹 세션 — A 주체로 등록한 표로 만든다(웹 생성과 같은 holder 경로)
+    const out = join(rig.home, "link.json");
+    await inBridge("remoteLink.ts", [out, JSON.stringify({ endpoint: fake.endpoint, userId: USER_ID, subject: "person", pcId: PC_ID }), "pre"]);
+    await until(() => existsSync(out), "linked");
+    await bridgeGone();
+    const { token } = JSON.parse(readFileSync(out, "utf8")) as { token: string };
+    const env = Object.fromEntries(Object.entries(rig.env).filter((e): e is [string, string] => typeof e[1] === "string"));
+    const made = await termRequest(termPaths(rig.home), { op: "new", name: "w", cwd: rig.home, command: ["cat"], env, kind: "user" },
+      { start: false, scope: { kind: "remote", token } });
+    const w = String((made as { data: { instance: string } }).data.instance);
+
+    fake.principal = { userId: USER_ID, callerAgentUuid: null, pcId: PC_ID };
+    await inBridge("bridgeLsGate.ts", [gate, fake.endpoint, PC_ID, USER_ID, "null"]);
+    await until(() => fake.listed.some((row) => row.name === "w" && row.bound === true), "w listed bound to A");
+    await until(() => owners().length === 1, "A linked");
+    // poll 을 5xx 로 돌린다(다시 하기만 — 목록 견주기를 기다리지 않는다): 늦은 ls 가 poll 고리를 막지 않게.
+    fake.pollError = { status: 503, code: "UNAVAILABLE" };
+    await until(() => remoteLog().some((r) => r.event === "remote_call_response" && r.op === "poll" && r.status === 503), "poll failing");
+    // A 범위의 목록 견주기 — 답을 붙잡는다(같은 PC 에서 A 의 ls 답이 늦다).
+    writeFileSync(join(gate, "hold-ls"), "");
+    await ok("term", "new", "x", "--", "cat");
+    await until(() => existsSync(join(gate, "held-ls")), "A ls held");
+
+    // 계정 B 로 — api 가 링크를 잊고(poll 404) 같은 PC 가 B 로 다시 연다
+    fake.principal = { userId: OTHER, callerAgentUuid: null, pcId: PC_ID };
+    const before = fake.calls.length;
+    fake.restart();
+    fake.pollError = undefined;
+    await until(() => owners().length === 2, "B opened");
+    const linkB = fake.linkId;
+    // A 의 늦은 답이 이제 닿는다 — 그 뒤 poll 이 두 번 돌면(poll 고리가 그 견주기 뒤에 줄 선다) 늦은 견주기는 끝났다.
+    const released = fake.calls.length;
+    writeFileSync(join(gate, "release-ls"), "");
+    await until(() => fake.calls.slice(released).filter((call) => call.op === "poll").length >= 2, "two polls after release");
+    // 다음 견주기가 지금 범위로 다시 묻는다 — B 의 링크에 새 목록이 간다(A 의 묶인 줄 없이).
+    await ok("term", "kill", "x");
+    await until(() => fake.listedNames().join() === "a", "B list re-synced");
+    expect(fake.linkId).toBe(linkB);
+    const toB = fake.calls.slice(before).map((call) => call.raw).join("\n");
+    expect(toB).not.toContain(w);
+    expect(toB).not.toContain('"bound"');
+    expect(remoteLog().filter((r) => r.event === "remote_list_stale")).toEqual([
+      expect.objectContaining({ asked: expect.any(String), linkId: linkB })]);
+    await ok("term", "kill", "w");
+    await ok("term", "kill", "a");
+    await ok("term", "kill", "ainecto-pc");
+    await bridgeGone();
+  }, LONG);
+
   it("웹 만들기(봉인 create — 폴더 없으면 <앱 홈>/sessions/<opId>) → 봉인 답 ok + 새 인스턴스 · 준 폴더 그대로 · 같은 이름이면 바깥 TERM_SESSION_EXISTS · 사유는 봉인 detail 에만", async () => {
     await ok("term", "new", "base", "--", "cat");
     const browser = await web();

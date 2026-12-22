@@ -103,6 +103,8 @@ export type RemoteLogRecord =
   | { event: "remote_parents_refused"; linkId: string; status?: number }
   /** 연결 주체(term 우편함 05a) — 이 링크로 holder 에 소유자를 등록했나 · 못 했으면 이유(종전대로 일반 세션만). 사용자 id 는 남기지 않는다. */
   | { event: "remote_owner"; linkId: string; linked: boolean; subject?: "person" | "agent"; reason?: string; code?: string }
+  /** 목록 견주기의 ls 답을 기다리는 사이 링크·범위가 바뀌었다(다시 열기 — 계정 전환 등) — 그 답은 올리지 않고 버렸다(검토 P0-1). */
+  | { event: "remote_list_stale"; asked: string; linkId: string }
   /** 서버가 링크를 잊어(api 재시작) 같은 PC 로 다시 열었다. */
   | { event: "remote_reopened"; reason: string; previousLinkId: string; linkId: string; channelsDropped: number }
   /** 원격 상태가 바뀌었다(웹 끊기 등). */
@@ -376,6 +378,9 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     const syncList = (): Promise<void> => {
       syncing = syncing.then(async () => {
         if (ending || remote !== "on") return;
+        // ★이 목록은 물은 때의 링크·범위(계정)의 것이다 — 답을 기다리는 사이 다시 열렸으면(계정 B 등) 아래에서 버린다(검토 P0-1).
+        const asked = link;
+        const askedScope = access.scope;
         let current: Listing | undefined;
         try {
           current = await list();
@@ -394,6 +399,11 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         if (link.mailV1 && access.scope !== undefined && holderMail === undefined) holderMail = await holderMails(deps);
         if (link.holderOutdatedV1 && holderGen === undefined) holderGen = await holderGeneration(deps);
         if (link.termRulesV1 && person && access.scope !== undefined && holderRules === undefined) holderRules = await holderRulesTools(deps);
+        if (link !== asked || access.scope !== askedScope) {
+          // 옛 링크·범위로 물은 답 — 지금 링크에 올리지 않는다(api 는 bound 를 지금 링크의 주체로 본다). 다시 열기의 견주기·다음 poll 이 지금 범위로 다시 묻는다.
+          deps.log.write({ event: "remote_list_stale", asked: asked.linkId, linkId: link.linkId });
+          return;
+        }
         // ★서버가 알렸고 지금 holder 도 아는 기능만 이 링크에 쓴다고 알린다(사용 의사) — 첫 open 은 늘 옛 모양이다.
         const submit = link.submitV1 && holderSubmit === true;
         const mail = mailOn();
