@@ -78,7 +78,7 @@ describe("mail-flow 동작 — 동작마다 정의한 칸만", () => {
 });
 
 describe("mailBridge — stdio 서버", () => {
-  async function bridge(lines: unknown[], call: (action: MailFlowAction) => Promise<unknown>): Promise<{ replies: any[]; errors: string }> {
+  async function bridge(lines: unknown[], call: (action: MailFlowAction, interrupt?: true) => Promise<unknown>): Promise<{ replies: any[]; errors: string }> {
     const input = new PassThrough();
     const output = new PassThrough();
     const errorOutput = new PassThrough();
@@ -109,6 +109,20 @@ describe("mailBridge — stdio 서버", () => {
     expect(replies[1].result.tools.map((item: { name: string }) => item.name)).toEqual(["mail_exchange"]);
     expect(replies[2].result.content).toEqual([{ type: "text", text: JSON.stringify({ ok: "status" }) }]);
     expect(replies[3].error.code).toBe(-32601);
+  });
+
+  it("끼어들기 칸 — report 에만 켜서 넘기고, 참·거짓이 아니거나 다른 글이면 보내지 않고 도구 오류", async () => {
+    const calls: unknown[] = [];
+    const send = { action: "send", seq: 1, type: "report", attemptId: A, body: "x" };
+    const { replies } = await bridge([
+      tool(1, { ...send, interrupt: true }), tool(2, { ...send, interrupt: false }), tool(3, { ...send, interrupt: "yes" }),
+      tool(4, { ...send, type: "question", interrupt: true }), tool(5, { action: "status", interrupt: true }),
+    ], async (action, interrupt) => {
+      if (action.kind !== "register") calls.push([action.kind, interrupt]);
+      return {};
+    });
+    expect(calls).toEqual([["send", true], ["send", undefined]]);
+    expect(replies.map((reply) => reply.result.isError === true)).toEqual([false, false, true, true, true]);
   });
 
   it("등록 전이면 다음 호출에서 다시 · holder 거절은 코드와 함께 도구 오류로(본문은 오류 출력에 없음)", async () => {

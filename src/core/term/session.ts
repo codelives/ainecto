@@ -187,6 +187,11 @@ export class TermSession {
   private notices = 0;
   /** 과제(07 넣기)가 줄에 세운 건수 — 사람의 입력이 아니다({@link handled}). */
   private tasks = 0;
+  /**
+   * 지금 차례가 쉬던 상태에서 시작된 순간의 입력 누계(끼어들기) — 지금 누계와 같으면 이 차례에 줄 선 다른 입력이 없다. 우리가 누른 멈춤 키도 누계에 드니
+   * 한 차례에 두 번 누를 수 없다. 권한 창에 답하고 이어진 차례는 다시 세지 않는다(그 답이 이미 누계를 올렸다).
+   */
+  private turnInputs = -1;
   /** 이 세션에 과제(07 넣기)를 한 번이라도 쓰기 시작했다 — 그 뒤의 과제는 살아 있는 작업자의 후속이라 빈칸에만 넣는다. */
   private tasked = false;
   /** 마지막 입력 쓰기 때의 {@link drawn} — 그 뒤에 그린 출력이 없으면 그 입력이 아직 화면에 없을 수 있다({@link blankInput}). */
@@ -559,9 +564,11 @@ export class TermSession {
   /**
    * 자동 안내 한 줄(총괄 자동 수신 설계 «2») — 빈 입력칸에만 bracketed paste 로 한 번 붙이고, 반영 대기 뒤 그 줄만 온전히 있으면 Enter 한 번.
    * 그 사이 다른 입력·붙은 터미널·차단·판독 불가면 Enter 를 미루고(held) 큐를 놓는다 — 이어 누르는 것은 {@link pressNotice}. 지우거나 다시 붙이지 않는다.
+   * returned(끼어들기) = 멈추기 전의 다른 입력 누계 — 빈칸 대신 앱이 도로 내놓은 입력({@link inputReturned}) 뒤에 붙인다: 맡긴 일을 잃지 않고, 옛 일이 시작되기 전에 새 우편이 읽힌다.
    */
-  async typeNotice(pointer: Pointer, origin: InputOrigin, hold: NoticeHold): Promise<NoticeOutcome> {
-    const body = pasteBytes(pointer.line, true);
+  async typeNotice(pointer: Pointer, origin: InputOrigin, hold: NoticeHold, returned?: number): Promise<NoticeOutcome> {
+    if (returned !== undefined) pointer.tail = true;
+    const body = pasteBytes(returned === undefined ? pointer.line : ` ${pointer.line}`, true);
     const front = this.agentFront();
     const before = this.queue.accepted();
     const written = this.queue.submit({
@@ -574,7 +581,7 @@ export class TermSession {
         hold.check();
         const refused = this.noticeRefusal(mark);
         if (refused) throw refused;
-        if (!this.blankInput()) throw new TermError("TERM_SUBMIT_CHANGED", "the input box is not empty or could not be read; nothing was typed.");
+        if (!(returned === undefined ? this.blankInput() : this.inputReturned(returned))) throw new TermError("TERM_SUBMIT_CHANGED", "the input box is not empty or could not be read; nothing was typed.");
         front.verify();
       },
       write: () => {
@@ -659,6 +666,53 @@ export class TermSession {
   /** 사람이 넣은 입력의 누계(저절로 닫기) — 받은 입력 중 자동 안내도 과제도 아닌 것 모두. 무엇인지 가리지 않는다(붙은 터미널의 자동 응답·웹의 휠도 센다). */
   handled(): number {
     return this.others() - this.tasks;
+  }
+
+  /**
+   * 끼어들기 — 지금 차례에 멈추는 키를 눌러도 되나. 안 되면 그 까닭(누르지 않는다). 자동 안내와 같은 빈칸·붙은 터미널·줄 선 입력·차단 확인({@link noticeReady})에
+   * 더해 앱이 스스로 «일하는 중»이고 이 차례에 다른 입력이 없었어야 한다. own = 줄에 선 우리 멈춤 키 자신의 수.
+   */
+  stopRefusal(own = 0): string | undefined {
+    if (this.exited) return "the worker session ended";
+    const state = this.status.agentState();
+    if (state === "idle" || state === "done") return "the worker is not in the middle of a turn";
+    if (!this.noticeReady()) return "the worker is waiting on a prompt, is being typed into, or its screen or state could not be read";
+    if (this.queue.accepted() - own !== this.turnInputs) return "this turn was already stopped once or received other input";
+    return undefined;
+  }
+
+  /**
+   * 끼어들기 — 멈추는 키(Esc) 한 번. 쓰기 직전에 전경·상태·빈칸을 다시 보고, 어긋나면 0바이트로 거절한다. ★Claude·Codex 모두 Esc 한 번이 그 차례만 멈춘다
+   * (12-23 실측 2.1.356·0.178.0 — 프로그램은 끝나지 않는다). check 는 부르는 쪽의 실행권(던지면 누르지 않는다).
+   */
+  stopTurn(origin: InputOrigin, check: () => void): Promise<void> {
+    const front = this.agentFront();
+    const before = this.queue.accepted();
+    const written = this.queue.submit({ ...origin, bytes: 1, settle: true, submit: true, reflect: true,
+      inspect: async () => {
+        await front.pin();
+        // 전경을 보는 사이 온 출력까지 그린 화면으로 판정한다 — 막 뜬 창에 Esc(거절)를 보내지 않게.
+        await this.settled();
+      },
+      check: () => {
+        const refused = this.stopRefusal(1);
+        if (refused) throw new TermError("TERM_SUBMIT_CHANGED", refused);
+        check();
+        front.verify();
+      },
+      write: () => this.writePty(this.compute().key(this.view(), "escape")!),
+    });
+    // 우리 키다 — 사람 입력({@link others})으로 세지 않는다.
+    this.notices += this.queue.accepted() - before;
+    return written;
+  }
+
+  /**
+   * 멈춘 앱이 방금 낸 입력을 입력칸에 도로 내놓았나 — Claude 는 답을 내기 전에 멈추면 그렇게 한다(12-23 실측). others = 멈추기 전의 다른 입력 누계:
+   * 그때 빈칸을 확인했고 그 뒤 다른 입력이 없었으니 칸의 글은 앱이 되돌린 것뿐이다.
+   */
+  inputReturned(others: number): boolean {
+    return this.noticeOpen() && this.turnEnded() && this.others() === others && this.inputSight()?.state === "draft";
   }
 
   /** 앱이 자기 턴을 끝냈나 — 묻는 중이거나 상태를 모르면 거짓. 뒤에서 도는 하위 작업은 보지 않는다. */
@@ -993,7 +1047,8 @@ export class TermSession {
    */
   private observeBoundary(event: BoundaryEvent): void {
     const revision = this.status.revision();
-    const hadRoot = this.status.rootState() !== "unknown";
+    const root = this.status.rootState();
+    const hadRoot = root !== "unknown";
     const before = this.status.agentState();
     const reply = this.status.observe(event);
     if (reply !== undefined) {
@@ -1001,6 +1056,7 @@ export class TermSession {
     }
     const state = this.status.agentState();
     if (state !== before) this.onStateChange?.();
+    if ((root === "idle" || root === "done") && this.status.rootState() === "working") this.turnInputs = this.queue.accepted();
     if (this.status.revision() === revision || !this.mailbox.accepting) return;
     if (state === "blocked" || state === "error" || state === "unknown" || this.status.lost()) this.trouble += 1;
     if (this.status.rootState() === "unknown") {

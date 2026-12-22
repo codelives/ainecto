@@ -1,7 +1,9 @@
 import type { MailRef, WakeCandidate } from "./mailbox";
 import { heldStep, mailPointer, type NoticeHold, type NoticeOutcome, type Pointer } from "./mailPointer";
 import type { InputOrigin, TermSession } from "./session";
+import { agentInputResult } from "./agentPaste";
 import { errorMessage, TermError } from "./errors";
+import { INPUT_REFLECT_WAIT_MS } from "./limits";
 
 /**
  * 우편 자동 깨우기(총괄 자동 수신 설계 «2») — 알릴 건이 생기거나 막던 조건이 풀리면 그 세션의 빈 입력칸에 안내 한 줄을 넣는다.
@@ -25,6 +27,18 @@ export interface WakeHost {
   failed(session: TermSession, message: string): void;
 }
 
+/**
+ * 끼어들기의 영수증 — stopped: 차례가 끝났고 그 우편의 안내가 다음 입력으로 들어갔다 · normal-mail: 멈추지 않았고 보통 우편으로 간다 ·
+ * unknown: 멈추는 키를 눌렀지만(또는 눌렀을 수 있지만) 끝이나 안내 제출을 확인하지 못했다. 어느 쪽이든 우편은 저장돼 있다.
+ */
+export interface InterruptReceipt {
+  interrupt: "stopped" | "normal-mail" | "unknown";
+  interruptReason?: string;
+}
+
+const normalMail = (interruptReason: string): InterruptReceipt => ({ interrupt: "normal-mail", interruptReason });
+const unconfirmed = (interruptReason: string): InterruptReceipt => ({ interrupt: "unknown", interruptReason });
+
 interface Slot {
   scheduled: boolean;
   busy: boolean;
@@ -32,6 +46,9 @@ interface Slot {
   held?: { pointer: Pointer; items: readonly WakeCandidate[] };
   /** 쓰기 직전에 거절된 때의 입력 조건(session.noticeMark) — 그대로면 다시 시도하지 않는다. */
   refused?: string;
+  /** 쓰는 중(busy)에 온 변화의 수 · 그 다음 변화를 기다리는 끼어들기({@link MailWake.nextChange}). */
+  changes: number;
+  changed?: () => void;
 }
 
 export class MailWake {
@@ -60,12 +77,82 @@ export class MailWake {
 
   private slot(session: TermSession): Slot {
     let slot = this.slots.get(session);
-    if (!slot) this.slots.set(session, slot = { scheduled: false, busy: false });
+    if (!slot) this.slots.set(session, slot = { scheduled: false, busy: false, changes: 0 });
     return slot;
   }
 
+  /**
+   * 방금 저장한 우편 한 건으로 끼어든다(설계 _workspace/design/ainecto-term-interrupt-design.md) — 멈추는 키 한 번 → 차례 끝 → 자동 안내.
+   * ★저장과 같은 동기 구간에서 부른다: 첫 await 전에 이 세션의 자동 쓰기를 붙잡아, 안내가 도는 차례에 먼저 들어가지 않는다. 기다림은 deadline(보낸 쪽의
+   * 응답 기한) 안이고 끝나면 놓는다 — 확인하지 못한 우편은 보통 때처럼 안내된다.
+   */
+  async interrupt(session: TermSession, mailId: string, deadline: number): Promise<InterruptReceipt> {
+    const slot = this.slot(session);
+    if (!this.host.receives(session)) return normalMail("this worker does not take mail notices automatically");
+    if (slot.busy || slot.held) return normalMail("an earlier mail notice is still being typed into this worker");
+    const refused = session.stopRefusal();
+    if (refused !== undefined) return normalMail(refused);
+    const origin = this.host.origin();
+    if (!origin) return normalMail("the term daemon is being replaced");
+    slot.busy = true;
+    try {
+      // 답이 보낸 쪽의 기한보다 먼저 닿게 반영 대기만큼 남긴다.
+      return await this.stopThenNotify(session, slot, mailId, origin, deadline - INPUT_REFLECT_WAIT_MS);
+    } catch (error) {
+      this.host.failed(session, errorMessage(error));
+      return unconfirmed("the interruption failed part way; check this worker's screen");
+    } finally {
+      slot.busy = false;
+      this.look(session);
+    }
+  }
+
+  private async stopThenNotify(session: TermSession, slot: Slot, mailId: string, origin: InputOrigin, until: number): Promise<InterruptReceipt> {
+    const others = session.others();
+    const waiting = (): boolean => session.mailbox.candidates().some((item) => item.mailId === mailId);
+    const pressed = await session.stopTurn({ ...origin, remaining: until - Date.now() }, () => {
+      if (!this.host.receives(session) || !waiting()) throw new TermError("TERM_MAIL_GONE", "the worker already read this mail or can no longer receive it");
+    }).then(() => undefined, (error: unknown) => error);
+    if (agentInputResult(pressed).result === "not-sent") return normalMail(errorMessage(pressed));
+    for (;;) {
+      const seen = slot.changes;
+      if (!session.alive) return unconfirmed("the worker session ended");
+      if (session.turnEnded()) {
+        // 답을 내기 전에 멈추면 앱이 방금 낸 입력을 칸에 도로 내놓는다 — 그 뒤에 안내를 붙여 한 입력으로 낸다.
+        await this.start(session, slot, session.inputReturned(others) ? others : undefined);
+        if (session.alive && notified(session, mailId)) return { interrupt: "stopped" };
+        if (slot.held) return unconfirmed("the turn stopped, but the mail notice is still in the input box");
+      }
+      if (!(await this.nextChange(slot, seen, until))) {
+        return unconfirmed(!session.turnEnded() ? "the stop key was pressed, but the turn did not end in time"
+          : session.inputReturned(others) ? "the turn stopped, but its input is back in the worker's input box and was not submitted; ask the user to look at its screen"
+            : "the turn stopped, but the mail notice was not submitted yet");
+      }
+    }
+  }
+
+  /** seen 뒤의 다음 변화까지(이미 있었으면 바로) — 기한이 먼저면 거짓. 변화는 {@link look} 이 알린다(주기 조회 없음). */
+  private async nextChange(slot: Slot, seen: number, until: number): Promise<boolean> {
+    if (Date.now() >= until) return false;
+    if (slot.changes !== seen) return true;
+    return await new Promise((resolve) => {
+      const finish = (changed: boolean): void => {
+        clearTimeout(timer);
+        delete slot.changed;
+        resolve(changed);
+      };
+      const timer = setTimeout(() => finish(false), until - Date.now());
+      slot.changed = () => finish(true);
+    });
+  }
+
   private step(session: TermSession, slot: Slot): void {
-    if (slot.busy || !session.alive) return;
+    if (slot.busy) {
+      slot.changes += 1;
+      slot.changed?.();
+      return;
+    }
+    if (!session.alive) return;
     const work = slot.held ? this.resume(session, slot, slot.held) : this.start(session, slot);
     if (!work) return;
     slot.busy = true;
@@ -76,10 +163,10 @@ export class MailWake {
     });
   }
 
-  /** 새 묶음 — 선점하고 붙인다. 할 일이 없거나 아직 쓸 수 없으면 undefined. */
-  private start(session: TermSession, slot: Slot): Promise<void> | undefined {
+  /** 새 묶음 — 선점하고 붙인다. 할 일이 없거나 아직 쓸 수 없으면 undefined. returned = 앱이 도로 내놓은 입력 뒤에 붙일 때(끼어들기 — TermSession.typeNotice). */
+  private start(session: TermSession, slot: Slot, returned?: number): Promise<void> | undefined {
     const items = this.host.batch(session);
-    if (items.length === 0 || !this.host.receives(session) || !session.noticeReady()) return undefined;
+    if (items.length === 0 || !this.host.receives(session) || (returned === undefined && !session.noticeReady())) return undefined;
     if (!rested(session)) return undefined;
     const mark = session.noticeMark();
     const origin = this.host.origin();
@@ -87,7 +174,7 @@ export class MailWake {
     const noticeId = session.mailbox.claimNotice(items);
     if (noticeId === undefined) return undefined;
     const pointer = mailPointer(session.mailbox.noticeRefs(noticeId).length, noticeId, readsByCli(session));
-    return session.typeNotice(pointer, origin, this.hold(session, pointer, items)).then((outcome) => this.settle(session, slot, { pointer, items }, outcome, mark));
+    return session.typeNotice(pointer, origin, this.hold(session, pointer, items), returned).then((outcome) => this.settle(session, slot, { pointer, items }, outcome, mark));
   }
 
   /** 보류한 안내 — 온전히 남아 있고 막던 것이 풀렸으면 Enter 만, 지워졌으면 정리한다. 붙인 뒤 사람이 손댔으면 누르지 않고 보류로 둔다. */
@@ -162,6 +249,12 @@ function readsByCli(session: TermSession): boolean {
 /** 지금 써도 되는 차례인가 — agy 에는 쉴 때만 쓴다(오르카 antigravity-mail-readiness 와 같다). Claude·Codex 는 작업 중에도 쓴다. */
 function rested(session: TermSession): boolean {
   return !readsByCli(session) || session.turnEnded();
+}
+
+/** 그 우편의 안내가 제출됐나 — 이미 받아 처리했으면 안내도 후보도 남지 않는다. */
+function notified(session: TermSession, mailId: string): boolean {
+  const view = session.mailbox.noticeViews().find((notice) => notice.mails.some((mail) => mail.mailId === mailId));
+  return view ? view.state === "submitted" : !session.mailbox.candidates().some((item) => item.mailId === mailId);
 }
 
 /** 안내가 고정한 건 중 아직 유효한 것. */

@@ -252,8 +252,11 @@ export type TermWorkerRequestBody =
   | { op: "worker-question"; holder: string; to: string; seq: number; attemptId: string; body: string; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-done"; holder: string; to: string; seq: number; attemptId: string; outcome: Outcome; body: string; caller?: LineageEntry[];
       deadline?: number }
-  /** 시도 관계의 우편(총괄 자동 수신 설계 «3») — 세션 전용 도구의 동작, 또는 CLI 의 시도 지정 일반 글(letter). */
-  | { op: "mail-flow"; holder: string; action: MailFlowAction; caller?: LineageEntry[]; deadline?: number }
+  /**
+   * 시도 관계의 우편(총괄 자동 수신 설계 «3») — 세션 전용 도구의 동작, 또는 CLI 의 시도 지정 일반 글(letter).
+   * interrupt = 총괄이 자기 작업자의 지금 차례를 멈추고 이 글을 다음 입력으로({@link interruptField}) — 모르는 holder 에는 보내기 전에 거절한다.
+   */
+  | { op: "mail-flow"; holder: string; action: MailFlowAction; interrupt?: true; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-decide"; holder: string; parentInstance: string; mailId: string; action: DecideAction; caller?: LineageEntry[]; owner?: OwnerProof;
       deadline?: number }
   /** 0.22.0 holder 의 사람 검토(가 P0-4) — 바깥이 그 holder 에 중계만 한다. 이 판 holder 는 말에 없고 받으면 거절한다. */
@@ -889,8 +892,10 @@ function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWo
     case "worker-done":
       return { op, ...common, to: uuidField(record, "to"), seq: sizeField(record, "seq"), attemptId: uuidField(record, "attemptId"),
         outcome: outcomeField(record), body: stringField(record, "body") };
-    case "mail-flow":
-      return { op, ...common, action: parseMailFlowAction(record.action) };
+    case "mail-flow": {
+      const action = parseMailFlowAction(record.action);
+      return { op, ...common, action, ...interruptField(action, record.interrupt) };
+    }
     case "worker-decide":
       return { op, ...common, parentInstance: uuidField(record, "parentInstance"), mailId: uuidField(record, "mailId"), action: actionField(record.action),
         ...ownerProofField(record) };
@@ -993,6 +998,16 @@ export function parseMailFlowAction(value: unknown): MailFlowAction {
     default:
       throw new TermProtocolError(`Unknown "mail-flow" action ${JSON.stringify(record.kind)}.`);
   }
+}
+
+/** mail-flow 의 끼어들기 칸 — 시도에 보내는 일반 글(report)에만. 도구(mailBridge)와 holder 가 같은 검사를 쓴다. */
+export function interruptField(action: MailFlowAction, value: unknown): { interrupt?: true } {
+  if (value === undefined || value === false) return {};
+  if (value !== true) throw new TermProtocolError(`"interrupt" must be true or false.`);
+  if ((action.kind !== "letter" && action.kind !== "send") || action.type !== "report") {
+    throw new TermProtocolError(`"interrupt" is only for a coordinator's "report" to its worker.`);
+  }
+  return { interrupt: true };
 }
 
 /** rules-new.intent — 정확히 한 갈래·정의한 칸만·도구와 맞는 조합만(resume 은 claude · web 은 claude·agy 와 그 도구의 옵션). 빈 값·중첩 자유 명령은 거절. */

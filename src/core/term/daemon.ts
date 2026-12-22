@@ -608,12 +608,14 @@ class CliLink {
    * 호출자 계보를 덮어쓰고, 사람 전용 op(결정·--owner 조회)에는 소유자 확인 결과를 붙인다. CLI 가 실은 caller·owner 는 버린다.
    * rules-new 는 계보를 못 재도 보낸다 — holder 가 원래 명령의 plain 으로 연다(새 총괄 권한 없음). 단 웹 intent 는 계보가 증거라 못 재면 거절한다.
    * ★intent 를 모르는 holder 에는 intent 요청을 넘기지 않는다(총괄 웹·resume 설계 «5.1» — 칸이 버려져 다른 뜻으로 실행되지 않게).
+   * ★끼어들기 칸을 모르는 holder 에도 같다 — 칸이 버려져 보통 우편이 되면 보낸 쪽은 멈춘 줄 안다.
    * ★종결 계약(workerV2)을 선언하지 않은 holder(0.22.0)에는 새 위임(worker-start·worker-continue)을 보내지 않는다 — 이미 맡긴 시도의 결과·조회·질문·결정·검토만 잇는다(가 P0-4).
    */
   private forwardWorker(request: TermWorkerRequestBody & { id: string }, startedAt: number): void {
     const intent = request.op === "rules-new" ? request.intent : undefined;
     const delegates = request.op === "worker-start" || request.op === "worker-continue";
     if (this.outer.holder.talk[request.op] === undefined || (intent !== undefined && !this.outer.holder.talk["rules-new"]?.includes("intent"))
+      || (request.op === "mail-flow" && request.interrupt && !this.outer.holder.talk["mail-flow"]?.includes("interrupt"))
       || (delegates && this.outer.holder.workerV2 !== true)) {
       this.reply(request, { id: request.id, ok: false, error: { code: "TERM_MAIL_UNSUPPORTED",
         message: `${outdatedHolderText(this.outer.holder.version)} Nothing was started or changed.` } }, startedAt);

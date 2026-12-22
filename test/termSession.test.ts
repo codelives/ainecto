@@ -919,6 +919,84 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
     }
   }, 30_000);
 
+  it("끼어들기 — 일하는 차례에 Esc 한 번이면 끝나고 다음 안내가 들어간다 · 같은 차례에 두 번은 없다 · 새 차례면 다시 된다 · 프로그램은 살아 있다", async () => {
+    const r = await boxRig("stop", "turn");
+    expect(r.session.stopRefusal(), "쉬는 중").toMatch(/not in the middle of a turn/);
+    await expect(r.session.stopTurn(ORIGIN, () => undefined)).rejects.toMatchObject({ code: "TERM_SUBMIT_CHANGED" });
+    expect(await r.got()).toBe("");
+    expect(await r.type()).toEqual({ state: "submitted" });
+    expect(r.session.stopRefusal()).toBeUndefined();
+    const people = r.session.others();
+    // Esc 를 무시하는 앱 — 같은 차례에는 다시 누르지 않는다.
+    await r.setMode("turn deaf");
+    await r.session.stopTurn(ORIGIN, () => undefined);
+    await until(async () => (await r.got()).endsWith("\x1b"), "stop key reached the app");
+    expect(r.session.stopRefusal()).toMatch(/already stopped once/);
+    await expect(r.session.stopTurn(ORIGIN, () => undefined)).rejects.toMatchObject({ code: "TERM_SUBMIT_CHANGED" });
+    await r.setMode("");
+    await until(() => r.session.turnEnded(), "stopped");
+    await r.setMode("turn");
+    expect(await r.got(), "Esc 한 번").toBe(`${r.paste}\r\x1b`);
+    expect(r.session.others(), "멈춤 키는 사람 입력이 아니다").toBe(people);
+    expect(await r.type()).toEqual({ state: "submitted" });
+    expect(await r.got()).toBe(`${r.paste}\r\x1b${r.paste}\r`);
+    await r.session.stopTurn(ORIGIN, () => undefined);
+    await until(() => r.session.turnEnded(), "stopped again");
+    await r.end();
+  }, 30_000);
+
+  it("끼어들기 0바이트 — 묻는 창(blocked)·쓰던 글·차례 안에 다른 입력·붙은 터미널·상태 모름·다른 도구의 칸·실행권 상실·막 뜬 창", async () => {
+    const names = ["blocked", "draft", "queued", "attached", "lost", "gone", "late"] as const;
+    const rigs = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await boxRig(name, "turn")]))) as Record<(typeof names)[number], Awaited<ReturnType<typeof boxRig>>>;
+    await Promise.all(Object.values(rigs).map((r) => r.type()));
+    const say = (r: Awaited<ReturnType<typeof boxRig>>, bytes: string): void => (r.session as unknown as { handleOutput(data: string): void }).handleOutput(bytes);
+    say(rigs.blocked, "\x1b]7501;state=blocked:kind=permission\x07");
+    await rigs.draft.session.send("쓰던 글", false, ORIGIN);
+    await until(async () => (await rigs.draft.screen()).includes("쓰던 글"), "draft");
+    await rigs.queued.session.send("x", false, ORIGIN);
+    await rigs.queued.session.send("\x7f", false, ORIGIN);
+    await until(async () => (await rigs.queued.got()).endsWith("\x7f") && rigs.queued.session.noticeReady(), "blank again");
+    rigs.attached.session.attach(new RecordingSink(), 60, 20);
+    say(rigs.lost, "\x1bc");
+    const before = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await rigs[name].got()])));
+    for (const name of ["blocked", "draft", "queued", "attached", "lost"] as const) expect(rigs[name].session.stopRefusal(), name).toBeTypeOf("string");
+    // 줄에 선 뒤 쓰기 직전에 권한 창이 떴다 — Esc 는 «거절»이 되므로 누르지 않는다.
+    expect(rigs.late.session.stopRefusal()).toBeUndefined();
+    const late = rigs.late.session.stopTurn(ORIGIN, () => undefined);
+    say(rigs.late, "\x1b]7501;state=blocked:kind=permission\x07");
+    const results = await Promise.allSettled([...(["blocked", "draft", "queued", "attached", "lost"] as const).map((name) => rigs[name].session.stopTurn(ORIGIN, () => undefined)), late,
+      rigs.gone.session.stopTurn(ORIGIN, () => {
+        throw new TermError("TERM_MAIL_GONE", "read already");
+      })]);
+    expect(results.map((result) => result.status)).toEqual(Array(7).fill("rejected"));
+    for (const name of names) {
+      expect(await rigs[name].got(), name).toBe(before[name]);
+      await rigs[name].end();
+    }
+  }, 30_000);
+
+  it("끼어들기 — 앱이 방금 낸 입력을 칸에 도로 내놓으면 그 뒤에 안내를 붙여 한 번에 낸다(접힌 긴 글도) · 그 사이 사람이 손댔으면 누르지 않는다", async () => {
+    const [app, person] = await Promise.all([boxRig("app", "turn returns"), boxRig("person", "turn returns")]);
+    const TASK = `TASK ${"long text ".repeat(20)}end`;
+    for (const r of [app, person]) {
+      const { mark } = await r.session.awaitAgentReady(5000, new AbortController().signal);
+      await r.session.submitWorkerInput(TASK, ORIGIN, mark, { check: () => undefined, written: () => undefined });
+      await until(() => r.session.info().agentState === "working", "working");
+      const others = r.session.others();
+      expect(r.session.inputReturned(others), "아직 도는 차례").toBe(false);
+      await r.session.stopTurn(ORIGIN, () => undefined);
+      await until(() => r.session.inputReturned(others), "input returned");
+      if (r === person) await r.session.send("사람", false, ORIGIN);
+      const outcome = await r.session.typeNotice(r.pointer, ORIGIN, r.hold, others);
+      expect(outcome).toMatchObject(r === person ? { state: "not-sent", code: "TERM_SUBMIT_CHANGED" } : { state: "submitted" });
+    }
+    const task = pasteBytes(TASK, true);
+    expect(await app.got()).toBe(`${task}\r\x1b${pasteBytes(` ${app.pointer.line}`, true)}\r`);
+    await until(async () => (await person.got()).endsWith("사람"), "person typed");
+    expect(await person.got()).toBe(`${task}\r\x1b사람`);
+    for (const r of [app, person]) await r.end();
+  }, 30_000);
+
   it("저절로 닫기의 조용함(quietMark) — 쉬고 빈칸이고 아무도 안 볼 때만 · 쓰던 글·붙은 터미널·보는 화면·다른 도구의 칸·일하는 중이면 아니다", async () => {
     const [quiet, draft, attached, seen, other, busy] = await Promise.all([boxRig("quiet"), boxRig("draft"), boxRig("attached"), boxRig("seen"), boxRig("other", "", "codex"),
       boxRig("busy", "turn")]);

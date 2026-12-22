@@ -6,7 +6,7 @@ import type { NoticeHold, NoticeOutcome, Pointer, PointerSight } from "../src/co
 import { readMailFlow } from "../src/core/term/mailView";
 import { MailWake } from "../src/core/term/mailWake";
 import type { TermSession } from "../src/core/term/session";
-import { WorkerDesk, type DeskContext } from "../src/core/term/workerDesk";
+import { WorkerDesk, type AttemptMail, type DeskContext } from "../src/core/term/workerDesk";
 
 /**
  * 우편 자동 깨우기(총괄 자동 수신 설계 «2») — 진짜 장부(WorkerDesk)·우편함(Mailbox)·깨우기(MailWake). 가짜는 PTY 쪽(입력칸)뿐이고 붙인 줄과 Enter 를 센다.
@@ -29,6 +29,7 @@ class FakeSession {
   changes = 0;
   /** 붙이기 직전에 끼워 넣을 일 · Enter 와 확인 사이에 끼워 넣을 일. */
   beforeType: () => void = () => undefined;
+  afterType: () => void = () => undefined;
   afterEnter: () => void = () => undefined;
   onWake: () => void = () => undefined;
   readonly spec: { cwd: string; env: Record<string, string>; mail: { server: string } | { cli: true } | { skip: "agy" } };
@@ -45,18 +46,17 @@ class FakeSession {
   noticeMark = (): string => String(this.changes);
   enterCount = (): number => this.enters;
   others = (): number => 0;
-  /** 앱이 작업 중이다 — 시험이 바꾼다. */
-  working = false;
-  turnEnded = (): boolean => !this.working;
   /** 붙인 뒤 사람이 손댔다 — 시험이 바꾼다. */
   touched = false;
   noticeTouched = (): boolean => this.touched;
   pointerSight(pointer: Pointer): PointerSight {
-    if (this.box === pointer.line) pointer.shown = true;
-    return this.box === pointer.line ? "alone" : this.box.includes(pointer.noticeId) ? "changed" : "absent";
+    const alone = this.box === pointer.line || (pointer.tail === true && this.box.endsWith(pointer.line));
+    if (alone) pointer.shown = true;
+    return alone ? "alone" : this.box.includes(pointer.noticeId) ? "changed" : "absent";
   }
 
-  async typeNotice(pointer: Pointer, _origin: unknown, hold: NoticeHold): Promise<NoticeOutcome> {
+  async typeNotice(pointer: Pointer, _origin: unknown, hold: NoticeHold, returned?: number): Promise<NoticeOutcome> {
+    if (returned !== undefined) pointer.tail = true;
     await tick();
     this.beforeType();
     if (this.mode === "refuse") return { state: "not-sent", code: "TERM_AGENT_NOT_FRONT" };
@@ -69,6 +69,7 @@ class FakeSession {
     pointer.enters = this.enters;
     this.pasted.push(pointer.line);
     this.box += pointer.line;
+    this.afterType();
     await tick();
     if (this.mode === "held") {
       this.pointerSight(pointer);
@@ -91,6 +92,26 @@ class FakeSession {
     await tick();
     return { state: this.pointerSight(pointer) === "absent" ? "submitted" : "leftover" };
   }
+
+  // 끼어들기 — turn: 도는 차례가 있나 · 멈춤 키를 받은 앱이 하는 일은 시험이 바꾼다(기본: 바로 끝난다).
+  turn = false;
+  stops = 0;
+  returned = false;
+  onStop: () => void = () => this.end();
+  end(): void {
+    this.turn = false;
+    this.changes += 1;
+    this.onWake();
+  }
+  turnEnded = (): boolean => this.alive && !this.turn;
+  stopRefusal = (): string | undefined => (!this.turn ? "the worker is not in the middle of a turn" : this.noticeReady() ? undefined : "the worker is waiting on a prompt");
+  async stopTurn(_origin: unknown, check: () => void): Promise<void> {
+    await tick();
+    check();
+    this.stops += 1;
+    this.onStop();
+  }
+  inputReturned = (): boolean => this.returned && !this.turn;
 
   // 첫 과제(07) — 준비·제출이 바로 끝난다.
   awaitAgentReady = async () => ({ mark: 0 });
@@ -118,6 +139,7 @@ async function rig(options: { mail?: { cli: true } | { skip: "agy" }; tool?: "cl
     },
     mailFacts: async () => ({ server: SERVER, command: ["node", "x"] }),
     linked: () => linked, hears: () => hears, discard: () => undefined, owner: async () => undefined, modelArgs: async () => [], changed: () => wake.all(),
+    interrupt: (worker, mailId, deadline) => wake.interrupt(worker, mailId, deadline),
   });
   const wake: MailWake = new MailWake({
     sessions: () => [...sessions.values()].map(real), receives: (session) => desk.receives(session), batch: (session) => desk.wakeBatch(session),
@@ -164,6 +186,11 @@ async function rig(options: { mail?: { cli: true } | { skip: "agy" }; tool?: "cl
     const receipt = await desk.exchange({ to: to.instance, seq: next(from), type, attemptId, body, ...(replyTo ? { replyTo } : {}) }, context);
     return (receipt as { mailId: string }).mailId;
   };
+  /** 그 세션이 보낸 시도 글 한 건의 답 그대로(끼어들기 영수증까지). */
+  const letterAs = async (from: FakeSession, mail: AttemptMail, deadline = Date.now() + 10_000): Promise<Record<string, unknown>> => {
+    caller = from;
+    return await desk.exchange(mail, { ...context, deadline }) as Record<string, unknown>;
+  };
   const ask = async (worker: FakeSession, attemptId: string, body: string): Promise<string> => {
     caller = worker;
     return ((await desk.question({ op: "worker-question", to: main.instance, seq: next(worker), attemptId, body } as never, context)) as { mailId: string }).mailId;
@@ -188,7 +215,7 @@ async function rig(options: { mail?: { cli: true } | { skip: "agy" }; tool?: "cl
   const settle = async (): Promise<void> => {
     for (let round = 0; round < 12; round += 1) await tick();
   };
-  return { desk, wake, main, hire, register, letter, ask, done, drain, settle, missed, outcomes, context, real, sessions,
+  return { desk, wake, main, hire, register, letter, letterAs, caller: (session: FakeSession) => void (caller = session), ask, done, drain, settle, missed, outcomes, context, real, sessions,
     set: (change: { linked?: boolean; lease?: boolean; hears?: boolean }) => {
       hears = change.hears ?? hears;
       linked = change.linked ?? linked;
@@ -273,11 +300,11 @@ describe("우편 자동 깨우기 — 깨움 사유와 묶음", () => {
       expect(a.worker.mailbox.ack(mail.receipt)).toMatchObject({ status: "acked" });
     }
     expect(a.worker.mailbox.noticeViews()).toEqual([]);
-    a.worker.working = true;
+    a.worker.turn = true;
     await r.letter(r.main, a.worker, a.attemptId, "report", "셋");
     await r.settle();
     expect(a.worker.pasted, "작업 중이면 칸이 비어도 기다린다").toHaveLength(2);
-    a.worker.working = false;
+    a.worker.turn = false;
     a.worker.onWake();
     await r.settle();
     expect(a.worker.pasted).toHaveLength(3);
@@ -288,24 +315,24 @@ describe("우편 자동 깨우기 — 깨움 사유와 묶음", () => {
     const [a, b] = [await r.hire("a", "agy", false), await r.hire("b", "agy", false)];
     a.worker.mode = "held";
     // 확인을 지나 붙인 바로 뒤에 앱이 일하기 시작한다.
-    a.worker.beforeType = () => queueMicrotask(() => void (a.worker.working = true));
+    a.worker.beforeType = () => queueMicrotask(() => void (a.worker.turn = true));
     await r.letter(r.main, a.worker, a.attemptId, "report", "하나");
     await r.settle();
     a.worker.mode = "";
     a.worker.onWake();
     await r.settle();
     expect([a.worker.pasted.length, a.worker.enters]).toEqual([1, 0]);
-    a.worker.working = false;
+    a.worker.turn = false;
     a.worker.onWake();
     await r.settle();
     expect([a.worker.pasted.length, a.worker.enters]).toEqual([1, 1]);
 
-    b.worker.beforeType = () => void (b.worker.working = true);
+    b.worker.beforeType = () => void (b.worker.turn = true);
     await r.letter(r.main, b.worker, b.attemptId, "report", "둘");
     await r.settle();
     expect(b.worker.pasted).toEqual([]);
     b.worker.beforeType = () => undefined;
-    b.worker.working = false;
+    b.worker.turn = false;
     b.worker.changes += 1;
     b.worker.onWake();
     await r.settle();
@@ -521,6 +548,127 @@ describe("우편 자동 깨우기 — 경합과 누락", () => {
     expect(a.worker.mailbox.noticeViews()).toMatchObject([{ state: "unknown" }]);
     expect(r.missed).toEqual([a.worker.instance]);
     expect(a.worker.pasted).toHaveLength(2);
+  });
+});
+
+describe("끼어들기 — 도는 차례를 멈추고 다음 입력으로", () => {
+  const working = async (options: Parameters<typeof rig>[0] = {}, tool: "claude" | "agy" = "claude") => {
+    const r = await rig(options);
+    const a = await r.hire("a", tool, tool !== "agy");
+    a.worker.turn = true;
+    let seq = 0;
+    const send = (body: string, extra: { seq?: number; deadline?: number; interrupt?: false } = {}): Promise<Record<string, unknown>> => {
+      if (extra.seq === undefined) seq += 1;
+      return r.letterAs(r.main, { to: a.worker.instance, seq: extra.seq ?? seq, type: "report", attemptId: a.attemptId, body,
+        ...(extra.interrupt === false ? {} : { interrupt: true as const }) }, extra.deadline);
+    };
+    return { r, a, w: a.worker, send };
+  };
+
+  it("멈추는 키 한 번 → 차례가 끝난 뒤에만 안내 한 번 → stopped · 같은 번호를 다시 보내면 같은 영수증이고 키는 그대로 한 번 · 과제는 계속 진행 중", async () => {
+    const { r, a, w, send } = await working();
+    w.onStop = () => void setTimeout(() => w.end(), 20);
+    w.beforeType = () => expect(w.turn, "차례가 끝나기 전에는 붙이지 않는다").toBe(false);
+    const [first, again] = await Promise.all([send("방향 바꿈"), send("방향 바꿈", { seq: 1 })]);
+    expect(first).toMatchObject({ status: "stored", seq: 1, attemptId: a.attemptId, interrupt: "stopped" });
+    expect(first).not.toHaveProperty("interruptReason");
+    expect(again).toEqual(first);
+    expect([w.stops, w.pasted.map(count)]).toEqual([1, [1]]);
+    expect(r.drain(w, w.pasted[0]!)).toEqual(["방향 바꿈"]);
+    expect(await send("방향 바꿈", { seq: 1 }), "읽은 뒤에도 처음 영수증").toEqual(first);
+    await expect(send("방향 바꿈", { seq: 1, interrupt: false }), "끼어들기만 뺀 같은 번호").rejects.toMatchObject({ code: "TERM_MAIL_SEQ_CONFLICT" });
+    expect(w.stops).toBe(1);
+    r.caller(r.main);
+    expect(await r.desk.status({ query: { kind: "attempt", attemptId: a.attemptId } } as never, r.context)).toMatchObject({ stage: "running" });
+  });
+
+  it("멈추지 않는다 — 쉬는 중·묻는 창·쓰던 글·agy·넣는 중인 안내가 있음: 키 0회, normal-mail 과 까닭, 우편은 보통 때처럼", async () => {
+    const idle = await working();
+    idle.w.turn = false;
+    expect(await idle.send("지시")).toMatchObject({ interrupt: "normal-mail", interruptReason: expect.stringMatching(/not in the middle/) });
+    await idle.r.settle();
+    expect(idle.w.pasted.map(count)).toEqual([1]);
+
+    const asked = await working();
+    asked.w.open = false;
+    expect(await asked.send("지시")).toMatchObject({ interrupt: "normal-mail" });
+    await asked.r.settle();
+    expect(asked.w.pasted).toEqual([]);
+    asked.w.open = true;
+    asked.w.onWake();
+    await asked.r.settle();
+    expect(asked.w.pasted.map(count)).toEqual([1]);
+
+    const draft = await working();
+    draft.w.box = "쓰던 글";
+    expect(await draft.send("지시")).toMatchObject({ interrupt: "normal-mail" });
+    expect(draft.w.box).toBe("쓰던 글");
+
+    const agy = await working({ mail: { skip: "agy" } }, "agy");
+    expect(await agy.send("지시")).toMatchObject({ interrupt: "normal-mail", interruptReason: expect.stringMatching(/does not take mail notices/) });
+
+    const busy = await working();
+    const plain = await busy.send("먼저 보낸 보통 글", { interrupt: false });
+    expect(plain).not.toHaveProperty("interrupt");
+    while (busy.w.pasted.length === 0) await tick();
+    expect(await busy.send("끼어들기")).toMatchObject({ interrupt: "normal-mail", interruptReason: expect.stringMatching(/still being typed/) });
+    for (const { w } of [idle, asked, draft, agy, busy]) expect(w.stops).toBe(0);
+  });
+
+  it("도구 이름으로 막지 않는다 — 안내를 넣을 수 있는 세션이면 agy 도 멈추고 넣는다", async () => {
+    const r = await rig();
+    const a = await r.hire("a", "agy");
+    a.worker.turn = true;
+    expect(await r.letterAs(r.main, { to: a.worker.instance, seq: 1, type: "report", attemptId: a.attemptId, body: "지시", interrupt: true })).toMatchObject({ interrupt: "stopped" });
+    expect([a.worker.stops, a.worker.pasted.map(count)]).toEqual([1, [1]]);
+  });
+
+  it("쓰기 직전에 우편을 이미 읽었으면 누르지 않는다", async () => {
+    const { w, send } = await working();
+    const sent = send("지시");
+    await Promise.resolve();
+    w.mailbox.check();
+    expect(await sent).toMatchObject({ interrupt: "normal-mail", interruptReason: expect.stringMatching(/already read/) });
+    expect(w.stops).toBe(0);
+  });
+
+  it("차례가 끝나지 않으면 기한 안에 unknown — 그동안 아무것도 붙이지 않고, 그 뒤 보통 안내로 넘어가며 키를 또 누르지 않는다", async () => {
+    const { r, w, send } = await working();
+    w.onStop = () => undefined;
+    const started = Date.now();
+    const sent = send("지시", { deadline: started + 700 });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(w.pasted).toEqual([]);
+    expect(await sent).toMatchObject({ interrupt: "unknown", interruptReason: expect.stringMatching(/did not end in time/) });
+    expect(Date.now() - started).toBeLessThan(700);
+    await r.settle();
+    expect([w.stops, w.pasted.map(count)]).toEqual([1, [1]]);
+  });
+
+  it("앱이 방금 낸 입력을 도로 내놓으면 그 뒤에 안내를 붙여 한 입력으로 — stopped, Enter 한 번 · 기다리는 중 세션이 끝나면 unknown", async () => {
+    const back = await working();
+    back.w.onStop = () => {
+      back.w.box = "맡긴 일 ";
+      back.w.returned = true;
+      back.w.end();
+    };
+    back.w.afterType = () => expect(back.w.box, "맡긴 일을 잃지 않는다").toMatch(/^맡긴 일 \[Mail\] 1 messages/);
+    expect(await back.send("지시")).toMatchObject({ interrupt: "stopped" });
+    expect([back.w.stops, back.w.enters, back.w.pasted.map(count)]).toEqual([1, 1, [1]]);
+
+    const gone = await working();
+    gone.w.onStop = () => {
+      gone.w.alive = false;
+      gone.w.onWake();
+    };
+    expect(await gone.send("지시")).toMatchObject({ interrupt: "unknown", interruptReason: expect.stringMatching(/session ended/) });
+  });
+
+  it("총괄이 자기 작업자에게만 — 작업자가 총괄에게 보내면 저장 0", async () => {
+    const { r, a, w } = await working();
+    r.main.turn = true;
+    await expect(r.letterAs(w, { to: r.main.instance, seq: 1, type: "report", attemptId: a.attemptId, body: "x", interrupt: true })).rejects.toMatchObject({ code: "TERM_MAIN_REQUIRED" });
+    expect([r.main.mailbox.status().pending, r.main.stops, w.mailbox.status().nextSeq]).toEqual([0, 0, 1]);
   });
 });
 

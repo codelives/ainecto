@@ -72,6 +72,7 @@ if (server) {
  * lag: 받은 입력을 2초 늦게 그린다(그 순간의 칸 그대로 — 화면 반영이 늦은 앱) · quiet: 칸이 바뀌지 않는 키에는 아무것도 출력하지 않는다.
  * turn: 제출 뒤 이 낱말이 지워질 때까지 working · child: 제출 뒤 루트는 idle 이지만 하위 하나가 이 낱말이 지워질 때까지 working.
  * shell: 제출 뒤 루트는 done 이지만 이 낱말이 지워질 때까지 뒤에서 명령 하나가 돈다(실측 Codex 0.178.0 — 새 세션으로 띄우고, 상태 보고 없이, 끝나면 화면만 다시 그린다).
+ * 도는 차례(turn)에 Esc 하나가 오면 idle 로 끝낸다 · deaf: 그 Esc 를 무시 · returns: 끝내면서 방금 낸 글을 칸에 도로 넣는다(Claude 가 답을 내기 전에 멈췄을 때).
  * full: 대체 화면에 경고 0개 Codex 처럼 그린다(상태 줄 · 마지막 줄은 빈칸이면 단축키 안내, 글이 들면 빈 줄) · list: full 에서 글이 들면 위 선 바로 위에 완성 목록을 그린다.
  * 칸 속 줄바꿈은 다음 줄로(두 칸 들여) 그린다.
  * agy 는 `> ` 와 하단(빈칸이면 대기 `? for shortcuts` · 작업 중 `esc to cancel` · 글이 들면 사라진다). tray: 하단 위에 뒤에서 도는 작업 목록 한 줄을 그린다(낱말이 바뀌면 다시 그린다).
@@ -81,6 +82,8 @@ const LAG_MS = 2000;
 const mark = agy ? ">" : !args.some((arg) => arg.startsWith("mcp_servers.")) ? "❯" : args.includes("model_reasoning_effort=ultra") ? "\x1b[1;38;2;186;130;255m»\x1b[0m" : "›";
 let typed = "";
 let pasted = false;
+/** 도는 차례 — 멈추면 그 끝을 알린다. */
+let turn;
 const mode = () => {
   try {
     return readFileSync(file("mode"), "utf8").trim();
@@ -147,6 +150,15 @@ process.stdout.on("resize", draw);
 process.stdin.on("data", (chunk) => {
   const text = chunk.toString("utf8");
   appendFileSync(file("in"), text);
+  if (text === "\x1b" && turn) {
+    if (has("deaf")) return;
+    clearInterval(turn.timer);
+    if (has("returns")) [typed, pasted] = [turn.input, true];
+    turn = undefined;
+    draw();
+    report("idle");
+    return;
+  }
   const submit = text.endsWith("\r");
   if (text.includes("\x1b[200~")) pasted = true;
   const before = typed;
@@ -165,6 +177,7 @@ process.stdin.on("data", (chunk) => {
   }
   // 자동 안내와 사람이 덧붙인 글이 한 줄로 들어오면 에이전트처럼 둘 다 받는다 — 안내 뒤 남은 글이 명령이다.
   const rest = typed.replace(/\[Mail\] \d+ messages(?:\. Run mail_exchange take [0-9a-f-]{36}| \(notice [0-9a-f-]{36}\)\. Run ainecto term mail check)/, "");
+  const input = typed;
   const [line, paste] = rest !== typed && rest !== "" ? [rest, false] : [typed, pasted];
   typed = "";
   pasted = false;
@@ -182,8 +195,10 @@ process.stdin.on("data", (chunk) => {
       const timer = setInterval(() => {
         if (has(word)) return;
         clearInterval(timer);
+        turn = undefined;
         report(word === "child" ? "clear:id=helper" : "idle");
       }, 50);
+      if (word === "turn") turn = { timer, input };
     } else if (!has("working")) report("idle");
     return;
   }

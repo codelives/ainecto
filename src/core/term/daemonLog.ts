@@ -3,6 +3,7 @@ import { isNodeError, PRIVATE_FILE_MODE } from "../fs/privateFiles";
 import { DAEMON_LOG_MAX_BYTES } from "./limits";
 import type { AgentLaunchLogRecord } from "./agentLaunchRun";
 import type { NoticeOutcome } from "./mailPointer";
+import type { InterruptReceipt } from "./mailWake";
 
 /**
  * 데몬 로그 `daemon.log` — JSON 한 줄씩(설계 2-7). 판정 기준 «로그만 보고 5분 안에 원인».
@@ -60,6 +61,8 @@ export type DaemonLogRecord =
   | { event: "mail_notice"; name: string; noticeId: string; state: NoticeOutcome["state"]; code?: string }
   | { event: "mail_notice_missed"; name: string; told: boolean }
   | { event: "mail_notice_error"; name: string; message: string }
+  /** 끼어들기 한 건의 끝 — 영수증과 같은 값. */
+  | { event: "mail_interrupt"; name: string; mailId: string; interrupt: InterruptReceipt["interrupt"]; interruptReason?: string }
   /** 끝난 작업자를 저절로 닫았다(autoClose) · 그 확인이 던졌다. */
   | { event: "worker_closed"; name: string; instance: string }
   | { event: "worker_close_error"; name: string; message: string }

@@ -33,7 +33,7 @@ describe("termRules — 시작문 한 벌(07a)", () => {
     for (const text of [sub, main]) expect(text).not.toMatch(/rework|mail review|announce the assignment in one line and end your turn/);
     // 끝난 작업자가 저절로 닫히는 때·남기는 말·이름 짓기.
     for (const text of ["closes on its own once you ack its result and end your turn", "--keep-open", "ainecto term keep-open <name>", "short noun",
-      "Add --model (and --effort) only if the user named one."]) expect(main).toContain(text);
+      "Add --model (and --effort) only if the user named one.", "Add --interrupt (interrupt in the tool) only to change a busy worker's direction urgently."]) expect(main).toContain(text);
     for (const text of [sub, main]) {
       expect(text).not.toMatch(UUID);
       expect(text).toMatch(/^[\x20-\x7e\n]+$/);

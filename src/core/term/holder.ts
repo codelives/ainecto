@@ -265,6 +265,11 @@ class Holder {
     owner: (proof, caller) => this.ownerCheck(proof, caller),
     hears: (session) => this.notify.hears(session),
     modelArgs: (tool, selection, at, context) => this.agents.workerModel(tool, selection, at, context),
+    interrupt: async (worker, mailId, deadline) => {
+      const receipt = await this.wake.interrupt(worker, mailId, deadline);
+      this.log.write({ event: "mail_interrupt", name: worker.name, mailId, ...receipt });
+      return receipt;
+    },
     changed: () => {
       this.notifySessions();
       this.wake.all();
@@ -277,7 +282,7 @@ class Holder {
     changed: () => this.notifySessions(),
   });
   /** 우편 자동 깨우기 — 세션의 변화(session.onWake)와 임대·연결·관계·계산 모듈의 변화(all)에서만 본다. */
-  private readonly wake = new MailWake({
+  private readonly wake: MailWake = new MailWake({
     sessions: () => this.sessions.values(),
     receives: (session) => !this.shuttingDown && this.desk.receives(session),
     batch: (session) => this.desk.wakeBatch(session),
@@ -818,7 +823,7 @@ class Holder {
         return { data: await this.agentCreate(connection, request) };
       case "mail-flow":
         this.assertHolder(request.holder);
-        return { data: await this.desk.flow(request.action, this.deskContext(connection, request)) };
+        return { data: await this.desk.flow(request.action, this.deskContext(connection, request), request.interrupt) };
       case "worker-decide":
         this.assertHolder(request.holder);
         return { data: await this.desk.decide(request, this.deskContext(connection, request)) };

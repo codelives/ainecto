@@ -226,7 +226,8 @@
       "holder",
       "action",
       "caller",
-      "deadline"
+      "deadline",
+      "interrupt"
     ],
     "agent-capabilities": [
       "cwd",

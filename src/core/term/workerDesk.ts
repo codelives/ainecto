@@ -5,6 +5,7 @@ import { inputCancelled, inputExpired, TermError } from "./errors";
 import { parseResultBody, type MailType, type Outcome, type Notice, type ResultSource, type WakeCandidate } from "./mailbox";
 import { withMailTool, type MailLaunchFacts, type MailSetup, type MailSkip } from "./mailLaunch";
 import type { MailFlowView } from "./mailView";
+import type { InterruptReceipt } from "./mailWake";
 import { sameOwner, type MailFlowAction, type OwnerProof, type TermWorkerRequestBody, type WorkerQuery } from "./protocol";
 import type { InputOrigin, TermSession } from "./session";
 import { assertSessionName } from "./sessionName";
@@ -47,6 +48,8 @@ export interface DeskHost {
   modelArgs(tool: TermAgentTool, selection: { model: string; effort?: string }, at: { cwd: string; env: Record<string, string> }, context: DeskContext): Promise<readonly string[]>;
   /** 지금 이 세션을 웹 알림으로 깨워도 되나(notifyDesk — 구독한 소유자로 PC 가 연결돼 있다). */
   hears(session: TermSession): boolean;
+  /** 방금 저장한 우편으로 그 작업자의 차례에 끼어든다(MailWake.interrupt) — 저장과 같은 동기 구간에서 부른다. */
+  interrupt(worker: TermSession, mailId: string, deadline: number): Promise<InterruptReceipt>;
   /** 장부 변화(관계 생김·끝)를 목록 구독자에게. */
   changed(): void;
 }
@@ -71,6 +74,8 @@ export interface AttemptMail {
   attemptId: string;
   replyTo?: string;
   body: string;
+  /** 총괄이 자기 작업자의 지금 차례를 멈추고 이 글을 다음 입력으로 넣는다. */
+  interrupt?: true;
 }
 
 type Worker = Extract<TermWorkerRequestBody, { op: "worker-start" }>;
@@ -97,6 +102,9 @@ export class WorkerDesk {
   private readonly launches = new Map<string, { request: Omit<Worker, "brief" | "after">; conversation?: string }>();
   /** 세션 인스턴스 → 등록된 우편 도구 자식(pid·생성 시각). 도구 호출은 이 자식에서만 받는다. */
   private readonly tools = new Map<string, Set<string>>();
+
+  /** 끼어들기 영수증 — 같은 번호를 다시 보내면 처음 결과를 준다(멈추는 키를 또 누르지 않는다). */
+  private readonly interrupts = new WeakMap<object, Promise<InterruptReceipt>>();
 
   constructor(private readonly host: DeskHost) {}
 
@@ -263,14 +271,22 @@ export class WorkerDesk {
 
   /** 시도 지정 일반 글(총괄 자동 수신 설계 «2» 3) — 상대는 관계에서 찾아 --to 와 대조하고, 현재 시도인지 저장 직전에 확인한다. */
   async exchange(mail: AttemptMail, context: DeskContext): Promise<unknown> {
-    return this.sendLetter(await this.host.caller(context.caller), mail);
+    return this.sendLetter(await this.host.caller(context.caller), mail, context);
   }
 
-  private sendLetter(sender: TermSession, mail: AttemptMail): unknown {
+  private async sendLetter(sender: TermSession, mail: AttemptMail, context: DeskContext): Promise<unknown> {
     const { attemptId, ...letter } = mail;
     const attempt = this.attempts.get(attemptId);
-    return sender.mailbox.send(this.host.live(mail.to)?.mailbox, { ...letter, attempt: { taskId: attempt?.taskId ?? "", attemptId } },
+    const worker = this.host.live(mail.to);
+    const receipt = sender.mailbox.send(worker?.mailbox, { ...letter, attempt: { taskId: attempt?.taskId ?? "", attemptId } },
       () => this.assertExchange(sender, attempt, mail));
+    if (!mail.interrupt) return receipt;
+    // ★저장부터 여기까지 양보가 없다 — 자동 안내가 도는 차례에 먼저 들어가지 않는다.
+    const known = this.interrupts.get(receipt);
+    const work = known ?? (worker ? this.host.interrupt(worker, receipt.mailId, context.deadline)
+      : Promise.resolve<InterruptReceipt>({ interrupt: "unknown", interruptReason: "the worker session ended" }));
+    if (!known) this.interrupts.set(receipt, work);
+    return { ...receipt, ...(await work) };
   }
 
   /** 작업자의 사람 결정 질문(--needs-user) — 현재 총괄에게, 현재 시도로. 송신 번호는 04 와 한 순서. */
@@ -314,10 +330,11 @@ export class WorkerDesk {
    * 시도 관계의 우편(mail-flow · 총괄 자동 수신 설계 «3») — CLI 의 시도 지정 글(letter), 또는 세션 전용 도구의 동작. 도구 동작은 매번 OS 계보로 찾은 세션과
    * 그 세션에 등록된 자식(호출 프로세스)을 함께 본다. 도구가 상대 주소를 주장하지 않는다 — 시도에서 찾는다.
    */
-  async flow(action: MailFlowAction, context: DeskContext): Promise<unknown> {
+  async flow(action: MailFlowAction, context: DeskContext, interrupt?: true): Promise<unknown> {
+    const urgent = interrupt ? { interrupt } : {};
     if (action.kind === "letter") {
       const { kind: _kind, ...mail } = action;
-      return this.exchange(mail, context);
+      return this.exchange({ ...mail, ...urgent }, context);
     }
     const session = await this.host.caller(context.caller);
     const child = context.caller?.[0];
@@ -354,7 +371,8 @@ export class WorkerDesk {
         if (action.type === "done") return this.sendResult(session, { ...action, to });
         if (action.type === "question" && action.needsUser) return this.sendDecision(session, { ...action, to });
         const { seq, type, attemptId, body } = action;
-        return this.sendLetter(session, { to, seq, type, attemptId, body, ...("replyTo" in action && action.replyTo !== undefined ? { replyTo: action.replyTo } : {}) });
+        return this.sendLetter(session, { to, seq, type, attemptId, body, ...("replyTo" in action && action.replyTo !== undefined ? { replyTo: action.replyTo } : {}),
+          ...urgent }, context);
       }
     }
   }
@@ -591,6 +609,7 @@ export class WorkerDesk {
       throw new TermError("TERM_ATTEMPT_STALE", "That is not the current attempt; check ainecto term mail status.");
     }
     const fromMain = sender.role === "main";
+    if (mail.interrupt && !fromMain) throw new TermError("TERM_MAIN_REQUIRED", "Only a coordinator can interrupt its own worker; nothing was stored.");
     const role = fromMain ? mainCaller(this.facts(sender), attempt.parentInstance) : workerCaller(this.facts(sender), attempt.workerInstance);
     if (role) throw role;
     if (mail.to !== (fromMain ? attempt.workerInstance : attempt.parentInstance)) {

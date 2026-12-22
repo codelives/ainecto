@@ -250,6 +250,11 @@ ainecto term restore                              # after a reboot: start again 
   `--no-daemon` and with Antigravity versions that have `--no-server` (1.6.0 or later; it is woken only between turns
   and reads its mail with `ainecto term mail check`). Sessions started before this version keep running, but
   new workers cannot be started until you close all terminal sessions and run `ainecto` again.
+- To change a busy worker's direction at once, the coordinator adds `--interrupt` to `ainecto term mail send … --type report
+  --attempt <id>` (or `interrupt` in the mail tool). It presses Esc once, waits for the turn to end and submits the mail
+  notice. Nothing is pressed while a prompt is open, text is in the input box, or the state is unknown; the mail then
+  arrives as usual. The receipt says `stopped`, `normal-mail` or `unknown`. Claude Code stops the command it was waiting
+  for and keeps background ones; Codex keeps every command it has started running. The task stays open either way.
 - Finished workers close on their own: after a worker reports its result, the coordinator has handled it and finished
   its turn, and the worker is idle. Its result stays in `ainecto term mail status`. A worker stays open while it is still
   working, someone is watching it or has typed into it since the report, or mail is unread. To keep one open, start it

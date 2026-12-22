@@ -14,6 +14,9 @@ export const RULES_NEW_07 = ["holder", "name", "cwd", "tool", "env", "cols", "ro
 /** 07 의 worker-start 칸 — 지원 판정은 이 배열만 본다. 뒤에 더한 선택 칸(keepOpen·model·effort)을 모르는 holder 에서도 07 위임은 그대로 켜진다. */
 const WORKER_START_07 = ["holder", "parentInstance", "taskId", "name", "tool", "brief", "cwd", "project", "after", "cols", "rows", "caller", "deadline"] as const;
 
+/** 시도 관계 우편(mail-flow)의 처음 칸 — 지원 판정은 이 배열만 본다. 뒤에 더한 선택 칸(interrupt)을 모르는 holder 에서도 07 위임은 그대로 켜진다. */
+const MAIL_FLOW_BASE = ["holder", "action", "caller", "deadline"] as const;
+
 export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   hello: ["nonce"],
   caps: [],
@@ -70,7 +73,7 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "worker-done": ["holder", "to", "seq", "attemptId", "outcome", "body", "caller", "deadline"],
   "worker-decide": ["holder", "parentInstance", "mailId", "action", "caller", "owner", "deadline"],
   /** 시도 관계의 우편(총괄 자동 수신) — 세션 전용 도구의 등록·조회·수령·송신·확인과 CLI 의 시도 지정 글. */
-  "mail-flow": ["holder", "action", "caller", "deadline"],
+  "mail-flow": [...MAIL_FLOW_BASE, "interrupt"],
   /**
    * 기본 Agent 실행 설정(KAN-2042 순서 2) — 모델 조회 없는 권한 보고 · 후보 조회 · 만들기. 다리는 바깥·holder 가 셋을 모두 알 때만({@link relays}) 웹에 알린다.
    * agent-create 의 caller 는 main(기본 지휘 규칙)일 때 바깥이 덮어써 싣는다.
@@ -190,7 +193,7 @@ export function supportsWorkerV1(caps: OuterCaps): boolean {
 function speaksWorker(talk: Record<string, string[]> | undefined, required: readonly string[] = WORKER_REQUIRED): boolean {
   return required.every((op) => {
     const fields = talk?.[op];
-    const need: readonly string[] = op === "rules-new" ? RULES_NEW_07 : op === "worker-start" ? WORKER_START_07 : OUTER_TALK[op]!;
+    const need: readonly string[] = op === "rules-new" ? RULES_NEW_07 : op === "worker-start" ? WORKER_START_07 : op === "mail-flow" ? MAIL_FLOW_BASE : OUTER_TALK[op]!;
     return Array.isArray(fields) && fields.every((field) => typeof field === "string") && need.every((field) => fields.includes(field));
   });
 }
@@ -201,6 +204,11 @@ function speaksWorker(talk: Record<string, string[]> | undefined, required: read
  */
 export function supportsRulesIntent(caps: OuterCaps): boolean {
   return supportsWorkerV2(caps) && [caps.talk, caps.outerTalk].every((talk) => talk?.["rules-new"]?.includes("intent") === true);
+}
+
+/** 이 조합에서 끼어들기(mail-flow.interrupt)를 보낼 수 있나 — 양쪽 말에 그 칸이 있어야 한다. 모르는 쪽은 칸을 버려 보통 우편으로 만든다. 순수 함수. */
+export function supportsInterrupt(caps: OuterCaps): boolean {
+  return supportsWorkerV2(caps) && [caps.talk, caps.outerTalk].every((talk) => talk?.["mail-flow"]?.includes("interrupt") === true);
 }
 
 /**

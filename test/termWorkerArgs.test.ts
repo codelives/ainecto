@@ -86,7 +86,7 @@ describe("term new — 일반·표준 총괄·작업자 분기", () => {
 
 describe("term mail — 동작별 허용 옵션", () => {
   const MAIL_FLAGS = { to: "string", seq: "count", type: "string", "reply-to": "string", stdin: "boolean", "needs-user": "boolean", attempt: "string",
-    outcome: "string", decisions: "boolean", owner: "string", dismiss: "boolean", decision: "string", task: "string", version: "count" } as const;
+    outcome: "string", decisions: "boolean", owner: "string", dismiss: "boolean", decision: "string", task: "string", version: "count", interrupt: "boolean" } as const;
   const mail = (argv: string[]) => parseMailCommand(splitArgs(argv, MAIL_FLAGS));
 
   it("04 그대로 — status·check·ack·send report|question", () => {
@@ -109,6 +109,15 @@ describe("term mail — 동작별 허용 옵션", () => {
       .toEqual({ op: "mail-flow", to: M, seq: 5, type: "report", attemptId: A, replyTo: T });
     expect(mail(["send", "--to", M, "--seq", "6", "--type", "question", "--attempt", A, "--stdin"]))
       .toEqual({ op: "mail-flow", to: M, seq: 6, type: "question", attemptId: A });
+  });
+
+  it("끼어들기(--interrupt) — 시도에 보내는 report 에만 · 그 밖은 사용법 오류", () => {
+    const send = (...rest: string[]) => ["send", "--to", M, "--seq", "7", "--stdin", ...rest];
+    expect(mail(send("--type", "report", "--attempt", A, "--interrupt"))).toEqual({ op: "mail-flow", to: M, seq: 7, type: "report", attemptId: A, interrupt: true });
+    for (const rest of [["--type", "report"], ["--type", "question", "--attempt", A], ["--type", "question", "--needs-user", "--attempt", A],
+      ["--type", "done", "--attempt", A, "--outcome", "succeeded"]]) {
+      expect(() => mail(send(...rest, "--interrupt")), rest.join(" ")).toThrow(/Usage/);
+    }
   });
 
   it("07 조회·결정·재개·재전달", () => {

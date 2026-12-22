@@ -14,6 +14,8 @@ export interface Pointer {
   shown: boolean;
   /** 붙인 순간까지 이 세션이 받은 다른 입력(자동 안내 밖)의 누계 — 늘었으면 사람이 손댔다. 그 안내에는 다시는 Enter 를 누르지 않는다. */
   others: number;
+  /** 앱이 도로 내놓은 입력 뒤에 붙였다(끼어들기) — 그 글 뒤에 안내가 온전하면 «안내만»과 같이 본다. */
+  tail?: true;
 }
 
 /** cli = 우편 도구가 없는 세션(agy) — 번호를 받는 명령이 없어 안내 번호는 표시로만 싣는다. */
@@ -31,12 +33,13 @@ export interface NoticeHold {
   pressing(): void;
 }
 
-/** 입력칸 속 안내 — alone: 안내만 온전히, 커서가 끝 · changed: 안내에 다른 글이 섞였거나 커서가 옮겨 감 · absent: 안내가 없음 · unreadable: 칸을 알아보지 못함. */
+/** 입력칸 속 안내 — alone: 안내만 온전히(tail 이면 앱이 내놓은 글 뒤에), 커서가 끝 · changed: 안내에 다른 글이 섞였거나 커서가 옮겨 감 · absent: 안내가 없음 · unreadable: 칸을 알아보지 못함. */
 export type PointerSight = "alone" | "changed" | "absent" | "unreadable";
 
 export function pointerSight(sight: InputSight | undefined, pointer: Pointer): PointerSight {
   if (!sight) return "unreadable";
   if (sight.end && wrapped(sight.text.split("\n"), pointer.line, 0)) return "alone";
+  if (pointer.tail && sight.end && sight.text.replace(/\s+/g, "").endsWith(pointer.line.replace(/\s+/g, ""))) return "alone";
   if (sight.bare) return "unreadable";
   return sight.text.replace(/\s+/g, "").includes(pointer.noticeId) ? "changed" : "absent";
 }

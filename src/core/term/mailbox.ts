@@ -38,6 +38,8 @@ export interface Letter {
   replyTo?: string;
   /** 시도 관계의 글(총괄 ↔ 그 작업자) — holder 가 확인한 값. 없으면 04 일반 우편(자동 수신 대상 아님). */
   attempt?: { taskId: string; attemptId: string };
+  /** 끼어들기로 보냈다 — 재전송 판정에만 쓴다(같은 번호로 이 칸만 바꾸면 다른 글). 실제로 끼어드는 것은 MailWake. */
+  interrupt?: true;
 }
 
 /** 작업자의 사람 결정 질문(07) — 시도 메타데이터는 holder 가 찾은 값. */
@@ -327,7 +329,7 @@ export class Mailbox {
   send(recipient: Mailbox | undefined, letter: AnyLetter, guard?: (notice: Notice | undefined) => void): StoredReceipt {
     const data = letter.type === "done" ? parseResultBody(letter.body) : undefined;
     const fingerprint = createHash("sha256").update(JSON.stringify([letter.to, letter.type, "replyTo" in letter ? letter.replyTo ?? null : null,
-      "needsUser" in letter ? true : null, "attemptId" in letter ? letter.attemptId : "attempt" in letter ? letter.attempt?.attemptId ?? null : null, letter.type === "done" ? letter.outcome : null,
+      "needsUser" in letter ? true : null, "attemptId" in letter ? letter.attemptId : "attempt" in letter ? letter.attempt?.attemptId ?? null : null, letter.type === "done" ? letter.outcome : null, "interrupt" in letter,
       data ? [data.result, data.evidence] : letter.body])).digest("hex");
     const earlier = this.admit(letter.seq, fingerprint);
     if (earlier) return earlier;

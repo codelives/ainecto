@@ -29,6 +29,15 @@ describe("자동 안내 한 줄", () => {
     expect(pointerSight(undefined, pointer)).toBe("unreadable");
   });
 
+  it("앱이 도로 내놓은 글 뒤에 붙인 안내(끼어들기 tail) — 그 글 뒤에 온전하고 커서가 끝일 때만 alone · tail 이 아니면 changed", () => {
+    const pointer = { ...mailPointer(3, ID), tail: true as const };
+    expect(pointerSight(box(`맡긴 일\n두 줄 ${LINE.replace(" take ", " take\n")}`), pointer)).toBe("alone");
+    expect(pointerSight(box(`맡긴 일 ${LINE} 덧붙임`), pointer)).toBe("changed");
+    expect(pointerSight(box(`맡긴 일 ${LINE}`, false), pointer)).toBe("changed");
+    expect(pointerSight(box("맡긴 일"), pointer)).toBe("absent");
+    expect(pointerSight(box(`맡긴 일 ${LINE}`), mailPointer(3, ID))).toBe("changed");
+  });
+
   it("보류의 다음 — 온전할 때만 누르고, 본 적 있는 줄이 사라졌을 때만 정리한다(그 사이 Enter 가 있었으면 제출 여부를 모른다)", () => {
     const pointer = { ...mailPointer(3, ID), enters: 5 };
     expect(heldStep("alone", pointer, 5, false)).toBe("press");

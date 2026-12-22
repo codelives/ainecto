@@ -3,7 +3,7 @@ import { rpcFailure, serveJsonRpc, INVALID_PARAMS, METHOD_NOT_FOUND } from "../m
 import type { JsonRpcRequest, JsonRpcResponse } from "../mcp/rpcClient";
 import { encodeMailJson } from "./mailbox";
 import { MAIL_TOOL } from "./mailLaunch";
-import { parseMailFlowAction, type MailFlowAction } from "./protocol";
+import { interruptField, parseMailFlowAction, type MailFlowAction } from "./protocol";
 
 /**
  * 세션 전용 우편 도구의 자식(`term mail bridge <서버>` · 총괄 자동 수신 설계 «3») — 도구 `mail_exchange` 하나만 가진 stdio MCP 서버.
@@ -17,8 +17,8 @@ export interface MailBridgeOptions {
   /** 이 실행의 서버 이름 — holder 가 띄울 때 정한 값과 맞아야 등록된다. */
   server: string;
   version: string;
-  /** holder 에 동작 하나(mail-flow). */
-  call: (action: MailFlowAction) => Promise<unknown>;
+  /** holder 에 동작 하나(mail-flow · interrupt = 끼어들기). */
+  call: (action: MailFlowAction, interrupt?: true) => Promise<unknown>;
 }
 
 /** 이 서버가 말하는 MCP 판 — 클라이언트가 고른 판을 밝히면 그것을 따른다(도구 하나뿐이라 판마다 다른 것이 없다). */
@@ -47,6 +47,7 @@ const TOOL = {
       type: { type: "string", enum: ["report", "question", "done"], description: "send: report for progress, answers and instructions; done once for the final result (worker)" },
       body: text("send: the text of a report or question"),
       replyTo: text("send: the mailId of the question this report answers"),
+      interrupt: { type: "boolean", description: "send report: stop this worker's current turn so the mail is its next input; only to change direction urgently (coordinator)" },
       needsUser: { type: "boolean", description: "send: this question needs a decision from the user (worker)" },
       outcome: { type: "string", enum: ["succeeded", "failed"], description: "send done: whether the work was completed" },
       result: text("send done: the result"),
@@ -77,9 +78,11 @@ export async function runMailBridge(options: MailBridgeOptions): Promise<void> {
         const params = asRecord(request.params);
         if (params.name !== TOOL.name) return failure(request, INVALID_PARAMS, `Unknown tool ${JSON.stringify(params.name)}.`);
         try {
-          const action = toolAction(asRecord(params.arguments));
+          const { interrupt: urgent, ...args } = asRecord(params.arguments);
+          const action = toolAction(args);
+          const { interrupt } = interruptField(action, urgent);
           await register();
-          return success(request, { content: [{ type: "text", text: encodeMailJson(await options.call(action)).trimEnd() }] });
+          return success(request, { content: [{ type: "text", text: encodeMailJson(await options.call(action, interrupt)).trimEnd() }] });
         } catch (error) {
           return success(request, { isError: true, content: [{ type: "text", text: errorText(error) }] });
         }

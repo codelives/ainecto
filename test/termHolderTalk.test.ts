@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agyMainReady, delegationRefusal, HOLDER_TALK, holderCaps, keepOpenRoute, OUTER_TALK, outdatedHolder, outerWorkerMarks, supportsRulesIntent, supportsWorkerV1, supportsWorkerV2, type HolderCaps,
+import { agyMainReady, delegationRefusal, HOLDER_TALK, holderCaps, keepOpenRoute, OUTER_TALK, outdatedHolder, outerWorkerMarks, supportsInterrupt, supportsRulesIntent, supportsWorkerV1, supportsWorkerV2, type HolderCaps,
   type OuterCaps } from "../src/core/term/holderTalk";
 import { parseClientMessage } from "../src/core/term/protocol";
 
@@ -34,7 +34,7 @@ const SAMPLE_BY_OP: Record<string, Record<string, unknown>> = {
     names: { "00000000-0000-4000-8000-000000000002": "n" } },
   "worker-status": { owner: OWNER_PROOF },
   "worker-decide": { owner: OWNER_PROOF, action: { kind: "dismiss" } },
-  "mail-flow": { action: { kind: "status" } },
+  "mail-flow": { action: { kind: "letter", to: "00000000-0000-4000-8000-000000000004", seq: 1, type: "report", attemptId: "00000000-0000-4000-8000-000000000008", body: "b" }, interrupt: true },
   "agent-create": { selection: { context: "00000000-0000-4000-8000-00000000000c", model: "m", effort: "low" } },
 };
 
@@ -132,6 +132,16 @@ describe("07 작업자 기능 판정 — 바깥 표지와 실제 holder 말이 �
       expect(keepOpenRoute({ ...full, outerTalk: old })).toBe("blocked");
     }
     expect(keepOpenRoute({ ...full, outerTalk: undefined })).toBe("blocked");
+  });
+
+  it("mail-flow.interrupt(끼어들기) — 양쪽 말에 있어야 보낸다 · 한쪽에서 빠져도 07 위임은 그대로", () => {
+    expect(supportsInterrupt(full)).toBe(true);
+    for (const side of ["talk", "outerTalk"] as const) {
+      const caps = { ...full, [side]: without("mail-flow", "interrupt") };
+      expect({ side, worker: supportsWorkerV2(caps), interrupt: supportsInterrupt(caps) }).toEqual({ side, worker: true, interrupt: false });
+    }
+    expect(outerWorkerMarks({ holder: "h", pid: 1, version: "0.24.0", talk: without("mail-flow", "interrupt"), lease: null, workerV2: true })).toEqual({ workerV2: true });
+    expect(supportsInterrupt({ ...full, workerV2: undefined })).toBe(false);
   });
 
   it("rules-new.intent(총괄 웹·resume «5.1») — 양쪽 말에 있어야 새 요청 · ★한쪽에서 intent 만 빠지면 07·workerV2 은 그대로", () => {

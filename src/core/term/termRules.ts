@@ -51,7 +51,8 @@ const MAIN_RULES = [
   "Answer questions from the assignment and user instructions. Otherwise ask the user and tell only the affected worker what is pending. Use status for "
     + "open decisions (CLI fallback ainecto term mail status --decisions) and explain the options and reasons. Never decide for the user. Send answers and "
     + "instructions with mail_exchange or ainecto term mail send --to <worker> --seq <next> --type report --attempt <attempt> --stdin. Add --reply-to "
-    + "<question> for an answer. Do not send thank-you or receipt-only messages. Use ack only after processing (CLI fallback ainecto term mail ack "
+    + "<question> for an answer. Add --interrupt (interrupt in the tool) only to change a busy worker's direction urgently. "
+    + "Do not send thank-you or receipt-only messages. Use ack only after processing (CLI fallback ainecto term mail ack "
     + "<receipt>). Store the answer before acknowledging an ordinary question. Preserve decisions for the user.",
   "Check each outcome and its evidence in status (CLI fallback ainecto term mail status --attempt <attempt>) and record them before ack. Investigate only"
     + " gaps or contradictions. Keep failures and missing reports distinct from success. For follow-up after completion, pipe the new brief to ainecto term "
