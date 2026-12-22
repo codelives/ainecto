@@ -7,7 +7,7 @@ import { termPaths } from "../src/core/term/paths";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
 import { fakeAgents } from "./support/fakeAgents";
 import { FakeWeb, type Crud, type WebChannel } from "./support/fakeWeb";
-import { LONG, ok, pcBridgeSession, rig, ROOT, sessions, sleep, startOuterAt, TSX, until, useTermRig, VERIFIED } from "./termRig";
+import { env, LONG, ok, pcBridgeSession, rig, ROOT, sessions, sleep, startOuterAt, TSX, until, useTermRig, VERIFIED } from "./termRig";
 
 /**
  * KAN-2042 순서 4 — 기본 Agent 고급 설정의 PC 다리. 진짜 CLI·바깥·holder·PTY + 서버 대역 + 시험 브라우저(진짜 암호), 도구 자리만 대역. 다리는 PC 연결 세션 «안»에서 돈다.
@@ -348,5 +348,121 @@ describe.runIf(VERIFIED)("기본 Agent 다리 — 느린 조회", () => {
     expect(await names()).toEqual([]);
     expect(fake.answerFor(crud.requestId)).toBeUndefined();
     expect(fake.calls.filter((call) => call.op === "answer" && call.body.requestId === crud.requestId)).toEqual([]);
+  }, LONG);
+});
+
+describe.runIf(VERIFIED)("다리 — 다시 연결", () => {
+  const owners = (): Data[] => log().filter((line) => line.event === "remote_owner" && line.linked === true);
+  const row = async (name: string): Promise<Data> => (await sessions() as unknown as Data[]).find((item) => item.name === name)!;
+  const MINE = { userId: USER_ID, subject: "person" };
+
+  /** 총괄·제출·우편까지 알린 다리. */
+  async function connected(): Promise<FakeWeb> {
+    fake.features = ["agentLaunchV1", "termRulesV1", "submitV1", "mailV1"];
+    const web = await ready();
+    await until(() => Array.isArray(fake.termRulesV1) && fake.mailV1 === true, "all advertised");
+    return web;
+  }
+
+  /** 서버가 링크를 잊는다 → 같은 계정의 다리가 다시 열고 새로 등록할 때까지. */
+  async function relinked(): Promise<void> {
+    const [old, count] = [fake.linkId, owners().length];
+    fake.restart();
+    await until(() => fake.linkId !== old && owners().length === count + 1 && Array.isArray(fake.termRulesV1) && fake.agentLaunchV1 !== undefined
+      && fake.mailV1 === true, "same account linked again");
+  }
+
+  /** 고른 값으로 만들기 — 조회부터. */
+  async function advanced(tab: WebChannel, name: string): Promise<Answer> {
+    const createId = randomUUID();
+    const options = await answered(tab, await tab.agentOptions({ createId, agent: "codex", mode: "readOnly" }));
+    return await answered(tab, await tab.agentCreate({ opId: createId, name, agent: "codex", mode: "readOnly",
+      selection: { context: options.sealed.result.context, model: "m-one", effort: "low" } }));
+  }
+
+  it("같은 계정이 다시 연결되면 새 채널마다 일반·총괄·고급 만들기가 되고, 앞서 만든 자기 세션의 입력·제출·이름·크기·우편·끝내기도 된다", async () => {
+    const web = await connected();
+    const before = await web.connect();
+    const first = await answered(before, await before.create({ name: "first", command: "cat" }));
+    expect(first.sealed).toMatchObject({ ok: true });
+    const instance = first.sealed.instance as string;
+    await relinked();
+    const tabs = [await web.connect(), await web.connect()];
+    for (const [at, tab] of tabs.entries()) {
+      expect((await answered(tab, await tab.create({ name: `new${at}`, command: "cat" }))).sealed, `일반 만들기 — 새 채널 ${at}`).toMatchObject({ ok: true });
+    }
+    const tab = tabs[0]!;
+    expect((await answered(tab, await tab.createMain({ name: "lead", tool: "claude", mode: "manual" }))).sealed).toMatchObject({ ok: true, result: { rules: { role: "main" } } });
+    expect((await answered(tab, await tab.agentCreate({ name: "plain", agent: "codex" }))).sealed).toMatchObject({ ok: true, result: { state: "started" } });
+    expect((await advanced(tab, "picked")).sealed).toMatchObject({ ok: true, result: { state: "verified" } });
+    for (const name of ["first", "new0", "new1", "lead", "plain", "picked"]) expect(await row(name), name).toMatchObject({ owner: MINE });
+
+    // 앞 연결 때 만든 자기 세션 — 다리가 이어 쓰는 연결로 가는 나머지 명령
+    tab.watch("first");
+    await until(async () => (await tab.latest("first")) !== undefined, "first frame");
+    await tab.input("first", instance, "이어서-입력\r");
+    await until(async () => (await tab.latest("first"))!.text.includes("이어서-입력"), "input reached");
+    await tab.key("first", instance, "Enter");
+    expect((await answered(tab, await tab.submit("first", instance, ["이어서-제출"], { answerMs: 30_000 }))).sealed).toMatchObject({ ok: true, result: { outcome: "written" } });
+    // 쥔 표가 없는 우편 조작 — 세션이 보이면 stale(판이 다름), 안 보이면 not-sent 다.
+    expect((await answered(tab, await tab.mail("first", instance, randomUUID(), { action: "drop", revision: 0, check: 0, droppableCount: 1 }))).sealed)
+      .toMatchObject({ ok: false, result: { outcome: "stale" } });
+    await tab.resize("first", instance, 91, 31);
+    expect((await answered(tab, await tab.label("first", instance, "새 이름"))).sealed).toMatchObject({ ok: true });
+    expect(await row("first")).toMatchObject({ label: "새 이름", cols: 91, rows: 31 });
+    expect((await answered(tab, await tab.kill("first", instance))).sealed).toMatchObject({ ok: true });
+    expect(log().filter((line) => line.event === "remote_command_result" && line.ok === false).map((line) => line.type)).toEqual(["mail"]);
+    expect(tabs.map((item) => item.closedReason())).toEqual([undefined, undefined]);
+  }, LONG * 2);
+
+  it("다른 계정이 등록한 뒤 앞 계정의 다리에 늦게 온 만들기는 모두 거절된다 — 세션 0 · 새 계정에 보이는 것 0 · 앞 계정이 다시 연결되면 된다", async () => {
+    const web = await connected();
+    const tab = await web.connect();
+    const mine = await answered(tab, await tab.create({ name: "mine", command: "cat" }));
+    expect(mine.sealed).toMatchObject({ ok: true });
+    // 계정 B 가 같은 PC 에 등록한다 — A 의 다리는 아직 모르고 채널도 열려 있다.
+    const out = home("link-b.json");
+    await termRequest(termPaths(rig.home), { op: "new", name: "pc-b", cwd: rig.home, kind: "pc-bridge", env: env(), command: [process.execPath, "--import", TSX,
+      `--conditions=${rig.marker}`, join(ROOT, "test/fixtures/remoteLink.ts"), out, JSON.stringify({ endpoint: fake.endpoint, userId: "user-b", subject: "person", pcId: PC_ID }), "b"] },
+    { start: false });
+    await until(() => existsSync(out), "B linked");
+    const { token } = JSON.parse(readFileSync(out, "utf8")) as { token: string };
+    const late: Record<string, Answer> = {
+      일반: await answered(tab, await tab.create({ name: "late1", command: "cat" })),
+      총괄: await answered(tab, await tab.createMain({ name: "late2", tool: "claude", mode: "manual" })),
+      "기본 Agent": await answered(tab, await tab.agentCreate({ name: "late3", agent: "codex" })),
+      "고른 값": await answered(tab, await tab.agentCreate({ name: "late4", agent: "codex", mode: "readOnly" })),
+    };
+    for (const [kind, answer] of Object.entries(late)) expect(answer.sealed, kind).toMatchObject({ ok: false });
+    await tab.input("mine", mine.sealed.instance as string, "늦은-입력\r");
+    await until(() => log().some((line) => line.event === "remote_command_result" && line.type === "input"), "late input handled");
+    expect(log().find((line) => line.event === "remote_command_result" && line.type === "input")).toMatchObject({ ok: false, code: "TERM_NO_SESSION" });
+    const seen = await termRequest(termPaths(rig.home), { op: "ls" }, { start: false, scope: { kind: "remote", token } }) as { data: { sessions: Data[] } };
+    expect(seen.data.sessions.map((item) => item.name).filter((name) => name !== "ainecto-pc" && name !== "pc-b")).toEqual(["keep"]);
+    expect((await names()).filter((name) => name !== "pc-b")).toEqual(["mine"]);
+
+    await relinked();
+    const again = await web.connect();
+    expect((await answered(again, await again.create({ name: "back", command: "cat" }))).sealed).toMatchObject({ ok: true });
+    expect(await row("back")).toMatchObject({ owner: MINE });
+  }, LONG * 2);
+
+  it("링크를 다시 여는 사이에 차례가 온 앞 채널의 만들기 — 받은 때의 계정 것으로 열린다(소유자 없는 세션이 되지 않는다)", async () => {
+    const tab = await (await connected()).connect();
+    writeFileSync(home("scenario"), "hang");
+    await tab.agentOptions({ createId: randomUUID(), agent: "antigravity" }, { answerMs: 3_000 });
+    await until(() => querying().length === 1, "query running");
+    await tab.create({ name: "queued", command: "cat" });
+    await sleep(300);
+    // 서버가 링크를 잊었고, 다시 여는 요청은 한동안 실패한다 — 그 사이 조회가 기한으로 끝나 뒤에 선 만들기의 차례가 온다.
+    const opens = (): number => fake.ops().filter((op) => op === "open").length;
+    const asked = opens();
+    fake.openError = { status: 503, code: "UNAVAILABLE" };
+    fake.restart();
+    await until(() => opens() > asked, "reopen refused");
+    expect(querying(), "아직 조회 중").toHaveLength(1);
+    await until(async () => (await names()).includes("queued"), "queued create ran");
+    expect(owners()).toHaveLength(1);
+    expect(await row("queued")).toMatchObject({ owner: MINE });
   }, LONG);
 });

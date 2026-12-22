@@ -185,22 +185,35 @@ describe.runIf(VERIFIED)("세션 안에서 여는 총괄 — 웹 계정에 묶�
     return (result.daemon ? (result.data as { sessions: Row[] }).sessions : []).map((item) => item.name).sort();
   }
 
-  it("묶인 세션 안 — 총괄의 귀속·보이는 범위가 같은 자리의 일반 new 와 같다 · 웹 자격은 빌려 쓰지 못한다", async () => {
+  it("묶인 세션 안 — 총괄은 부른 세션의 소유자를 물려받고 작업자는 총괄을 따른다 · 다음 계정에는 화면·목록 0 · 웹 자격은 빌려 쓰지 못한다", async () => {
     await ok("term", "new", "keep", "--", "cat");
     const { token } = await inBridge(A);
     const bound = await termRequest(termPaths(rig.home), { op: "new", name: "bound", cwd: rig.home, command: ["/bin/sh"], env: env(), kind: "user" },
       { start: false, scope: { kind: "remote", token } });
     expect(bound.daemon && bound.data).toMatchObject({ owner: A });
 
+    // 일반 new 의 귀속은 그대로다(소유자 없음) — 총괄만 물려받는다.
     expect(await inside("bound", ["term", "new", "usual", "--", "/bin/sh"])).toMatchObject({ code: 0 });
-    expect(await inside("bound", ["term", "new", "lead", "--", "claude"])).toMatchObject({ code: 0, out: { data: { role: "main", rules: APPLIED } } });
-    const [usual, lead] = [await row("usual"), await row("lead")];
-    expect(lead.owner).toEqual(usual.owner);
-    expect(await seen(token)).toEqual(["bound", "keep", "lead", "usual"]);
+    expect(await row("usual")).not.toHaveProperty("owner");
+    expect(await inside("bound", ["term", "new", "lead", "--", "claude"])).toMatchObject({ code: 0, out: { data: { role: "main", rules: APPLIED, owner: A } } });
+    const lead = (await row("lead")).instance;
+    expect(await call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name: "w1", tool: "codex", brief: "일" })).toMatchObject({ ok: true });
+    // 그 총괄 안에서 연 총괄도, 지정 재개·agy 도 같다.
+    claudeWithHelp();
+    expect(await inside("lead", ["term", "new", "lead2", "--", "claude", "--resume", ID])).toMatchObject({ code: 0, out: { data: { role: "main", owner: A } } });
+    expect(await inside("bound", ["term", "new", "lead3", "--", "agy"])).toMatchObject({ code: 0, out: { data: { role: "main", owner: A } } });
+    for (const name of ["lead", "w1", "lead2", "lead3"]) expect(await row(name), name).toMatchObject({ owner: A });
+    // 소유자 없는 세션에서 열면 소유자가 없다.
+    expect(await inside("usual", ["term", "new", "free", "--", "claude"])).toMatchObject({ code: 0, out: { data: { role: "main", rules: APPLIED } } });
+    expect(await row("free")).not.toHaveProperty("owner");
+
+    expect(await seen(token)).toEqual(["bound", "free", "keep", "lead", "lead2", "lead3", "usual", "w1"]);
     const other = await inBridge(B);
-    expect(await seen(other.token)).toEqual(["keep", "lead", "usual"]);
-    // 묶인 세션의 우편은 새 총괄과 통하지 않는다(소유자가 다르다).
-    expect(await call("bound", { op: "mail-send", to: lead.instance, seq: 1, type: "report", body: "섞임" })).toMatchObject({ ok: false, code: "TERM_MAIL_NO_RECIPIENT" });
+    expect(await seen(other.token)).toEqual(["free", "keep", "usual"]);
+    for (const name of ["lead", "w1"]) {
+      await expect(termRequest(termPaths(rig.home), { op: "read", name, scrollback: true }, { start: false, scope: { kind: "remote", token: other.token } }), name)
+        .rejects.toMatchObject({ code: "TERM_NO_SESSION" });
+    }
     expect(await call("bound", open("web", { intent: { kind: "web", mode: "mine" } }))).toMatchObject({ ok: false, code: "TERM_BAD_REQUEST" });
   }, LONG * 2);
 

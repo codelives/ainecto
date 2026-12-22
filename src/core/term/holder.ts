@@ -922,7 +922,7 @@ class Holder {
     const origin = this.origin(connection, deadline);
     const link = this.remoteLink;
     // 웹은 잡아 둔 등록의 사람 소유자로 묶고(등록 «전에» — 이후 링크가 바뀌어도 다른 계정에 넘기지 않는다) 같은 등록 객체·표·다리 생존까지 다시 본다(«3.2» 5).
-    const by: SessionOrigin = intent?.kind === "web" ? { owner: link?.owner, assertSame: () => this.assertWebLink(connection, link) } : this.creator(connection);
+    let by: SessionOrigin = intent?.kind === "web" ? { owner: link?.owner, assertSame: () => this.assertWebLink(connection, link) } : this.creator(connection);
     let start: MainStart;
     let facts: MainFacts;
     if (intent?.kind === "web") {
@@ -936,7 +936,10 @@ class Holder {
       facts = { verified: "bridge" };
     } else {
       start = intent?.kind === "resume" ? { kind: "resume", id: intent.id } : { kind: "standard", tool: request.tool };
-      facts = { verified: await this.opensMain(request.name, request.caller) ? "local" : "none" };
+      const opener = await this.opensMain(request.name, request.caller);
+      facts = { verified: opener ? "local" : "none" };
+      // 묶인 세션 안에서 연 총괄은 그 세션의 소유자를 물려받는다(작업자는 총괄을 따른다) — 소유자 없이 열면 다음에 연결한 계정이 그 화면을 본다.
+      if (typeof opener === "object" && opener.owner) by = { ...by, owner: opener.owner };
     }
     if (start.kind === "resume" && facts.verified !== "none") {
       const snapshot = await probeSnapshotOff({ cwd: request.cwd, env: request.env, remainingMs: deadline - Date.now(), signal: connection.gone.signal });
@@ -1036,20 +1039,21 @@ class Holder {
   }
 
   /**
-   * 로컬 명령으로 총괄을 열 수 있는 호출자인가(Ryan 12-22 — 작업자만 막는다) — 관리 PTY 밖이거나, 가장 가까운 관리 세션이 살아 있는 사용자 세션(plain·main)이고
-   * 계보 어디에도 작업자가 없다. 확인 전·끝나는 중인 세션 안이거나 확인할 수 없으면 거짓. PC 연결(pc-bridge) 안은 웹 자격({@link assertWebCaller})으로만 연다.
-   * ★여는 자격만 본다 — 새 총괄은 holder 의 자식이고, 부른 세션과 아무 관계도 맺지 않는다.
+   * 로컬 명령으로 총괄을 열 수 있는 호출자인가(Ryan 12-22 — 작업자만 막는다) — 관리 PTY 밖(outside)이거나, 가장 가까운 관리 세션이 살아 있는 사용자
+   * 세션(plain·main — 그 세션을 준다)이고 계보 어디에도 작업자가 없다. 확인 전·끝나는 중인 세션 안이거나 확인할 수 없으면 undefined. PC 연결(pc-bridge) 안은
+   * 웹 자격({@link assertWebCaller})으로만 연다. ★새 총괄은 holder 의 자식이고, 부른 세션에서는 소유자만 물려받는다.
    */
-  private async opensMain(name: string, caller: LineageEntry[] | undefined): Promise<boolean> {
-    if (!caller) return false;
+  private async opensMain(name: string, caller: LineageEntry[] | undefined): Promise<TermSession | "outside" | undefined> {
+    if (!caller) return undefined;
     const around = [...this.terminals(), ...this.ending].filter((session) => caller.some((step) => step.pid === session.info().pid));
-    if (around.length === 0) return await this.outsideSessions(caller);
-    if (around.some((session) => session.role === "sub" || this.sessions.get(session.name) !== session)) return false;
+    if (around.length === 0) return await this.outsideSessions(caller) ? "outside" : undefined;
+    if (around.some((session) => session.role === "sub" || this.sessions.get(session.name) !== session)) return undefined;
     try {
-      return (await this.mailCaller(caller)).info().kind === "user";
+      const session = await this.mailCaller(caller);
+      return session.info().kind === "user" ? session : undefined;
     } catch (error) {
       this.log.write({ event: "rules_caller_error", name, code: errorCode(error), message: errorMessage(error) });
-      return false;
+      return undefined;
     }
   }
 
