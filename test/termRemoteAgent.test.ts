@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { accountKey } from "../src/core/pc/pcSettings";
 import { termRequest } from "../src/core/term/client";
@@ -103,6 +103,40 @@ describe.runIf(VERIFIED)("기본 Agent 다리 — 광고", () => {
     expect(fake.agentLaunchV1).toEqual({ ...ADVERT, antigravity: { modes: ["mine", "plan"], advanced: true } });
     const sent = listCalls();
     expect(sent.slice(sent.findIndex((body) => body.agentLaunchV1 !== undefined)).every((body) => body.agentLaunchV1 !== undefined)).toBe(true);
+  }, LONG);
+
+  /** 실행 파일은 그 자리에 있는데 띄우지 못한다(EACCES) — 경로가 그대로라 설치본 표지는 바뀌지 않는다. */
+  const UNREAD = { ...ADVERT, codex: { modes: ["mine"], advanced: false } };
+  const asks = (): number => log().filter((line) => line.event === "remote_agents").length;
+  const polls = (): number => fake.ops().filter((op) => op === "poll").length;
+
+  it("한 번 못 읽은 판은 기억하지 않는다 — 다음 갱신에서 돌아오고, 다 읽은 뒤에는 다시 읽지 않는다", async () => {
+    chmodSync(home("bin/codex"), 0o644);
+    await ready();
+    expect(fake.agentLaunchV1).toEqual(UNREAD);
+    chmodSync(home("bin/codex"), 0o755);
+    await until(() => (fake.agentLaunchV1 as Data).codex.advanced === true, "codex back");
+    expect(fake.agentLaunchV1).toEqual(ADVERT);
+    const asked = asks();
+    const from = polls();
+    await until(() => polls() >= from + 4, "more refreshes");
+    expect(asks()).toBe(asked);
+  }, LONG);
+
+  it("계속 못 읽으면 갱신이 잦아도 poll 을 붙잡는 시간(서버 값 — 대역 1초)마다 많아야 한 번 다시 읽고, 같은 목록을 다시 올리지 않는다", async () => {
+    chmodSync(home("bin/codex"), 0o644);
+    const started = Date.now();
+    await ready();
+    for (let index = 0; index < 20; index += 1) {
+      await label(`이름 ${index}`);
+      await sleep(100);
+    }
+    await until(() => fake.listed.some((row) => row.label === "이름 19"), "last label listed");
+    const listed = listCalls().length;
+    await until(() => asks() >= 4, "asked again");
+    expect(asks()).toBeLessThanOrEqual(Math.floor((Date.now() - started) / 1_000) + 1);
+    expect(listCalls()).toHaveLength(listed);
+    expect(fake.agentLaunchV1).toEqual(UNREAD);
   }, LONG);
 
   it("바깥이 갈려 다시 묻는 동안에도 칸을 빼지 않는다", async () => {

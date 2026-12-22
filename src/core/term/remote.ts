@@ -105,8 +105,11 @@ export type RemoteLogRecord =
   | { event: "remote_rules_refused"; linkId: string; status?: number }
   /** 서버가 기본 Agent 광고(agentLaunchV1)를 실은 목록을 400 으로 거절했다 — 이 링크 동안 그 칸만 뺀다(KAN-2042 «4.1» 4). */
   | { event: "remote_agents_refused"; linkId: string }
-  /** 기본 Agent 권한 보고를 새로 받았다(모델 조회 0) — 알릴 Agent(구판 바깥·holder 면 supported false). 못 받으면 remote_daemon_error 줄이 있다. */
-  | { event: "remote_agents"; linkId: string; supported: boolean; agents: string[] }
+  /**
+   * 기본 Agent 권한 보고를 새로 받았다(모델 조회 0) — 알릴 Agent(구판 바깥·holder 면 supported false) · 판·도움말을 못 읽어 다시 읽을 Agent(까닭은 holder
+   * 로그의 agent_program_response·agent_help_response). 못 받으면 remote_daemon_error 줄이 있다.
+   */
+  | { event: "remote_agents"; linkId: string; supported: boolean; agents: string[]; unread?: string[] }
   /** 서버가 작업자의 총괄 표시(parentInstance)를 실은 목록을 거절했다(400 · 목록만으로 413) — 이 링크 동안 그 칸 없이 올린다(웹은 평면 목록). */
   | { event: "remote_parents_refused"; linkId: string; status?: number }
   /** 연결 주체(term 우편함 05a) — 이 링크로 holder 에 소유자를 등록했나 · 못 했으면 이유(종전대로 일반 세션만). 사용자 id 는 남기지 않는다. */
@@ -369,6 +372,8 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     let agentReport: AgentCapabilities | null | undefined;
     /** 그 보고를 받은 때의 설치본({@link installedAgents}) — undefined 거나 지금과 다르면 다시 묻는다. */
     let agentReportOf: string | undefined;
+    /** 그 보고에 판·도움말을 못 읽은 Agent 가 있으면 물은 때 — 읽기 실패는 기억하지 않는다. 다 읽었으면 undefined. */
+    let agentUnreadAt: number | undefined;
     let askingAgents = false;
     /** 이 링크가 agentLaunchV1 을 실은 목록을 400 으로 거절했다 — 이 링크 동안 그 칸만 뺀다. */
     let agentsRefused = false;
@@ -383,19 +388,27 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     /** 이 링크에 알리는 기본 Agent 권한 보고 — 서버가 알렸고 · 이 링크의 주체가 holder 에 등록됐고 · 바깥·holder 가 세 op 를 다 알고 · 서버가 거절하지 않았을 때만. */
     const agentsOn = (): AgentCapabilities | undefined =>
       (link.agentLaunchV1 && access.scope !== undefined && !agentsRefused && agentReport) || undefined;
-    /** 권한 보고가 없거나 설치본이 바뀌었으면 받아 온다 — 외부 프로그램을 띄우는 일이라 목록 올리기를 붙잡지 않고, 받으면 목록을 다시 견준다. */
+    /**
+     * 권한 보고가 없거나 설치본이 바뀌었거나 못 읽은 Agent 가 있으면 받아 온다 — 외부 프로그램을 띄우는 일이라 목록 올리기를 붙잡지 않고, 받으면 목록을 다시
+     * 견준다. ★못 읽은 것은 poll 을 붙잡는 시간마다 많아야 한 번만 다시 읽는다 — 목록 갱신은 웹이 글자를 칠 때마다 와서, 실패가 이어지면 프로세스를 계속 띄운다.
+     */
     const askAgents = (): void => {
       if (askingAgents || !link.agentLaunchV1 || access.scope === undefined || agentsRefused) return;
       const installed = installedAgents(deps.sessionEnv);
-      if (agentReportOf === installed) return;
+      const askedAt = Date.now();
+      const readAgain = agentUnreadAt !== undefined && askedAt - agentUnreadAt >= link.pollHoldSeconds * 1000;
+      if (agentReportOf === installed && !readAgain) return;
       askingAgents = true;
       const asked = link;
-      void holderAgents(deps, access).then((report) => {
+      void holderAgents(deps, access).then((answer) => {
         askingAgents = false;
-        if (ending || link !== asked || report === undefined) return;   // 다음 목록 때 다시 묻는다
+        if (ending || link !== asked || answer === undefined) return;   // 다음 목록 때 다시 묻는다
+        const { report, unread } = answer;
         agentReport = report;
         agentReportOf = installed;
-        deps.log.write({ event: "remote_agents", linkId: link.linkId, supported: report !== null, agents: Object.keys(report ?? {}) });
+        agentUnreadAt = unread.length > 0 ? askedAt : undefined;
+        deps.log.write({ event: "remote_agents", linkId: link.linkId, supported: report !== null, agents: Object.keys(report ?? {}),
+          ...(unread.length > 0 ? { unread } : {}) });
         void syncList();
       });
     };
@@ -1968,18 +1981,22 @@ function assertMainReady(caps: OuterCaps | undefined, tool: string): asserts cap
 }
 
 /**
- * 기본 Agent 권한 보고(KAN-2042 «4.1» 3) — 바깥·holder 가 세 op 를 칸까지 다 알 때만 묻는다. 모델 조회 0. null = 구판이라 모른다 · undefined = 이번에는 못 받았다
- * (일시 실패 — 부르는 쪽은 앞 보고를 그대로 쓴다). 답이 응답 기한 안에 닿도록 holder 에는 조금 이른 기한을 준다(판 읽기가 멈춘 Agent 하나가 전체를 막지 않게).
+ * 기본 Agent 권한 보고(KAN-2042 «4.1» 3) — 바깥·holder 가 세 op 를 칸까지 다 알 때만 묻는다. 모델 조회 0. report null = 구판이라 모른다 · undefined = 이번에는
+ * 못 받았다(일시 실패 — 부르는 쪽은 앞 보고를 그대로 쓴다). report 는 서버에 싣는 모양 그대로고, 판·도움말을 못 읽은 Agent 는 unread 로 따로 준다.
+ * 답이 응답 기한 안에 닿도록 holder 에는 조금 이른 기한을 준다(판 읽기가 멈춘 Agent 하나가 전체를 막지 않게).
  */
-async function holderAgents(deps: BridgeDeps, access: TermAccess): Promise<AgentCapabilities | null | undefined> {
+async function holderAgents(deps: BridgeDeps, access: TermAccess): Promise<{ report: AgentCapabilities | null; unread: string[] } | undefined> {
   try {
     const answer = await daemonCaps(deps.paths);
     if (!answer.daemon) return undefined;
-    if (!answer.caps || !relaysFully(answer.caps, AGENT_OPS)) return null;
-    const report = await termRequest(deps.paths, { op: "agent-capabilities", cwd: deps.paths.dir, env: deps.sessionEnv,
+    if (!answer.caps || !relaysFully(answer.caps, AGENT_OPS)) return { report: null, unread: [] };
+    const reply = await termRequest(deps.paths, { op: "agent-capabilities", cwd: deps.paths.dir, env: deps.sessionEnv,
       deadline: Date.now() + DAEMON_RESPONSE_TIMEOUT_MS - INPUT_REFLECT_WAIT_MS }, access.connect());
-    // 서버가 아는 Agent 만 — 더 새 holder 의 모르는 Agent 하나로 광고 전체가 거절되지 않게.
-    return report.daemon ? Object.fromEntries(Object.entries(report.data as AgentCapabilities).filter(([agent]) => isAgentId(agent))) : undefined;
+    if (!reply.daemon) return undefined;
+    // 서버가 아는 Agent·칸만 — 더 새 holder 의 모르는 Agent 하나로 광고 전체가 거절되지 않게.
+    const known = Object.entries(reply.data as AgentCapabilities).filter(([agent]) => isAgentId(agent));
+    return { report: Object.fromEntries(known.map(([agent, { modes, advanced }]) => [agent, { modes, advanced }])),
+      unread: known.flatMap(([agent, { unread }]) => (unread ? [agent] : [])) };
   } catch (error) {
     daemonFailed(deps, "agent-capabilities", undefined, error);
     return undefined;

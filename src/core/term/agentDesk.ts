@@ -29,8 +29,11 @@ export interface AgentContext {
   viewer: unknown;
 }
 
-/** 권한 보고 — 설치된 Agent 만. modes 는 첫 입력 전에 대조까지 되는 권한, advanced 는 모델을 고를 수 있는가(모델 조회 없이 판단). */
-export type AgentCapabilities = Partial<Record<AgentId, { modes: string[]; advanced: boolean }>>;
+/**
+ * 권한 보고 — 설치된 Agent 만. modes 는 첫 입력 전에 대조까지 되는 권한, advanced 는 모델을 고를 수 있는가(모델 조회 없이 판단).
+ * unread = 이번에 판이나 도움말을 못 읽어 줄어든 칸(읽었는데 지원하지 않는 판과 다르다) — 다리가 다시 읽을 표지이고 서버로는 가지 않는다.
+ */
+export type AgentCapabilities = Partial<Record<AgentId, { modes: string[]; advanced: boolean; unread?: true }>>;
 
 /** 띄우지 않았거나 공개하지 않고 치운 결과 — 세션 0 · 입력 0. 웹은 이것으로 «다시 고르기»·«기본 설정으로 시작»을 보인다. */
 export type AgentRefusal =
@@ -75,8 +78,11 @@ export class AgentDesk {
     const reports = await Promise.all(Object.values(AGENT_LAUNCH_ADAPTERS).map(async (adapter): Promise<AgentCapabilities> => {
       const program = await resolveAgentProgram(adapter.agent, run);
       if (!program) return {};
-      const modes = adapter.readsBeforeTrust ? await this.usableModes(adapter, program, run) : [MODE_MINE];
-      return { [adapter.agent]: { modes, advanced: program.version !== undefined && adapter.reads.includes("model") } };
+      const modes = adapter.readsBeforeTrust ? await this.declaredModes(adapter, program, run) : [MODE_MINE];
+      const choosesModel = adapter.reads.includes("model");
+      const versionRead = program.version !== undefined;
+      return { [adapter.agent]: { modes: modes ?? [MODE_MINE], advanced: choosesModel && versionRead,
+        ...(modes === undefined || (choosesModel && !versionRead) ? { unread: true } : {}) } };
     }));
     return Object.assign({}, ...reports) as AgentCapabilities;
   }
@@ -191,11 +197,16 @@ export class AgentDesk {
     }
   }
 
-  /** 첫 입력 전에 대조할 수 있고 이 판의 도움말이 선언하는 권한 id — «기존 설정 사용»은 늘 있다. 읽을 수 없는 Agent 는 도움말을 띄우지 않는다. */
+  /** 지금 고를 수 있는 권한 id — «기존 설정 사용»은 늘 있다. 도움말을 못 읽었으면 그것뿐이다. */
   private async usableModes(adapter: AgentLaunchAdapter, program: AgentProgram, run: AgentLaunchRun): Promise<string[]> {
+    return await this.declaredModes(adapter, program, run) ?? [MODE_MINE];
+  }
+
+  /** 첫 입력 전에 대조할 수 있고 이 판의 도움말이 선언하는 권한 id — 도움말을 못 읽었으면 undefined. 읽을 수 없는 Agent 는 도움말을 띄우지 않는다. */
+  private async declaredModes(adapter: AgentLaunchAdapter, program: AgentProgram, run: AgentLaunchRun): Promise<string[] | undefined> {
     if (!adapter.reads.includes("mode")) return [MODE_MINE];
-    const help = await agentHelp(program, run) ?? "";
-    return adapter.modes.filter((mode) => helpDeclares(help, mode.args)).map((mode) => mode.id);
+    const help = await agentHelp(program, run);
+    return help === undefined ? undefined : adapter.modes.filter((mode) => helpDeclares(help, mode.args)).map((mode) => mode.id);
   }
 
   private run(at: { cwd: string; env: Record<string, string> }, context: AgentContext): AgentLaunchRun {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cli, daemonPids, env, holderPids, LONG, MAIL_TOOL_ARGS, ok, outside, pcBridgeSession, rig, ROOT, sessions, sleep, TSX, until, useTermRig, VERIFIED } from "./termRig";
 import { openTermClient } from "../src/core/term/client";
@@ -76,6 +76,23 @@ describe.runIf(VERIFIED)("기본 Agent — 권한 보고와 조회는 읽기만"
     expect(await report()).toMatchObject({ antigravity: { modes: ["mine", "plan"] } });
     expect(await report({ PATH: "/usr/bin:/bin" })).toEqual({});
     expect(lines("calls.log").filter((line) => / (models|app-server)$/.test(line))).toEqual([]);
+    client.close();
+  }, LONG);
+
+  it("권한 보고 — 판·도움말을 못 읽어 줄어든 칸만 unread · 도움말에 권한이 없는 판과 판이 상관없는 Claude 는 아니다", async () => {
+    const { client } = await connect();
+    const report = () => client.request({ op: "agent-capabilities", cwd: rig.home, env: env(), deadline: Date.now() + 9_000 } as never);
+    for (const tool of ["claude", "codex"]) chmodSync(home(`bin/${tool}`), 0o644);
+    writeFileSync(home("help-agy"), "  --model    Model\n");
+    expect(await report()).toEqual({
+      "claude-code": { modes: ["mine"], advanced: false },
+      codex: { modes: ["mine"], advanced: false, unread: true },
+      antigravity: { modes: ["mine"], advanced: true },
+    });
+    // 판은 읽었는데 도움말만 못 읽었다(cat 이 실패한다).
+    chmodSync(home("bin/codex"), 0o755);
+    rmSync(home("help-codex"));
+    expect(await report()).toMatchObject({ codex: { modes: ["mine"], advanced: true, unread: true } });
     client.close();
   }, LONG);
 
