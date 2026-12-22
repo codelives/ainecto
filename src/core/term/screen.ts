@@ -140,6 +140,23 @@ export function isInputSight(value: unknown): value is InputSight {
     && (sight.state === "blank" || sight.state === "draft") && typeof sight.text === "string" && typeof sight.end === "boolean";
 }
 
+/**
+ * 지금 입력칸에 딸린 상태줄(KAN-2042) — 커서가 있는 입력칸의 아래 선 바로 밑부터 화면 끝까지의 줄. 본문의 글은 들지 않는다. 기본 Agent 가 첫 입력 전에
+ * 고른 값을 여기서만 읽는다. agy 는 그 한 줄에서 단축키 안내를 뗀 글이고, 신뢰 창이면 그 창에 딸린 상태줄이다(agyPrompt.agyStatus).
+ */
+export interface StatusSight {
+  kind: "status";
+  tool: InputSight["tool"];
+  lines: string[];
+}
+
+/** 계산 모듈이 돌려준 값이 상태줄 관찰인가 — 이 조회를 모르는 모듈은 문자열만 돌려준다. */
+export function isStatusSight(value: unknown): value is StatusSight {
+  if (!value || typeof value !== "object") return false;
+  const sight = value as Record<string, unknown>;
+  return sight.kind === "status" && typeof sight.tool === "string" && Array.isArray(sight.lines) && sight.lines.every((line) => typeof line === "string");
+}
+
 /** 입력칸을 판독할 화면 — 보이는 화면 전체와, 줄마다 글이 화면 오른쪽 끝 칸까지 가는지(한글은 두 칸이라 글자 수로는 모른다). 밖으로 싣지 않는다. */
 export interface PromptScreen extends StyledScreen {
   toEdge: boolean[];

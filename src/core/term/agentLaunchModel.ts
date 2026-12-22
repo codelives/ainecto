@@ -80,15 +80,10 @@ export type AgentLaunchVerdict =
   | { state: "mismatch"; field: keyof AgentActual; requested: string; actual: string | undefined };
 
 /**
- * 첫 입력 전 판독 — 같은 PTY 화면 글(줄을 \n 으로 이은 것)에서 실제 값을 읽는다. 표시 글 → 원본 ID 는 이번 조회 후보로만 잇는다(이름 목록 없음).
- * 판독 줄이 아직 없으면 undefined. 읽은 줄에서 못 읽은 칸은 비운다.
+ * 첫 입력 전 판독 — 같은 PTY 의 «지금 입력칸에 딸린» 상태줄(session.readStatus)에서만 실제 값을 읽는다. ★본문의 글은 여기 오지 않는다.
+ * 표시 글 → 원본 ID 는 이번 조회 후보로만 잇는다(이름 목록 없음). 판독 줄이 아직 없으면 undefined. 읽은 줄에서 못 읽은 칸은 비운다.
  */
-export type AgentActualReader = (screen: string, candidates: { modes: readonly AgentMode[]; models: readonly AgentModel[] }) => AgentActual | undefined;
-
-/** 화면 글의 줄을 아래부터(상태줄은 화면 아래에 있다). */
-export function screenLinesFromBottom(screen: string): string[] {
-  return screen.split("\n").reverse();
-}
+export type AgentActualReader = (status: readonly string[], candidates: { modes: readonly AgentMode[]; models: readonly AgentModel[] }) => AgentActual | undefined;
 
 /**
  * 기본 Agent 어댑터 하나 — ★실제 환경 해석(agentLaunchRun.resolveAgentProgram) · 읽기 전용 후보 조회({@link query}) ·

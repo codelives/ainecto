@@ -1,6 +1,6 @@
 import { codexAuthFromAccount, codexInitializeParams } from "../agent/codexArgs";
 import { CLI_VERSION } from "../version";
-import { isLaunchValue, MODE_MINE, screenLinesFromBottom, type AgentActualReader, type AgentLaunchAdapter, type AgentMode, type AgentModel,
+import { isLaunchValue, MODE_MINE, type AgentActualReader, type AgentLaunchAdapter, type AgentMode, type AgentModel,
   type AgentOptions } from "./agentLaunchModel";
 import { stoppedOptions, superviseChild, type ChildIo } from "./agentLaunchRun";
 
@@ -176,41 +176,33 @@ function start(io: ChildIo, cwd: string): { line(line: string): void; done: Prom
 }
 
 /**
- * 첫 입력 전 판독(순수) — TUI 입력 칸 아래 상태줄 «<표시명> <단계> · <폴더>»(실측 0.178.0: 기본 «GPT-6.3-Astra high · ~/…» ·
+ * 첫 입력 전 판독(순수) — TUI 입력 칸 아래 선 «바로 밑 한 줄» «<표시명> <단계> · <폴더>»(실측 0.178.0: 기본 «GPT-6.3-Astra high · ~/…» ·
  * `-m gpt-6.1-sol -c model_reasoning_effort=low` 이면 «GPT-6.1-Sol low · ~/…»). 표시명은 이번 조회의 displayName(=label)과 가장 긴 일치로 잇는다
  * (공백 든 표시명 포함 · 같은 표시명 둘이면 못 읽음). ★단계 자리의 낱말이 그 모델의 단계에 없으면 아직 읽지 않은 것이다 — 서버 설정이 오기 전
  * 0.1초쯤 실행 인자의 모델과 «default» 를 먼저 그린다(실측 0.178.0). 권한은 {@link CODEX_DISPLAY} 를 붙인 실행에서만 나온다({@link shownMode}) — 권한만
- * 골랐으면 후보 모델이 없어 권한만 읽는다.
+ * 골랐으면 후보 모델이 없어 권한만 읽는다. ★폭이 좁아 다음 줄로 넘어온 글은 보지 않는다(폴더 이름을 권한·모델로 읽지 않게) — 구분점까지 그 줄에 없는 칸은 읽지 못한 것이다.
  */
-export const codexReadActual: AgentActualReader = (screen, { models }) => {
-  const lines = screenLinesFromBottom(screen);
-  for (const [index, line] of lines.entries()) {
-    const text = line.trimStart();
-    const mode = shownMode(text, lines[index + 1]);
-    const matches = models.filter((model) => text.startsWith(`${model.label} `));
-    if (matches.length === 0) {
-      if (mode) return { mode };
-      continue;
-    }
-    const longest = Math.max(...matches.map((model) => model.label.length));
-    const best = matches.filter((model) => model.label.length === longest);
-    const rest = /^(?:(\S+) )?· /.exec(text.slice(longest + 1));
-    if (!rest) continue;
-    if (best.length !== 1) return mode ? { mode } : {};
-    const efforts = best[0]!.choices.flatMap((choice) => choice.effort ?? []);
-    if (rest[1] && efforts.length > 0 && !efforts.includes(rest[1])) return undefined;
-    return { model: best[0]!.id, ...(rest[1] ? { effort: rest[1] } : {}), ...(mode ? { mode } : {}) };
-  }
-  return undefined;
+export const codexReadActual: AgentActualReader = ([line = ""], { models }) => {
+  const text = `${line.trim()} `;
+  const mode = shownMode(text);
+  const matches = models.filter((model) => text.startsWith(`${model.label} `));
+  if (matches.length === 0) return mode ? { mode } : undefined;
+  const longest = Math.max(...matches.map((model) => model.label.length));
+  const best = matches.filter((model) => model.label.length === longest);
+  const rest = /^(?:(\S+) )?· /.exec(text.slice(longest + 1));
+  if (!rest) return mode ? { mode } : undefined;
+  if (best.length !== 1) return mode ? { mode } : {};
+  const efforts = best[0]!.choices.flatMap((choice) => choice.effort ?? []);
+  if (rest[1] && efforts.length > 0 && !efforts.includes(rest[1])) return undefined;
+  return { model: best[0]!.id, ...(rest[1] ? { effort: rest[1] } : {}), ...(mode ? { mode } : {}) };
 };
 
 /**
- * 상태줄 «<모델 단계> · <권한> · <승인> · <폴더>» 의 권한 id(순수) — ★입력 칸 아래 선 바로 밑 줄만 본다(넘어온 폴더 줄의 글을 권한으로 읽지 않는다).
- * 두 칸이 아는 짝과 글자까지 같고 뒤에 구분점이 있을 때만 — 좁은 폭에서 넘어가거나 잘린 칸, 아직 «Permissions unknown», 사용자 설정 권한은 읽지 못한 것이다.
+ * 상태줄 «<모델 단계> · <권한> · <승인> · <폴더>» 의 권한 id(순수) — 두 칸이 아는 짝과 글자까지 같고 뒤에 구분점이 있을 때만.
+ * 좁은 폭에서 넘어가거나 잘린 칸, 아직 «Permissions unknown», 사용자 설정 권한은 읽지 못한 것이다.
  */
-function shownMode(text: string, above: string | undefined): string | undefined {
-  if (!/^─+$/.test(above?.trim() ?? "")) return undefined;
-  const [, permissions, approval, ...rest] = `${text.trimEnd()} `.split(" · ");
+function shownMode(text: string): string | undefined {
+  const [, permissions, approval, ...rest] = text.split(" · ");
   return rest.length === 0 ? undefined : CODEX_MODES.find(({ shown }) => shown?.[0] === permissions && shown?.[1] === approval)?.id;
 }
 

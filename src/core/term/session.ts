@@ -23,7 +23,7 @@ import type { SessionRole } from "./caller";
 import type { SessionKind, SessionOwner, TermEvent } from "./protocol";
 import { toolInFront, toolOfExe, type TermAgentTool, type TermRulesInfo } from "./termRules";
 import { QueryFilter, type BoundaryEvent } from "./queryFilter";
-import { FULL_TERMINAL_RESET, isInputSight, trackScreenFlags, type InputSight, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
+import { FULL_TERMINAL_RESET, isInputSight, isStatusSight, trackScreenFlags, type InputSight, type ReadRange, type ScreenFlags, type StyledScreen } from "./screen";
 
 /**
  * 세션 안 환경변수 — 에이전트가 «내가 누구인가»를 안다(설계 1-1 `identify` 행). 이름은 세션 수명 동안 바뀌지 않으므로
@@ -787,21 +787,29 @@ export class TermSession {
 
   /** 지금까지 받은 출력을 모두 그린 뒤의 글자. watch 중인 쪽이 읽으면 다음 알림을 다시 켠다. */
   async read(range: ReadRange, reader?: SessionSink): Promise<string[]> {
+    await this.drained(reader);
+    return this.compute().read(this.view(), range);
+  }
+
+  private async drained(reader?: SessionSink): Promise<void> {
     if (reader && this.watchers.has(reader)) {
       this.watchers.set(reader, true);
     }
     await this.settled();
-    return this.compute().read(this.view(), range);
+  }
+
+  /** 이 세션이 띄운 도구의 «지금 입력칸에 딸린» 상태줄(KAN-2042) — 읽는 규칙은 {@link read} 와 같다. 입력칸이 안 보이거나 다른 도구의 칸이면 undefined. */
+  async readStatus(reader?: SessionSink): Promise<string[] | undefined> {
+    await this.drained(reader);
+    const seen: unknown = this.compute().inspectPrompt?.(this.view(), "status");
+    return isStatusSight(seen) && seen.tool === this.spec.command?.[0] ? seen.lines : undefined;
   }
 
   /**
    * {@link read} 와 같은 줄에 글자 속성·커서까지(원격 웹 화면 — 색·흐림을 칠한다) + 그 순간의 모드. ★둘을 한 번의 그리기 완료 시점에서 함께 읽는다.
    */
   async readStyled(range: ReadRange, reader?: SessionSink): Promise<{ screen: StyledScreen; modes: ScreenModes }> {
-    if (reader && this.watchers.has(reader)) {
-      this.watchers.set(reader, true);
-    }
-    await this.settled();
+    await this.drained(reader);
     const module = this.compute();
     return { screen: module.readStyled(this.view(), range), modes: module.modes(this.view()) };
   }

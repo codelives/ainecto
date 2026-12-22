@@ -141,7 +141,7 @@ export class AgentDesk {
   }
 
   /**
-   * 띄운 미공개 세션의 화면에서 고른 값을 대조한다 — 같으면 바로 verified. ★다름·못 읽음은 기한까지 다시 본다: 시작 중에는 실행 인자나 앞 설정을 잠깐
+   * 띄운 미공개 세션의 «지금 입력칸에 딸린» 상태줄에서 고른 값을 대조한다 — 같으면 바로 verified. ★다름·못 읽음은 기한까지 다시 본다: 시작 중에는 실행 인자나 앞 설정을 잠깐
    * 그리는 앱이 있어(Codex) 첫 화면으로 «다름»을 확정하지 않는다. 답이 기한 안에 닿도록 화면 반영 한 번 몫({@link INPUT_REFLECT_WAIT_MS})을 남긴다.
    */
   async confirm(session: TermSession, launch: AgentLaunch, context: AgentContext): Promise<AgentLaunchVerdict | AgentRefusal> {
@@ -166,9 +166,9 @@ export class AgentDesk {
         const next = new Promise<"changed">((resolve) => {
           changed = () => resolve("changed");
         });
-        const lines = session.alive ? await Promise.race([session.read({ scrollback: false }, sink), gone]) : "gone";
-        if (lines === "gone") return { state: "failed", reason: "exited" };
-        const verdict = judgeAgentLaunch(launch.wanted, launch.adapter.readActual(lines.join("\n"), launch));
+        const status = session.alive ? await Promise.race([session.readStatus(sink), gone]) : "gone";
+        if (status === "gone") return { state: "failed", reason: "exited" };
+        const verdict = judgeAgentLaunch(launch.wanted, status && launch.adapter.readActual(status, launch));
         if (verdict.state === "verified") return verdict;
         const why = await Promise.race([gone, over, next]);
         if (why === "gone") return { state: "failed", reason: "exited" };

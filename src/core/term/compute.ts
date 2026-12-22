@@ -1,11 +1,11 @@
 import type { Terminal } from "@xterm/headless";
 import { CLI_VERSION_LABEL } from "../version";
 import { keyBytes, pasteBytes } from "./keys";
-import { agyInput } from "./agyPrompt";
-import { fullScreenBox, fullScreenPromptState, type AskSight } from "./promptBox";
+import { agyInput, agyStatus } from "./agyPrompt";
+import { fullScreenBox, fullScreenFrame, fullScreenPromptState, type AskSight } from "./promptBox";
 import {
   clickCell, inputText, lineHash, mouseEncoding, promptBox, promptScreen, promptState, screenLines, screenView, styledScreen, terminalResetSequence,
-  type InputSight, type PromptState, type ReadRange, type ScreenFlags, type StyledScreen,
+  type InputSight, type PromptState, type ReadRange, type ScreenFlags, type StatusSight, type StyledScreen,
 } from "./screen";
 import { XTERM_VERSION } from "./xtermVersion";
 
@@ -59,16 +59,20 @@ export interface ComputeCheck {
   ask?: PromptState | Omit<AskSight, "form">;
   /** 입력칸 관찰(`inspectPrompt(view, "input")`)의 기댓값 — 알아보지 못하면 "unknown". */
   input?: InputSight | "unknown";
+  /** 상태줄 관찰(`inspectPrompt(view, "status")`)의 기댓값 — 입력칸이 없으면 "unknown". */
+  status?: StatusSight | "unknown";
 }
 
 /**
  * 입력칸 판정 — 상세 조회 "ask" 를 주면 단일 질문 창의 관찰({@link AskSight})까지(0.21.3 · 웹 답). ★옛 모듈은 인자를 모르고 문자열만 돌려준다 —
  * 부르는 쪽은 결과 타입으로 가른다(함수가 있다는 것만으로 질문 답을 열지 않는다). "input" 은 칸의 도구·글·커서까지({@link InputSight} · 자동 안내).
+ * "status" 는 그 칸에 딸린 상태줄({@link StatusSight} · 기본 Agent 의 첫 입력 전 대조).
  */
 export interface InspectPrompt {
   (view: ComputeView): PromptState;
   (view: ComputeView, detail: "ask"): PromptState | AskSight;
   (view: ComputeView, detail: "input"): PromptState | InputSight;
+  (view: ComputeView, detail: "status"): PromptState | StatusSight;
 }
 
 export interface ComputeModule {
@@ -105,8 +109,15 @@ const X10_WHEEL_UP_80x24 = `\x1b[M${String.fromCharCode(96, 72, 44)}`;
 function inspectPrompt(view: ComputeView): PromptState;
 function inspectPrompt(view: ComputeView, detail: "ask"): PromptState | AskSight;
 function inspectPrompt(view: ComputeView, detail: "input"): PromptState | InputSight;
-function inspectPrompt(view: ComputeView, detail?: "ask" | "input"): PromptState | AskSight | InputSight {
+function inspectPrompt(view: ComputeView, detail: "status"): PromptState | StatusSight;
+function inspectPrompt(view: ComputeView, detail?: "ask" | "input" | "status"): PromptState | AskSight | InputSight | StatusSight {
   const screen = promptScreen(view.terminal.buffer.active, view.terminal.cols, view.terminal.rows, view.flags.cursorVisible);
+  if (detail === "status") {
+    const box = alternate(view) ? fullScreenFrame(screen, view.terminal.cols, view.terminal.rows) : promptBox(screen, view.terminal.cols);
+    if (box) return { kind: "status", tool: box.tool, lines: screen.lines.slice(box.bottom + 1) };
+    const status = agyStatus(screen);
+    return status === undefined ? "unknown" : { kind: "status", tool: "agy", lines: [status] };
+  }
   if (detail === "input") {
     const box = alternate(view) ? fullScreenBox(screen, view.terminal.cols, view.terminal.rows) : promptBox(screen, view.terminal.cols);
     if (!box) return agyInput(screen) ?? "unknown";
@@ -216,6 +227,15 @@ export const compute: ComputeModule = {
       prompt: "unknown",
       inspect: "blank",
       input: { kind: "input", tool: "claude", state: "blank", text: "", end: true },
+      status: { kind: "status", tool: "claude", lines: ["status", "⏵⏵ auto mode on (shift+tab to cycle)"] },
+    },
+    {
+      // KAN-2042 — 본문의 선과 상태줄 같은 글은 상태줄이 아니다. 커서가 있는 입력칸 아래만.
+      name: "status line (a look-alike in the body, narrow footer)",
+      cols: 40,
+      rows: 8,
+      output: `\x1b[?1049h\x1b[1;1H${"─".repeat(40)}\r\n  M low · Read Only · /old\r\n${"─".repeat(40)}\r\n› \r\n${"─".repeat(40)}\r\n  M low · /w\r\n\n  ← for agents\x1b[4;3H`,
+      status: { kind: "status", tool: "codex", lines: ["  M low · /w", "", "  ← for agents"] },
     },
     {
       // 승인 선택지가 위에 겹치면 뒤에 정상 입력란이 남아 있어도 판정 불가(P0).

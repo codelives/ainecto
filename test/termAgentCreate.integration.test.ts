@@ -169,6 +169,32 @@ describe.runIf(VERIFIED)("기본 Agent — 고른 설정을 확인하기 전에�
     client.close();
   }, LONG);
 
+  it("Codex — 본문의 글은 상태줄이 아니다(검토1 P0 2): 본문에 고른 권한과 같은 줄이 있어도 입력칸에 딸린 진짜 상태줄로만 판정해 다르면 치운다", async () => {
+    const { client, create } = await connect();
+    mode("body");
+    expect(await create("s", "codex", { mode: "readOnly" }, 3_000)).toEqual({ state: "mismatch", field: "mode", requested: "readOnly", actual: "fullAccess" });
+    await nothingPublic("s");
+    client.close();
+  }, LONG);
+
+  it("agy — 본문의 글은 상태줄이 아니다(검토1 P0 3): 진짜 상태줄이 늦게 나와도 그때까지 공개하지 않는다", async () => {
+    const { client, create, chosen } = await connect();
+    mode("body");
+    expect(await create("s", "antigravity", await chosen("antigravity", "g-hydro-high", "low", "plan"), 3_000)).toEqual({ state: "unverified", field: "mode" });
+    await nothingPublic("s");
+    client.close();
+  }, LONG);
+
+  it("agy 신뢰된 폴더 — 신뢰 창 없이 입력칸이 뜨면 단축키 안내와 같은 줄의 상태줄에서 확인한다", async () => {
+    const { client, create, chosen } = await connect();
+    mode("trusted");
+    expect(await create("t", "antigravity", await chosen("antigravity", "g-hydro-high", "low", "plan"), 4_000)).toMatchObject({ state: "verified",
+      actual: { mode: "plan", model: "g-hydro-high", effort: "low" } });
+    mode("trusted other");
+    expect(await create("s", "antigravity", await chosen("antigravity", "g-hydro-high", "low", "plan"), 2_000)).toEqual({ state: "mismatch", field: "effort", requested: "low", actual: "high" });
+    client.close();
+  }, LONG);
+
   it("다름·못 읽음·일찍 끝남 — 그 칸을 답하고 띄운 것만 치운다 · 이름은 바로 다시 쓸 수 있다", async () => {
     const { client, create, chosen } = await connect();
     mode("other");

@@ -1,4 +1,4 @@
-import { MODE_MINE, screenLinesFromBottom, type AgentActualReader, type AgentLaunchAdapter, type AgentMode } from "./agentLaunchModel";
+import { MODE_MINE, type AgentActualReader, type AgentLaunchAdapter, type AgentMode } from "./agentLaunchModel";
 import { webModeArgs } from "./webLaunch";
 
 /**
@@ -21,11 +21,12 @@ const CLAUDE_MODES: readonly AgentMode[] = [
  * (실측 2.1.352 · 기본은 사용자 설정대로 «⏵⏵ auto mode on»). 낱말을 붙이고 끝의 «mode» 를 뗀 글을 권한 id 와 대소문자 무시로 잇는다.
  * 모델·단계는 고를 수 없으므로(조회 안 함) 읽지 않는다.
  */
-export const claudeReadActual: AgentActualReader = (screen, { modes }) => {
-  for (const line of screenLinesFromBottom(screen)) {
-    const status = /^\s*(?:⏸|⏵⏵)\s+(.+?) on\b/.exec(line);
-    if (!status) continue;
-    const key = status[1]!.replace(/\s+/g, "").toLowerCase().replace(/mode$/, "");
+export const claudeReadActual: AgentActualReader = (status, { modes }) => {
+  // 사용자 상태 줄은 권한 줄 위에 온다 — 아래부터 본다.
+  for (const line of [...status].reverse()) {
+    const shown = /^\s*(?:⏸|⏵⏵)\s+(.+?) on\b/.exec(line);
+    if (!shown) continue;
+    const key = shown[1]!.replace(/\s+/g, "").toLowerCase().replace(/mode$/, "");
     const mode = modes.find((candidate) => candidate.id.toLowerCase() === key);
     return mode ? { mode: mode.id } : {};
   }

@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LONG, ok, pcBridgeSession, rig, ROOT, sessions, TSX, until, useTermRig } from "./termRig";
-import { termRequest, type TermScope } from "../src/core/term/client";
+import { openTermClient, termRequest, type TermScope } from "../src/core/term/client";
 import { termPaths } from "../src/core/term/paths";
+import { fakeAgents } from "./support/fakeAgents";
 
 /**
  * 소유자와 접근 경계(term 우편함 05a · 설계 4) — 진짜 CLI·바깥·holder·PTY. 웹 다리는 PC 연결(pc-bridge) 세션 안에서만 연결 주체를 등록하고(remote-link),
@@ -136,9 +137,55 @@ describe.runIf(VERIFIED)("term 소유자 경계(05a)", () => {
     expect(await refused({ op: "remote-link", owner: A, linkId: "outside" })).toBe("TERM_BAD_REQUEST");
     const token = randomUUID();
     const env = Object.fromEntries(Object.entries(rig.env).filter((e): e is [string, string] => typeof e[1] === "string"));
-    // 아무도 등록하지 않은 표로 연 연결 = 범위 없음 — 만든 세션은 일반 세션
-    const made = await request({ op: "new", name: "plain", cwd: rig.home, command: ["/bin/sh"], env, kind: "user" }, remote(token));
+    const body: Parameters<typeof termRequest>[1] = { op: "new", name: "plain", cwd: rig.home, command: ["/bin/sh"], env, kind: "user" };
+    // 지금 등록이 아닌 표(이 holder 가 낸 적 없는 것 포함 — 앞 holder 의 다리)로는 만들지 않는다. 표 없이 연 연결(구판)은 범위 없음 — 만든 세션은 일반 세션
+    expect(await refused(body, remote(token))).toBe("TERM_INPUT_CANCELLED");
+    const made = await request(body);
     expect(made).not.toHaveProperty("owner");
     expect((await ls()).names).toEqual(["plain", "x"]);
+  }, LONG);
+
+  it("교체된 연결(검토1 P0 1) — 표가 만료되면 만들기·조회를 거절한다 · 확인 중에 바뀌면 띄운 것을 치운다 · 표를 쓴 적 없는 연결은 그대로 일반 세션", async () => {
+    fakeAgents();
+    await ok("term", "new", "keep", "--", "cat");
+    const env = Object.fromEntries(Object.entries(rig.env).filter((e): e is [string, string] => typeof e[1] === "string"));
+    const at = { cwd: rig.home, env };
+    const agent = (name: string) => ({ op: "agent-create", name, agent: "codex", channel: "c", createId: randomUUID(), ...at, deadline: Date.now() + 9_000 });
+    const connect = async (scope?: TermScope) => (await openTermClient(termPaths(rig.home), { start: false, ...(scope ? { scope } : {}) }))!;
+    const answer = (client: Awaited<ReturnType<typeof connect>>, body: object): Promise<Record<string, unknown>> =>
+      client.request(body as never).then((data) => data as Record<string, unknown>, (error: { code: string }) => ({ code: error.code }));
+    const { holder } = await request({ op: "caps" }) as { holder: string };
+    const first = remote((await link(A)).token!);
+    const a = await connect(first);
+    const running = await connect(first);
+    // 등록이 살아 있는 동안은 자기 소유로 열린다.
+    expect(await answer(a, { op: "new", name: "mine", command: ["/bin/sh"], kind: "user", ...at })).toMatchObject({ name: "mine", owner: A });
+    // 첫 화면을 확인하는 동안 B 가 등록한다 — 공개 직전에 거절되고 띄운 것은 없어진다.
+    writeFileSync(join(rig.home, "tui.mode"), "gate");
+    const pending = answer(running, { ...agent("held"), mode: "readOnly", deadline: Date.now() + 40_000 });
+    await until(() => existsSync(join(rig.home, "tui.log")), "agent spawned");
+    const b = remote((await link(B)).token!);
+    writeFileSync(join(rig.home, "tui.go"), "");
+    expect(await pending).toEqual({ code: "TERM_INPUT_CANCELLED" });
+    const requests: Record<string, object> = {
+      new: { op: "new", name: "s1", command: ["/bin/sh"], kind: "user", ...at },
+      "rules-new": { op: "rules-new", name: "s2", tool: "claude", holder, ...at },
+      "agent-create 기본": { ...agent("s3"), mode: "mine" },
+      "agent-create 고른 값": { ...agent("s4"), mode: "readOnly" },
+      "agent-options": { op: "agent-options", agent: "codex", mode: "mine", channel: "c", createId: randomUUID(), ...at, deadline: Date.now() + 9_000 },
+      "agent-capabilities": { op: "agent-capabilities", ...at, deadline: Date.now() + 9_000 },
+    };
+    const late = await connect(first);
+    for (const [name, body] of Object.entries(requests)) {
+      expect({ name, ...await answer(a, body) }).toEqual({ name, code: "TERM_INPUT_CANCELLED" });
+      expect({ name, ...await answer(late, body) }, "만료된 표로 새로 연 연결").toEqual({ name, code: "TERM_INPUT_CANCELLED" });
+    }
+    expect((await ls(b)).names).toEqual(["keep"]);
+    expect((await ls({ kind: "local" })).names).toEqual(["keep", "mine"]);
+    // 표를 쓴 적 없는 연결(구판 CLI·구판 다리)은 지금 그대로 — 일반 세션.
+    const old = await connect();
+    expect(await answer(old, requests.new!)).not.toHaveProperty("owner");
+    expect((await ls(b)).names).toEqual(["keep", "s1"]);
+    for (const client of [a, running, late, old]) client.close();
   }, LONG);
 });

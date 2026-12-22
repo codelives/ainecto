@@ -255,7 +255,7 @@ class Holder {
     claimName: (name) => this.starting.add(name),
     releaseName: (name) => this.starting.delete(name),
     spawnWorker: (main, spec, beforeSpawn) => this.spawnSession({ name: spec.name, cwd: spec.cwd, command: [spec.tool], createdAt: new Date().toISOString(),
-      kind: "user", ...(spec.project !== undefined ? { project: spec.project } : {}) }, main.spec.env, spec.cols, spec.rows, main.owner,
+      kind: "user", ...(spec.project !== undefined ? { project: spec.project } : {}) }, main.spec.env, spec.cols, spec.rows, { owner: main.owner },
     { launch: spec.launch, role: "sub", rules: spec.rules, mail: spec.mail, beforeSpawn }),
     mailFacts: (tool, at, context) => this.mailFacts(tool, at, context),
     linked: (session) => session.owner === undefined || (this.remoteLink !== undefined && this.remoteLink.bridge.alive && sameOwner(this.remoteLink.owner, session.owner)),
@@ -803,15 +803,24 @@ class Holder {
       ...(request.project !== undefined ? { project: request.project } : {}),
       ...(request.input !== undefined ? { input: request.input } : {}),
       kind: request.kind ?? "user" };
-    const session = await this.startSession(entry, request.env, request.cols, request.rows, this.newOwner(connection));
+    const session = await this.startSession(entry, request.env, request.cols, request.rows, this.creator(connection));
     this.recordStarted(entry, session);
     return session.info();
   }
 
-  /** 웹 다리 범위의 생성은 그 다리 소유자의 세션 · 로컬 명령·범위 없는 생성은 일반 세션(05a). */
-  private newOwner(connection: HolderConnection): SessionOwner | undefined {
+  /**
+   * 만들기·기본 Agent 조회를 청한 연결의 자격 — ★여기 한 곳에서 정한다. 소유자는 지금 유효한 등록에서만 온다(로컬 명령·표를 쓴 적 없는 구판은 일반 세션 · 05a).
+   * 등록 표를 가진 연결인데 그 표가 지금 등록이 아니면 던진다: «범위 없음»으로 낮추면 소유자 없는 세션이 되어 다음 계정이 본다(KAN-2042 검토1 P0 1).
+   * assertSame 은 띄우기 직전·공개 직전에 다시 본다.
+   */
+  private creator(connection: HolderConnection): Creator {
+    const { scope } = connection;
     const viewer = this.viewer(connection);
-    return viewer === "all" ? undefined : viewer;
+    const replaced = (): TermError => inputCancelled("this PC's connection was replaced");
+    if (typeof scope === "object" && viewer === undefined) throw replaced();
+    return { viewer, owner: viewer === "all" ? undefined : viewer, assertSame: () => {
+      if (this.viewer(connection) !== viewer) throw replaced();
+    } };
   }
 
   /** 띄운 세션을 매니페스트에 — 같은 이름의 옛 줄은 바꾼다. */
@@ -827,21 +836,21 @@ class Holder {
   }
 
   /** 기본 Agent 요청 하나의 조건으로 일한다 — 연결이 끊기거나 holder 가 끝나면 취소하고, 소유자(다리 등록)가 바뀌면 이어 가지 않는다. */
-  private async withAgentContext<T>(connection: HolderConnection, request: TermAgentRequestBody & { id: string }, work: (context: AgentContext) => Promise<T>): Promise<T> {
+  private async withAgentContext<T>(connection: HolderConnection, request: TermAgentRequestBody & { id: string }, work: (context: AgentContext, by: Creator) => Promise<T>): Promise<T> {
     const { deadline } = request;
     const origin = this.origin(connection, deadline);
-    const viewer = this.viewer(connection);
+    const by = this.creator(connection);
     const cancel = new AbortController();
     const stop = (): void => cancel.abort();
     const sources = [connection.gone.signal, this.closing.signal];
     for (const signal of sources) signal.addEventListener("abort", stop, { once: true });
     try {
-      return await work({ opId: request.id, deadline, cancel, connection, viewer, assertOpen: () => {
+      return await work({ opId: request.id, deadline, cancel, connection, viewer: by.viewer, assertOpen: () => {
         this.assertWaiting(connection, origin, deadline);
         if (this.shuttingDown) throw inputCancelled("the term holder is stopping");
         if (cancel.signal.aborted) throw inputCancelled("a newer request replaced it");
-        if (this.viewer(connection) !== viewer) throw inputCancelled("this PC's connection was replaced");
-      } });
+        by.assertSame();
+      } }, by);
     } finally {
       for (const signal of sources) signal.removeEventListener("abort", stop);
     }
@@ -869,7 +878,7 @@ class Holder {
     const link = this.remoteLink;
     if (main) await this.assertWebCaller(connection, link, request.caller);
     this.assertNameFree(name);
-    const outcome = await this.withAgentContext(connection, request, async (context): Promise<Opened | AgentRefusal> => {
+    const outcome = await this.withAgentContext(connection, request, async (context, by): Promise<Opened | AgentRefusal> => {
       const launch = await this.agents.prepare(request, context);
       if ("state" in launch) return launch;
       const guard = (): void => {
@@ -882,12 +891,12 @@ class Holder {
         return verdict;
       } };
       if (main && isWebMainTool(tool)) {
-        return await this.openMain({ at: { ...at, tool }, start: { kind: "web", tool, command: launch.command }, facts: { verified: "bridge" }, owner: link!.owner,
+        return await this.openMain({ at: { ...at, tool }, start: { kind: "web", tool, command: launch.command }, facts: { verified: "bridge" }, by,
           deadline, signal: context.cancel.signal, beforeSpawn: guard, intent: "agent", held });
       }
       const entry: ManifestEntry = { name, cwd, command: launch.command, createdAt: new Date().toISOString(),
         ...(request.project !== undefined ? { project: request.project } : {}), kind: "user" };
-      const started = await this.startHeld(entry, env, request.cols, request.rows, this.newOwner(connection), { launch: launch.launch, beforeSpawn: guard }, held);
+      const started = await this.startHeld(entry, env, request.cols, request.rows, by.owner, { launch: launch.launch, beforeSpawn: guard }, held);
       if (!("session" in started)) return started;
       this.recordStarted(entry, started.session);
       return started;
@@ -912,6 +921,8 @@ class Holder {
     // ★첫 await 전에 출처(임대 세대)와 지금 등록된 다리를 잡는다 — 시작 직전에 같은 것인지 다시 본다(«3.2» 5).
     const origin = this.origin(connection, deadline);
     const link = this.remoteLink;
+    // 웹은 잡아 둔 등록의 사람 소유자로 묶고(등록 «전에» — 이후 링크가 바뀌어도 다른 계정에 넘기지 않는다) 같은 등록 객체·표·다리 생존까지 다시 본다(«3.2» 5).
+    const by: SessionOrigin = intent?.kind === "web" ? { owner: link?.owner, assertSame: () => this.assertWebLink(connection, link) } : this.creator(connection);
     let start: MainStart;
     let facts: MainFacts;
     if (intent?.kind === "web") {
@@ -931,15 +942,9 @@ class Holder {
       const snapshot = await probeSnapshotOff({ cwd: request.cwd, env: request.env, remainingMs: deadline - Date.now(), signal: connection.gone.signal });
       if (snapshot) facts.snapshot = snapshot;
     }
-    // 웹은 잡아 둔 등록의 사람 소유자로 묶는다(등록 «전에» — 이후 링크가 바뀌어도 다른 계정에 넘기지 않는다).
-    const owner = intent?.kind === "web" ? link!.owner : this.newOwner(connection);
-    // ★intent 요청은 띄우기 직전에 연결·기한·임대를 다시 본다(설계 «4.3» — 도움말 확인이 기한을 쓴 뒤라도 늦은 시작을 하지 않는다).
-    //   웹은 같은 등록 객체·표·사람 소유자·다리 생존까지(«3.2» 5). 실패하면 PTY 0개.
-    const beforeSpawn = intent === undefined ? undefined : (): void => {
-      this.assertWaiting(connection, origin, deadline);
-      if (intent.kind === "web") this.assertWebLink(connection, link);
-    };
-    const opened = await this.openMain({ at: request, start, facts, owner, deadline, signal: connection.gone.signal, ...(beforeSpawn ? { beforeSpawn } : {}),
+    // ★intent 요청은 띄우기 직전에 연결·기한·임대를 다시 본다(설계 «4.3» — 도움말 확인이 기한을 쓴 뒤라도 늦은 시작을 하지 않는다). 실패하면 PTY 0개.
+    const beforeSpawn = intent === undefined ? undefined : (): void => this.assertWaiting(connection, origin, deadline);
+    const opened = await this.openMain({ at: request, start, facts, by, deadline, signal: connection.gone.signal, ...(beforeSpawn ? { beforeSpawn } : {}),
       ...(intent ? { intent: intent.kind } : {}) });
     if (!("session" in opened)) throw new TermError("TERM_INTERNAL", "A coordinator without chosen settings has nothing to confirm.");
     return { ...opened.session.info(), rules: opened.rules, mailTool: this.desk.mailTool(opened.session) };
@@ -950,7 +955,7 @@ class Holder {
    * held 가 있으면 고른 값을 확인한 뒤에만 공개한다. 못 열었으면(거절 포함) 임시 정의를 지운다.
    */
   private async openMain(opening: MainOpening): Promise<Opened | AgentRefusal> {
-    const { at, start, facts, owner, held } = opening;
+    const { at, start, facts, by, held } = opening;
     let agy: AgyRules | undefined;
     if (at.tool === "agy" && facts.verified !== "none") {
       try {
@@ -978,8 +983,8 @@ class Holder {
       ...(opening.beforeSpawn ? { beforeSpawn: opening.beforeSpawn } : {}) };
     let started: Opened | AgentRefusal;
     try {
-      started = held ? await this.startHeld(entry, at.env, at.cols, at.rows, owner, role, { ...held, ...(agy ? { widen: agy.name.length } : {}) })
-        : { session: await this.startSession(entry, at.env, at.cols, at.rows, owner, role) };
+      started = held ? await this.startHeld(entry, at.env, at.cols, at.rows, by.owner, role, { ...held, ...(agy ? { widen: agy.name.length } : {}) })
+        : { session: await this.startSession(entry, at.env, at.cols, at.rows, by, role) };
     } catch (error) {
       if (agy) await disposeAgyRules(agy);
       throw error;
@@ -1194,7 +1199,7 @@ class Holder {
     return session;
   }
 
-  /** 이 연결이 보는 소유자 — "all"(로컬 명령) · 등록된 다리의 소유자 · undefined(범위 없음: 구판 CLI·구판 다리 — 일반 세션만). */
+  /** 이 연결이 보는 소유자 — "all"(로컬 명령) · 등록된 다리의 소유자 · undefined(범위 없음: 구판 CLI·구판 다리·만료된 표 — 일반 세션만). 만들기·조회는 {@link creator} 로. */
   private viewer(connection: HolderConnection): SessionOwner | "all" | undefined {
     const scope = connection.scope;
     if (scope === "local") return "all";
@@ -1218,9 +1223,9 @@ class Holder {
    * 세션을 띄우는 곳은 여기 하나(new·restore). ★이름은 첫 await «전에» 확보한다 — 검사와 등록 사이에 같은 이름의
    * 다른 요청이 끼어 PTY 를 둘 띄우지 못하게(리뷰 #81 T1). 실패하면 확보를 푼다.
    */
-  private async startSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number, owner?: SessionOwner,
+  private async startSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number, by?: SessionOrigin,
     role?: SessionRoleLaunch): Promise<TermSession> {
-    return await this.reserving(entry.name, () => this.spawnSession(entry, env, cols, rows, owner, role));
+    return await this.reserving(entry.name, () => this.spawnSession(entry, env, cols, rows, by, role));
   }
 
   /**
@@ -1270,11 +1275,23 @@ class Holder {
     }
   }
 
-  /** 이름을 확보한 뒤 띄워 표에 등록한다(startSession · 07 작업자). role = 07 실행 배열·역할·시작문·띄우기 직전 재확인. */
-  private async spawnSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number, owner?: SessionOwner,
+  /**
+   * 이름을 확보한 뒤 띄워 표에 등록한다(startSession · 07 작업자). role = 07 실행 배열·역할·시작문·띄우기 직전 재확인.
+   * 청한 연결의 등록이 바뀌었으면 띄우기 직전에는 띄우지 않고, 공개 직전에는 이번에 띄운 것을 끝낸다.
+   */
+  private async spawnSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number, by?: SessionOrigin,
     role?: SessionRoleLaunch): Promise<TermSession> {
-    const session = await this.launchSession(entry, env, cols, rows, role);
-    this.publishSession(entry, session, owner);
+    const session = await this.launchSession(entry, env, cols, rows, { ...role, beforeSpawn: () => {
+      role?.beforeSpawn?.();
+      by?.assertSame?.();
+    } });
+    try {
+      by?.assertSame?.();
+    } catch (error) {
+      this.end(session);
+      throw error;
+    }
+    this.publishSession(entry, session, by?.owner);
     return session;
   }
 
@@ -1563,6 +1580,18 @@ interface HeldLaunch {
   widen?: number;
 }
 
+/** 새 세션의 소유자(없으면 일반)와, 그것을 준 등록이 아직 그대로인지(아니면 던진다). */
+interface SessionOrigin {
+  owner: SessionOwner | undefined;
+  assertSame?(): void;
+}
+
+/** 만들기·조회를 청한 연결의 자격({@link Holder.creator}). */
+interface Creator extends SessionOrigin {
+  viewer: SessionOwner | "all" | undefined;
+  assertSame(): void;
+}
+
 /** 연 세션 — actual 은 고른 값을 확인했을 때, rules 는 총괄 후보일 때. */
 interface Opened {
   session: TermSession;
@@ -1575,7 +1604,7 @@ interface MainOpening {
   at: Pick<Extract<TermRequest, { op: "rules-new" }>, "name" | "cwd" | "tool" | "env" | "cols" | "rows" | "project">;
   start: MainStart;
   facts: MainFacts;
-  owner: SessionOwner | undefined;
+  by: SessionOrigin;
   deadline: number;
   signal: AbortSignal;
   beforeSpawn?: () => void;

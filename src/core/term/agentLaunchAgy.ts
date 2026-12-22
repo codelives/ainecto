@@ -1,4 +1,4 @@
-import { isLaunchValue, MODE_MINE, screenLinesFromBottom, type AgentActual, type AgentActualReader, type AgentLaunchAdapter, type AgentMode, type AgentModel,
+import { isLaunchValue, MODE_MINE, type AgentActual, type AgentActualReader, type AgentLaunchAdapter, type AgentMode, type AgentModel,
   type AgentOptions } from "./agentLaunchModel";
 import { stoppedOptions, superviseChild } from "./agentLaunchRun";
 import { webModeArgs } from "./webLaunch";
@@ -78,22 +78,19 @@ const sameLabel = (a: string, b: string) => a.replace(/\s+/g, " ").trim().toLowe
  * «<모드> · N (<계열 표시명> · <단계>)  /agents»(실측 1.6.1 — 한 줄에 다 들어가지 않으면 줄째 숨긴다. holder 가 확인 동안 N 만큼 넓힌다). 모드 낱말은 권한 args 의 값과,
  * 계열·단계는 이번 조회 후보(묶음 표시명 + 그 단계 · 또는 «계열 (단계)» 원본 행)와 잇는다. 후보에 없으면 그 칸은 비운다.
  */
-export const agyReadActual: AgentActualReader = (screen, { modes, models }) => {
-  for (const line of screenLinesFromBottom(screen)) {
-    const status = /^\s*(\S+) · \S+ \((.+) · (\S+)\)(?:\s+\/agents)?\s*$/.exec(line) ?? /^\s*(\S+) · (.+?) · (\S+)\s*$/.exec(line);
-    if (!status) continue;
-    const [, modeWord, family, effortWord] = status as unknown as [string, string, string, string];
-    const effort = effortWord.toLowerCase();
-    const actual: AgentActual = {};
-    const mode = modes.find((candidate) => candidate.args.length > 0 && candidate.args[candidate.args.length - 1] === modeWord);
-    if (mode) actual.mode = mode.id;
-    const grouped = models.filter((model) => sameLabel(model.label, family) && model.choices.some((choice) => choice.effort === effort));
-    const raw = models.filter((model) => sameLabel(model.label, `${family} (${effortWord})`));
-    if (grouped.length === 1) Object.assign(actual, { model: grouped[0]!.id, effort });
-    else if (grouped.length === 0 && raw.length === 1) actual.model = raw[0]!.id;
-    return actual;
-  }
-  return undefined;
+export const agyReadActual: AgentActualReader = ([line = ""], { modes, models }) => {
+  const status = /^(\S+) · \S+ \((.+) · (\S+)\)(?:\s+\/agents)?$/.exec(line) ?? /^(\S+) · (.+?) · (\S+)$/.exec(line);
+  if (!status) return undefined;
+  const [, modeWord, family, effortWord] = status as unknown as [string, string, string, string];
+  const effort = effortWord.toLowerCase();
+  const actual: AgentActual = {};
+  const mode = modes.find((candidate) => candidate.args.length > 0 && candidate.args[candidate.args.length - 1] === modeWord);
+  if (mode) actual.mode = mode.id;
+  const grouped = models.filter((model) => sameLabel(model.label, family) && model.choices.some((choice) => choice.effort === effort));
+  const raw = models.filter((model) => sameLabel(model.label, `${family} (${effortWord})`));
+  if (grouped.length === 1) Object.assign(actual, { model: grouped[0]!.id, effort });
+  else if (grouped.length === 0 && raw.length === 1) actual.model = raw[0]!.id;
+  return actual;
 };
 
 export const agyLaunchAdapter: AgentLaunchAdapter = {

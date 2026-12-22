@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import headless from "@xterm/headless";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentSpawn } from "../src/core/agent/child";
 import { AGENT_LAUNCH_ADAPTERS, queryAgentOptions } from "../src/core/term/agentLaunch";
@@ -9,6 +10,9 @@ import { agentLaunchArgv, helpDeclares, judgeAgentLaunch, type AgentOptions, typ
 import { resolveAgentProgram, type AgentLaunchLogRecord } from "../src/core/term/agentLaunchRun";
 import { agyOptionsFrom } from "../src/core/term/agentLaunchAgy";
 import { codexModesAllowedBy, codexOptionsFrom } from "../src/core/term/agentLaunchCodex";
+import { compute } from "../src/core/term/compute";
+import { isStatusSight, trackScreenFlags } from "../src/core/term/screen";
+import { claudeIdle, CODEX_BLANK, codexRule, paint } from "./fixtures/fullScreenPrompts";
 
 /**
  * KAN-2042 순서 1 — 기본 Agent 어댑터(Codex → agy → Claude). 명령 대역(fixtures/fakeAgentLaunch.mjs)이 진짜 자식 프로세스로 돈다.
@@ -264,91 +268,161 @@ describe("적용 판정(순수)과 판독 수단", () => {
       .toEqual({ state: "verified", actual: { model: "m", mode: "readOnly" } });
   });
 
-  // 아래 화면 글은 2026-12-18 이 Mac 에서 새 PTY(node-pty + @xterm/headless)에 띄우고 입력 0 으로 읽은 줄(앞뒤 줄 일부 · 개인 값 뺌).
-  const screen = (...lines: string[]) => ["", "  some banner", ...lines, ""].join("\n");
+  // 아래 화면 글은 2026-12-18·22 이 Mac 에서 새 PTY(node-pty + @xterm/headless)에 띄우고 입력 0 으로 읽은 줄(앞뒤 줄 일부 · 개인 값 뺌).
+  // ★화면 전체를 실제 터미널에 그려 계산 모듈의 상태줄 판독을 지난 뒤에만 어댑터가 읽는다 — holder 와 같은 길이다.
+  type Options = Parameters<typeof AGENT_LAUNCH_ADAPTERS.codex.readActual>[1];
+  const readOn = (agent: AgentProgram["agent"]) => async ({ cols, rows, output }: { cols: number; rows: number; output: string }, options: Options) => {
+    const terminal = new headless.Terminal({ cols, rows, allowProposedApi: true });
+    const flags = trackScreenFlags(terminal);
+    await new Promise<void>((resolve) => terminal.write(output, resolve));
+    const sight = compute.inspectPrompt!({ terminal, flags }, "status");
+    terminal.dispose();
+    return isStatusSight(sight) ? AGENT_LAUNCH_ADAPTERS[agent].readActual(sight.lines, options) : undefined;
+  };
+  const right = (line: string, cols: number, left = "") => `${left}${line.padStart(cols - left.length)}`;
 
-  it("agy — 상태줄 «모드 · 계열 · 단계»를 후보와 이어 원본 변형·권한을 읽는다(신뢰 대화상자 뒤에도) · 없으면 undefined", () => {
+  /** agy 입력칸 화면(신뢰된 폴더) — 상태줄은 단축키 안내와 같은 줄이거나(대기) 홀로 있다(글을 친 뒤). */
+  const agyBox = (status: string, { hint = "? for shortcuts", body = [] as string[] } = {}) => {
+    const lines = ["  Antigravity CLI", ...body, "─".repeat(120), "> \x1b[2mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[0m", "─".repeat(120), right(status, 120, hint)];
+    return { cols: 120, rows: 24, output: `${lines.join("\r\n")}\x1b[${lines.length - 2};3H` };
+  };
+  /** agy 신뢰 창(새 폴더 — 웹 세션은 늘 이것) — 커서가 숨고 상태줄이 키 안내 바로 아래다. */
+  const agyTrust = (status: string, cols = 120, keys = "  ↑/↓ Navigate · enter Confirm") => ({ cols, rows: 24, output: `\x1b[?1049h\x1b[?25l${["Accessing workspace:", "", "/w/new", "",
+    "Do you trust the contents of this project?", "", "> Yes, I trust this folder", "  No, exit", "", keys, ...(status ? [right(status, cols)] : [])].join("\r\n")}` });
+
+  it("agy — 상태줄 «모드 · 계열 · 단계»를 후보와 이어 원본 변형·권한을 읽는다(신뢰 창에서도) · 없으면 undefined", async () => {
     const options = ready(agyOptionsFrom(["g-hydro-high\tG Hydro (High)", "g-hydro-low\tG Hydro (Low)", "solo-max\tSolo (Max)"]));
-    const read = AGENT_LAUNCH_ADAPTERS.antigravity.readActual!;
-    const trust = ["Do you trust the contents of this project?", "> Yes, I trust this folder", "  No, exit", "  ↑/↓ Navigate · enter Confirm"];
-    expect(read(screen(...trust, `${" ".repeat(90)}plan · G Hydro · low`), options)).toEqual({ mode: "plan", model: "g-hydro-high", effort: "low" });
-    expect(read(screen(`${" ".repeat(90)}auto · G Hydro · high`), options)).toEqual({ model: "g-hydro-high", effort: "high" });
-    expect(read(screen("accept-edits · Solo · Max"), options)).toEqual({ mode: "acceptEdits", model: "solo-max" });
-    expect(read(screen("plan · Other · low"), options)).toEqual({ mode: "plan" });
-    expect(read(screen(...trust), options)).toBeUndefined();
+    const read = readOn("antigravity");
+    for (const cols of [48, 60, 120]) {
+      expect(await read(agyTrust("plan · G Hydro · low", cols), options), String(cols)).toEqual({ mode: "plan", model: "g-hydro-high", effort: "low" });
+    }
+    expect(await read(agyBox("auto · G Hydro · high"), options)).toEqual({ model: "g-hydro-high", effort: "high" });
+    expect(await read(agyBox("auto · G Hydro · high", { hint: "" }), options)).toEqual({ model: "g-hydro-high", effort: "high" });
+    expect(await read(agyBox("accept-edits · Solo · Max"), options)).toEqual({ mode: "acceptEdits", model: "solo-max" });
+    expect(await read(agyBox("plan · Other · low"), options)).toEqual({ mode: "plan" });
+    // 소식 창이 떠 있어도(실측 1.6.1 «Auto is now the default agent mode») 입력칸에 딸린 상태줄은 같은 자리다.
+    expect(await read(agyBox("plan · G Hydro · low", { body: ["", " ┃ Auto is now the default agent mode", " ┃ esc to dismiss"] }), options)).toEqual({ mode: "plan", model: "g-hydro-high", effort: "low" });
+    expect(await read(agyTrust(""), options)).toBeUndefined();
     // 총괄 정의(--agent)로 띄우면 계열·단계가 정의 이름 뒤 괄호로 간다(실측 1.6.1).
-    expect(read(screen(`${" ".repeat(40)}plan · ainecto-main-probe (G Hydro · low)  /agents`), options)).toEqual({ mode: "plan", model: "g-hydro-high", effort: "low" });
+    expect(await read(agyTrust("plan · ainecto-main-probe (G Hydro · low)  /agents"), options)).toEqual({ mode: "plan", model: "g-hydro-high", effort: "low" });
+    expect(await read(agyBox("plan · ainecto-main-probe (G Hydro · low)  /agents"), options)).toEqual({ mode: "plan", model: "g-hydro-high", effort: "low" });
     expect(judgeAgentLaunch({ mode: "plan", selection: { model: "g-hydro-high", effort: "low" } },
-      read(screen(`plan · G Hydro · high`), options))).toEqual({ state: "mismatch", field: "effort", requested: "low", actual: "high" });
+      await read(agyBox("plan · G Hydro · high"), options))).toEqual({ state: "mismatch", field: "effort", requested: "low", actual: "high" });
   });
 
-  it("Codex — 상태줄 «표시명 단계 · 폴더»를 가장 긴 표시명으로 잇는다 · 권한 칸이 없으면 명시 권한은 unverified", () => {
+  it("agy — 본문의 같은 글은 상태줄이 아니다(검토1 P0 3) · 진짜 상태줄이 늦으면 읽지 못한 것이다", async () => {
+    const options = ready(agyOptionsFrom(["g-hydro-high\tG Hydro (High)", "g-hydro-low\tG Hydro (Low)"]));
+    const read = readOn("antigravity");
+    const body = ["plan · G Hydro · low", right("plan · G Hydro · low", 120)];
+    expect(await read(agyBox("", { body }), options)).toBeUndefined();
+    expect(await read(agyBox("", { body, hint: "" }), options)).toBeUndefined();
+    expect(await read(agyBox("auto · G Hydro · high", { body }), options)).toEqual({ model: "g-hydro-high", effort: "high" });
+    // 입력칸도 신뢰 창도 없는 시작 중 화면 · 신뢰 창 밖(다른 창·커서가 보이는 화면)의 마지막 줄.
+    expect(await read({ cols: 120, rows: 24, output: body.join("\r\n") }, options)).toBeUndefined();
+    expect(await read(agyTrust("plan · G Hydro · low", 120, "  ↑/↓ Navigate · enter Select"), options)).toBeUndefined();
+    const shown = agyTrust("plan · G Hydro · low");
+    expect(await read({ ...shown, output: `${shown.output}\x1b[?25h` }, options)).toBeUndefined();
+  });
+
+  /** Codex 화면 — 아래에서부터 단축키 안내 · 상태줄(좁으면 여러 줄) · 입력칸. */
+  const codexScreen = (status: string[], { cols = 80, body = [] as string[], footer = "  ← for agents · ? for shortcuts" } = {}) => {
+    const rows = 24;
+    const top = rows - 1 - status.length - 3;
+    const lines: Record<number, string> = { 1: "  >_ OpenAI Codex", [top]: codexRule(cols), [top + 1]: CODEX_BLANK, [top + 2]: codexRule(cols), [rows - 1]: footer };
+    body.forEach((line, index) => { lines[3 + index] = line; });
+    status.forEach((line, index) => { lines[top + 3 + index] = line; });
+    return { cols, rows, output: paint(cols, rows, lines, [top + 1, 2]) };
+  };
+
+  it("Codex — 상태줄 «표시명 단계 · 폴더»를 가장 긴 표시명으로 잇는다 · 권한 칸이 없으면 명시 권한은 unverified", async () => {
     const options = ready(codexOptionsFrom([
       { id: "m-sol", model: "m-sol", displayName: "M-6.1-Sol", supportedReasoningEfforts: [{ reasoningEffort: "low" }] },
       { id: "m-6", model: "m-6", displayName: "M-6", supportedReasoningEfforts: [] },
       { id: "m-61", model: "m-61", displayName: "M-6.1", supportedReasoningEfforts: [] },   // «M-6.1 Terra» 의 앞부분
       { id: "m-terra", model: "m-terra", displayName: "M-6.1 Terra", supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
     ], null));
-    const read = AGENT_LAUNCH_ADAPTERS.codex.readActual!;
-    const tail = ["› Ask Codex to do anything", "─".repeat(40)];
-    expect(read(screen(...tail, "  M-6.1-Sol low · ~/project/workspace/codelive", "  ← for agents · ? for shortcuts"), options))
-      .toEqual({ model: "m-sol", effort: "low" });
-    expect(read(screen("  M-6.1 Terra high · ~/w"), options)).toEqual({ model: "m-terra", effort: "high" });
-    expect(read(screen("  M-6 · ~/w"), options)).toEqual({ model: "m-6" });
-    expect(read(screen(...tail), options)).toBeUndefined();
+    const read = readOn("codex");
+    expect(await read(codexScreen(["  M-6.1-Sol low · ~/project/workspace/codelive"]), options)).toEqual({ model: "m-sol", effort: "low" });
+    // 좁은 폭 — 하단 안내가 잘려도(실측 40칸) 입력칸 바로 아래 줄은 읽힌다.
+    expect(await read(codexScreen(["  M-6.1-Sol low · /private/tmp/claude-", "  501/w1"], { cols: 40, footer: "  ← for agents                 ⚠ 2 · f2" }), options)).toEqual({ model: "m-sol", effort: "low" });
+    expect(await read(codexScreen(["  M-6.1 Terra high · ~/w"]), options)).toEqual({ model: "m-terra", effort: "high" });
+    expect(await read(codexScreen(["  M-6 · ~/w"]), options)).toEqual({ model: "m-6" });
+    expect(await read(codexScreen([]), options)).toBeUndefined();
     // 서버 설정이 오기 전 잠깐 «default» — 읽은 것으로 치지 않는다(실행 인자의 모델을 그대로 그린 화면이다).
-    expect(read(screen("  M-6.1-Sol default · ~/w"), options)).toBeUndefined();
-    const actual = read(screen("  M-6.1-Sol low · ~/w"), options);
+    expect(await read(codexScreen(["  M-6.1-Sol default · ~/w"]), options)).toBeUndefined();
+    const actual = await read(codexScreen(["  M-6.1-Sol low · ~/w"]), options);
     expect(judgeAgentLaunch({ mode: "mine", selection: { model: "m-sol", effort: "low" } }, actual)).toEqual({ state: "verified", actual });
     expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m-sol", effort: "low" } }, actual)).toEqual({ state: "unverified", field: "mode" });
   });
 
-  it("Codex 권한(실측 0.178.0 12-22) — 우리 상태줄의 두 칸이 아는 짝일 때만 읽는다 · 좁은 폭·긴 폴더·신뢰 창·사용자 설정 권한·시작 중은 틀린 권한으로 읽지 않는다", () => {
+  it("Codex 권한(실측 0.178.0 12-22) — 우리 상태줄의 두 칸이 아는 짝일 때만 읽는다 · 좁은 폭·긴 폴더·신뢰 창·사용자 설정 권한·시작 중은 틀린 권한으로 읽지 않는다", async () => {
     const none = { modes: [], models: [] };
     const options = ready(codexOptionsFrom([{ id: "m-sol", model: "m-sol", displayName: "M-6.1-Sol", supportedReasoningEfforts: [{ reasoningEffort: "low" }] }], null));
-    const { readActual: read, modes } = AGENT_LAUNCH_ADAPTERS.codex;
+    const { modes } = AGENT_LAUNCH_ADAPTERS.codex;
+    const read = readOn("codex");
     expect(modes.map((mode) => mode.id)).toEqual(["mine", "readOnly", "workspace", "fullAccess"]);
-    const under = (...status: string[]) => screen("› Ask Codex to do anything", "─".repeat(80), ...status, "  ← for agents · ? for shortcuts        ⚠ 2 warnings · f2 to view");
+    const under = (...status: string[]) => codexScreen(status, { footer: "  ← for agents · ? for shortcuts        ⚠ 2 warnings · f2 to view" });
     // 웹 세션 폴더는 길어 80칸에서 세 줄이 된다.
     const folder = ["/Users/someone/", "  .ainecto/projects/0a1b2c3d-4e5f-4607-8899-aabbccddeeff/sessions/", "  1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9"] as const;
     const line = (permissions: string) => under(`  M-6.1-Sol low · ${permissions} · ${folder[0]}`, folder[1], folder[2]);
     for (const [permissions, mode] of [["Read Only · Ask for approval", "readOnly"], ["Workspace · Ask for approval", "workspace"], ["Full Access · never", "fullAccess"]] as const) {
-      expect(read(line(permissions), none), permissions).toEqual({ mode });
-      expect(read(line(permissions), options), permissions).toEqual({ model: "m-sol", effort: "low", mode });
+      expect(await read(line(permissions), none), permissions).toEqual({ mode });
+      expect(await read(line(permissions), options), permissions).toEqual({ model: "m-sol", effort: "low", mode });
     }
     // 아는 짝이 아니다 — 네트워크를 연 권한, 자동 검토, 세분 승인, 섞인 짝, 시작 중.
     for (const permissions of ["Custom permissions · Ask for approval", "Custom permissions · Approve for me", "Workspace · granular", "Full Access · Ask for approval",
       "Workspace · Approve for me", "Read Only · never", "Permissions unknown · Approval mode unknown"]) {
-      expect(read(line(permissions), none), permissions).toBeUndefined();
-      expect(judgeAgentLaunch({ mode: "workspace", selection: { model: "m-sol", effort: "low" } }, read(line(permissions), options)), permissions)
+      expect(await read(line(permissions), none), permissions).toBeUndefined();
+      expect(judgeAgentLaunch({ mode: "workspace", selection: { model: "m-sol", effort: "low" } }, await read(line(permissions), options)), permissions)
         .toEqual({ state: "unverified", field: "mode" });
     }
     // 폭이 좁아 칸이 넘어가거나 잘렸다(실측 52·44·36칸 모양).
     for (const status of [["  M-6.1-Sol low · Read Only · Ask for", "  approval · /private/tmp/"], ["  M-6.1-Sol low · Full Access ·", "  never · /private/tmp/"],
       ["  M-6.1-Sol low · Full Access · never"], ["  M-6.1-Sol low · Read Only · Ask for approv…"], ["  M-6.1-Sol low · Full Acc…"]]) {
-      expect(read(under(...status), none), status[0]).toBeUndefined();
+      expect(await read(under(...status), none), status[0]).toBeUndefined();
     }
     // 폴더 이름이 권한처럼 생겨 다음 줄로 넘어왔다 — 선 바로 밑 줄만 권한이다.
     const spoof = under("  M-6.1-Sol low · Read Only · Ask for approval · /w/a", "  M-6.1-Sol low · Full Access · never · b");
-    expect(read(spoof, none)).toEqual({ mode: "readOnly" });
-    expect(judgeAgentLaunch({ mode: "fullAccess", selection: { model: "m-sol", effort: "low" } }, read(spoof, options)).state).not.toBe("verified");
+    expect(await read(spoof, none)).toEqual({ mode: "readOnly" });
+    expect(judgeAgentLaunch({ mode: "fullAccess", selection: { model: "m-sol", effort: "low" } }, await read(spoof, options)).state).not.toBe("verified");
     // 신뢰 창 — 상태줄이 없다.
-    expect(read(screen("  Folder access", "  /w/repo", "  Trust this folder? Codex can read, edit, and run files here, subject to your", "› 1. Trust and continue",
-      "  2. Back to Agent Command Center", "  enter continue · esc back · ⌃c quit"), none)).toBeUndefined();
+    expect(await read({ cols: 80, rows: 24, output: ["  Folder access", "  /w/repo", "  Trust this folder? Codex can read, edit, and run files here, subject to your", "› 1. Trust and continue",
+      "  2. Back to Agent Command Center", "  enter continue · esc back · ⌃c quit"].join("\r\n") }, none)).toBeUndefined();
   });
 
-  it("Claude — 권한 줄 네 가지를 권한 id 로 · auto(목록 밖)는 칸 없음 · 줄이 없으면 undefined", async () => {
+  it("Codex — 본문의 같은 글은 권한도 모델도 아니다(검토1 P0 2 · P1 5) · 진짜 상태줄이 없거나 잘렸으면 읽지 못한 것이다", async () => {
+    const none = { modes: [], models: [] };
+    const options = ready(codexOptionsFrom([{ id: "m-sol", model: "m-sol", displayName: "M-6.1-Sol", supportedReasoningEfforts: [{ reasoningEffort: "low" }] }], null));
+    const read = readOn("codex");
+    const fake = "  M-6.1-Sol low · Read Only · Ask for approval · /old";
+    for (const cols of [80, 60]) {
+      const body = ["─".repeat(cols), fake, "─".repeat(cols)];
+      expect(await read(codexScreen([], { cols, body }), options), String(cols)).toBeUndefined();
+      expect(await read(codexScreen(["  M-6.1-Sol default · Permissions unknown · /w"], { cols, body }), options), String(cols)).toBeUndefined();
+      expect(await read(codexScreen(["  M-6.1-Sol low · Full Access · never · /w"], { cols, body }), none), String(cols)).toEqual({ mode: "fullAccess" });
+    }
+    // 36칸 — 승인 뒤 구분점이 다음 줄로 넘어갔다.
+    const narrow = codexScreen(["  M-6.1-Sol low · Full Access · never", "  · /private/tmp/w"], { cols: 38, body: ["─".repeat(38), "  M-6.1-Sol low · Read Only · Ask for approval · /old"], footer: "  ← for agents" });
+    expect(await read(narrow, none)).toBeUndefined();
+    // 사용자가 꾸민 상태줄에 모델이 없다 — 본문에 고른 모델이 적혀 있어도 모델을 확인한 것이 아니다.
+    expect(await read(codexScreen(["  42% left"], { body: ["  M-6.1-Sol low · example"] }), options)).toBeUndefined();
+    // 입력칸이 아직 없다(커서가 칸 밖).
+    expect(await read({ cols: 80, rows: 24, output: ["─".repeat(80), fake].join("\r\n") }, options)).toBeUndefined();
+  });
+
+  it("Claude — 권한 줄 네 가지를 권한 id 로 · auto(목록 밖)는 칸 없음 · 줄이 없거나 본문에만 있으면 undefined", async () => {
     const w = world("ok");
     const options = await queryAgentOptions(AGENT_LAUNCH_ADAPTERS["claude-code"], w.program("claude-code"), w.run());
     const modes = options.state === "unsupported" ? options.modes : [];
-    const read = AGENT_LAUNCH_ADAPTERS["claude-code"].readActual!;
-    const at = (line: string) => read(screen("❯ Try \"fix lint errors\"", "  codelive · Opus ctx - me", line), { modes, models: [] });
-    expect(at("  ⏸ plan mode on (shift+tab to cycle)")).toEqual({ mode: "plan" });
-    expect(at("  ⏵⏵ accept edits on (shift+tab to cycle)")).toEqual({ mode: "acceptEdits" });
-    expect(at("  ⏸ manual mode on")).toEqual({ mode: "manual" });
-    expect(at("  ⏵⏵ bypass permissions on (shift+tab to cycle)")).toEqual({ mode: "bypassPermissions" });
-    expect(at("  ⏵⏵ auto mode on (shift+tab to cycle)")).toEqual({});
-    expect(read(screen("❯ Try"), { modes, models: [] })).toBeUndefined();
+    const read = readOn("claude-code");
+    const at = (line: string, history: Record<number, string> = {}) => read({ cols: 80, rows: 24, output: claudeIdle(line, history) }, { modes, models: [] });
+    expect(await at("  ⏸ plan mode on (shift+tab to cycle)")).toEqual({ mode: "plan" });
+    expect(await at("  ⏵⏵ accept edits on (shift+tab to cycle)")).toEqual({ mode: "acceptEdits" });
+    expect(await at("  ⏸ manual mode on")).toEqual({ mode: "manual" });
+    expect(await at("  ⏵⏵ bypass permissions on (shift+tab to cycle)")).toEqual({ mode: "bypassPermissions" });
+    expect(await at("  ⏵⏵ auto mode on (shift+tab to cycle)")).toEqual({});
+    expect(await at("")).toBeUndefined();
+    expect(await at("", { 3: "  ⏸ plan mode on (shift+tab to cycle)" })).toBeUndefined();
   });
 });
 

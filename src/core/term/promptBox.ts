@@ -121,6 +121,24 @@ export function fullScreenPromptState(screen: PromptScreen, cols: number, rows: 
  * bare = 하단만으로는 입력란인지 모르는 Codex 화면({@link InputSight.bare}) — 일반 판정은 이것을 판정 불가로 본다.
  */
 export function fullScreenBox(screen: PromptScreen, cols: number, rows: number): (InputBox & { state: "blank" | "draft"; tool: Tool; bare?: true }) | undefined {
+  const frame = fullScreenFrame(screen, cols, rows);
+  if (frame === undefined) return undefined;
+  const { top, bottom, tool } = frame;
+  const { cursor } = screen;
+  const footer = tool === "claude" ? (claudeFooter(screen, bottom + 1, rows) ? "idle" : undefined) : codexFooter(screen, bottom + 1, rows);
+  if (footer === undefined) return undefined;
+  const blank = bottom === top + 2 && cursor?.row === top + 1 && cursor.col === 2 && blankShape(screen, top + 1, tool);
+  // 글이 든 뒤의 하단(Codex 단축키 안내가 사라짐)인데 입력란이 비어 보이면 서로 어긋난다.
+  if (footer !== "idle" && blank) return undefined;
+  if (footer === "bare" && listAbove(screen, top)) return undefined;
+  return { ...frame, state: blank ? "blank" : "draft", ...(footer === "bare" ? { bare: true as const } : {}) };
+}
+
+/**
+ * 대체 화면 입력란의 자리와 도구 — 커서를 감싼 위아래 선 · 첫 줄의 화살표 · 메뉴·선택 표지 없음까지. ★하단은 보지 않는다: 좁은 폭에서는 하단 안내가 잘려
+ * 빈칸인지는 모르지만(위 판정은 그때 판정 불가) 칸의 자리와 그 바로 아래 상태줄은 안다(12-22 실측 Codex 0.178.0 — 52칸 «← for agents    ⚠ 2 warnings»).
+ */
+export function fullScreenFrame(screen: PromptScreen, cols: number, rows: number): (InputBox & { tool: Tool }) | undefined {
   const { lines, cursor } = screen;
   const line = (row: number): string => lines[row] ?? "";
   if (cursor === undefined || cursor.row < 0 || cursor.row >= rows) return undefined;
@@ -146,13 +164,7 @@ export function fullScreenBox(screen: PromptScreen, cols: number, rows: number):
     if (hidden(screen, row)) return undefined;
   }
   if (tool === "claude" && mentionList(screen, top)) return undefined;
-  const footer = tool === "claude" ? (claudeFooter(screen, bottom + 1, rows) ? "idle" : undefined) : codexFooter(screen, bottom + 1, rows);
-  if (footer === undefined) return undefined;
-  const blank = bottom === top + 2 && cursor.row === top + 1 && cursor.col === 2 && blankShape(screen, top + 1, tool);
-  // 글이 든 뒤의 하단(Codex 단축키 안내가 사라짐)인데 입력란이 비어 보이면 서로 어긋난다.
-  if (footer !== "idle" && blank) return undefined;
-  if (footer === "bare" && listAbove(screen, top)) return undefined;
-  return { top, bottom, start: 2, tool, state: blank ? "blank" : "draft", ...(footer === "bare" ? { bare: true as const } : {}) };
+  return { top, bottom, start: 2, tool };
 }
 
 /** Codex 완성 목록(`/`·`@`·`$`)이 떠 있을 수 있나 — 목록은 위 선 바로 위에 붙어 그려지고, 없으면 그 줄은 늘 비어 있다(12-22 실측 0.178.0). */
