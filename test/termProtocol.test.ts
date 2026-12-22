@@ -1,5 +1,5 @@
 import { isEndedRecord, isInputRequest, isWorkerRequest, LineDecoder, listedSessions, parseClientMessage, sameOwner, stampDeadline, TermProtocolError } from "../src/core/term/protocol";
-import { listing } from "../src/core/term/remoteSessions";
+import { listing, uploadSessions } from "../src/core/term/remoteSessions";
 
 describe("term line protocol", () => {
   it("splits lines across chunks without breaking a multi-byte character", () => {
@@ -55,7 +55,7 @@ describe("term line protocol", () => {
     }
   });
 
-  it("ls 의 agentState(term 우편함 01) — 아는 값은 그대로, 구 holder(칸 없음)·모르는 값은 «상태 모름» · 원격 목록에는 싣지 않는다", () => {
+  it("ls 의 agentState(term 우편함 01) — 아는 값은 그대로, 구 holder(칸 없음)·모르는 값은 «상태 모름» · 원격 목록에는 서버가 안다고 알렸을 때만 싣는다(sessionStateV1)", () => {
     const row = { name: "s", pid: 1, cwd: "/tmp", cols: 80, rows: 24, clients: 0, command: null, instance: "i-1", kind: "user" };
     const states = ["working", "blocked", "done", "idle", "error", "unknown"] as const;
     for (const agentState of states) {
@@ -66,7 +66,8 @@ describe("term line protocol", () => {
       expect(listedSessions({ sessions: [{ ...row, agentState: bad }] })[0]?.agentState, JSON.stringify(bad)).toBe("unknown");
     }
     const wire = listing(listedSessions({ sessions: [{ ...row, agentState: "blocked" }] }), undefined, undefined).sessions;
-    expect(wire).toEqual([{ name: "s", cols: 80, rows: 24, instance: "i-1", kind: "user" }]);
+    expect(uploadSessions(wire, false, true, true)).toEqual([{ name: "s", cols: 80, rows: 24, instance: "i-1", kind: "user" }]);
+    expect(uploadSessions(wire, false, true, true, true)).toEqual([{ name: "s", cols: 80, rows: 24, instance: "i-1", kind: "user", agentState: "blocked" }]);
   });
 
   it("ls 의 parentInstance(웹 목록 들여쓰기) — UUID 만 그대로, 틀린 값은 그 칸만 빼고 줄은 남긴다", () => {

@@ -201,7 +201,7 @@ interface Lease {
 class Holder {
   private readonly sessions = new Map<string, TermSession>();
   private readonly connections = new Set<HolderConnection>();
-  /** watch-sessions 를 건 연결 — 세션 목록 변화(생김·끝·label)를 알린다. */
+  /** watch-sessions 를 건 연결 — 세션 목록 변화(생김·끝·label·앱 상태)를 알린다. */
   private readonly listWatchers = new Set<HolderConnection>();
   private readonly server: Server;
   private nextConnection = 1;
@@ -1342,6 +1342,7 @@ class Holder {
     session.owner = owner;
     // 묶인 세션의 우편 건수가 바뀌면 목록 구독자(웹 다리)에 알린다 — 출력이 없어도 웹 건수가 따라간다(05c).
     if (owner !== undefined) session.onMailChange = () => this.notifySessions();
+    session.onStateChange = () => this.notifySessions();
     session.onWake = () => {
       this.wake.look(session);
       this.autoClose.look(session);

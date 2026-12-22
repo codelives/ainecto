@@ -1,5 +1,6 @@
 import { bridgeKind } from "../pc/bridgeKind";
 import type { EndedRecord, ListedSession } from "./protocol";
+import type { AgentState } from "./programStatus";
 import type { TermAgentTool } from "./termRules";
 
 /**
@@ -41,6 +42,11 @@ export interface WireSession {
    * ★서버에 올릴 때는 {@link uploadSessions} 가 sessionParentV1 을 쓸 때만, 총괄 줄도 같은 목록에 갈 때만 남긴다.
    */
   parentInstance?: string;
+  /**
+   * 앱 상태(웹 목록의 상태 표시 · api sessions[].agentState) — 아는 값만(«상태 모름»은 칸 없음). ★상태 값 하나뿐이다 — 앱이 쓴 글(msg·title)은 싣지 않는다.
+   * ★서버에 올릴 때는 {@link uploadSessions} 가 sessionStateV1 을 쓸 때만 남긴다.
+   */
+  agentState?: Exclude<AgentState, "unknown">;
 }
 
 /** 서버 장부에 올리는 끝 기록(api ENDED_ITEM) — command 는 PC 안 판정용이라 싣지 않는다. */
@@ -136,6 +142,7 @@ function wireSessions(listed: readonly ListedSession[]): WireSession[] {
       ...(session.owner !== undefined && session.mailPending !== undefined ? { mailPending: session.mailPending } : {}),
       ...(session.tool ? { tool: session.tool } : {}),
       ...(session.parentInstance !== undefined ? { parentInstance: session.parentInstance } : {}),
+      ...(session.agentState !== "unknown" ? { agentState: session.agentState } : {}),
     }));
 }
 
@@ -144,9 +151,10 @@ function wireSessions(listed: readonly ListedSession[]): WireSession[] {
  * 그러면 묶인 줄마다 mailPending 을 싣고(값을 모르는 묶인 줄은 통째로 뺀다), 아니면 어느 줄에도 싣지 않는다(open·구 서버·opt-in 없는 갱신).
  * rows = 이 링크에 sessionRowV1 을 쓴다고 알린다 — 그때만 tool 을 남긴다(open·구 서버에는 없다).
  * parents = 이 링크의 서버가 sessionParentV1 을 안다 — 그때만, 다른 거르기를 모두 지난 같은 소유 범위·프로젝트의 두 줄 사이에만 parentInstance 를 남긴다.
+ * states = 이 링크의 서버가 sessionStateV1 을 안다 — 그때만 agentState 를 남긴다.
  */
-export function uploadSessions(sessions: readonly WireSession[], mail: boolean, rows = false, parents = false): WireSession[] {
-  const shaped = rows ? sessions : sessions.map(({ tool: _tool, ...session }) => session);
+export function uploadSessions(sessions: readonly WireSession[], mail: boolean, rows = false, parents = false, states = false): WireSession[] {
+  const shaped = sessions.map(({ tool, agentState, ...session }) => ({ ...session, ...(rows && tool ? { tool } : {}), ...(states && agentState ? { agentState } : {}) }));
   const sent = mail ? shaped.filter((session) => session.bound === undefined || session.mailPending !== undefined)
     : shaped.map(({ mailPending: _mailPending, ...session }) => session);
   return sent.map(({ parentInstance, ...session }) => {

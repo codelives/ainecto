@@ -218,6 +218,8 @@ export class TermSession {
   owner: SessionOwner | undefined;
   /** 우편함의 보이는 상태가 바뀌었다(05c) — holder 가 목록 구독자에게 알린다(웹 건수). 화면 구독자는 이 세션이 따로 깨운다. */
   onMailChange: (() => void) | undefined;
+  /** 앱 상태(집계 — {@link SessionInfo.agentState})가 바뀌었다 — holder 가 목록 구독자에게 알린다(웹 목록의 상태 표시). */
+  onStateChange: (() => void) | undefined;
   /** 끝난 작업자를 저절로 닫지 않는다(`term new --keep-open` · `term keep-open`) — 후속 일을 받아도 그대로다. */
   keepOpen = false;
   /** 자동 안내를 다시 볼 까닭이 생겼다(우편·화면·상태·입력·붙음·크기) — holder 가 mailWake·autoClose 에 잇는다. */
@@ -963,12 +965,14 @@ export class TermSession {
   private observeBoundary(event: BoundaryEvent): void {
     const revision = this.status.revision();
     const hadRoot = this.status.rootState() !== "unknown";
+    const before = this.status.agentState();
     const reply = this.status.observe(event);
     if (reply !== undefined) {
       this.writePty(reply, false);
     }
-    if (this.status.revision() === revision || !this.mailbox.accepting) return;
     const state = this.status.agentState();
+    if (state !== before) this.onStateChange?.();
+    if (this.status.revision() === revision || !this.mailbox.accepting) return;
     if (state === "blocked" || state === "error" || state === "unknown" || this.status.lost()) this.trouble += 1;
     if (this.status.rootState() === "unknown") {
       this.identity = undefined;

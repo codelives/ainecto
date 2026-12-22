@@ -153,6 +153,33 @@ describe("ainecto term — 여러 세션용 데몬 op", () => {
     }
   }, LONG);
 
+  it("watch-sessions — 앱 상태(OSC 7501 집계)가 바뀌면 «sessions» 이벤트 · 같은 상태를 다시 보고하거나 글만 나오면 없음", async () => {
+    await ok("term", "new", "app", "--", "/bin/sh", "-c", 'while read s; do printf "\\033]7501;state=$s\\007said-$s\\n"; done');
+    const client = await rawClient();
+    let count = 0;
+    client.onEvent((event) => { if (event.event === "sessions") count += 1; });
+    const report = async (line: string) => {
+      await termRequest(termPaths(rig.home), { op: "send", name: "app", text: `${line}\r`, paste: false }, { start: false });
+      await until(async () => (await termRequest(termPaths(rig.home), { op: "read", name: "app", scrollback: true }, { start: false }) as { data: { lines: string[] } })
+        .data.lines.some((text) => text.includes(`said-${line}`)), `said ${line}`);
+    };
+    try {
+      await client.request({ op: "watch-sessions" });
+      await report("working");
+      await until(() => count === 1, "event on working");
+      await report("working:id=child");
+      await report("blocked:id=child");
+      await until(() => count === 2, "event on a child's block");
+      await report("blocked");
+      await report("idle:id=other");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(count).toBe(2);
+      expect((await sessions()).find((s) => s.name === "app")).toMatchObject({ agentState: "blocked" });
+    } finally {
+      client.close();
+    }
+  }, LONG);
+
   it("인스턴스 id(§14-6 4) — read·ls·new 가 같은 세션 객체의 값을 싣는다 · 같은 이름으로 다시 만들면 새 값 · 옛 값으로 겨눈 send·key·set-size·label·kill 은 SESSION_REPLACED(적용 안 함) · 값 없이 부르면 이름만", async () => {
     const paths = termPaths(rig.home);
     await ok("term", "new", "work", "--", "cat");

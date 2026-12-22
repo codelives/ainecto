@@ -111,7 +111,7 @@ describe("원격 다리 — 순수 함수", () => {
       { name: "web", pid: 3, clients: 1, cols: 80, rows: 24, cwd: "/", command: ["npm", "start"], agentState: "unknown" },
     ], undefined, "srv#u1");
     expect(got.sessions).toEqual([
-      { name: "api", label: "백엔드", project: PROJECT, cols: 100, rows: 30, lastOutputAt: "2026-11-17T00:00:00Z", instance, kind: "user" },
+      { name: "api", label: "백엔드", project: PROJECT, cols: 100, rows: 30, lastOutputAt: "2026-11-17T00:00:00Z", instance, kind: "user", agentState: "blocked" },
       { name: "web", cols: 80, rows: 24, kind: "user" },
     ]);
     expect(got.bridges).toEqual(["ainecto-pc"]);
@@ -151,6 +151,18 @@ describe("원격 다리 — 순수 함수", () => {
     expect(parentOf([{ ...lead, project: "p1" }, worker]), "프로젝트 다름").toBeUndefined();
     expect(parentOf([{ ...lead, owner, mailPending: 0 }, worker], true), "소유 범위 다름").toBeUndefined();
     expect(parentOf([{ ...lead, owner }, { ...worker, owner, mailPending: 0 }], true), "우편 수를 몰라 빠진 총괄").toBeUndefined();
+  });
+
+  it("앱 상태(sessionStateV1) — 서버가 알 때만 줄에 상태 값 하나 · «상태 모름»은 칸 없음 · 다른 칸(tool)과 따로 거른다", () => {
+    const row = { pid: 1, clients: 0, cols: 80, rows: 24, cwd: "/", command: null, kind: "user" as const };
+    const got = listing([...(["idle", "working", "done", "blocked", "error", "unknown"] as const).map((agentState) => ({ ...row, name: agentState, agentState })),
+      { ...row, name: "tool", agentState: "working", tool: "claude" }], undefined, "srv#u1").sessions;
+    const states = (rows: ReturnType<typeof uploadSessions>) => Object.fromEntries(rows.map((session) => [session.name, session.agentState]));
+    expect(states(uploadSessions(got, false, false, false, true)))
+      .toEqual({ idle: "idle", working: "working", done: "done", blocked: "blocked", error: "error", unknown: undefined, tool: "working" });
+    expect(uploadSessions(got, false, false, false, true).find((session) => session.name === "unknown")).not.toHaveProperty("agentState");
+    expect(uploadSessions(got, false, false, false, true).some((session) => "tool" in session)).toBe(false);
+    expect(uploadSessions(got, false, true).some((session) => "agentState" in session), "sessionStateV1 을 모르는 서버").toBe(false);
   });
 
   it("올릴 끝 기록 — 이 수신처가 목록으로 받은 user 것만 서버 모양으로(command·to 는 싣지 않음) · 다른 수신처 것은 싣지도 지우지도 않음 · PC 연결 세션·아무도 못 본 세션의 끝은 올리지 않고 지운다 · 수신처를 모르면 아무것도 안 다룬다", () => {
@@ -811,6 +823,51 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     const rows = Object.fromEntries(fake.listed.map((row) => [row.name, row]));
     expect(rows.c).toMatchObject({ tool: "claude" });
     expect(rows.t).not.toHaveProperty("tool");
+    run.stop.abort();
+    await run.done;
+    expectLogPairs();
+  }, LONG);
+
+  it("앱 상태(웹 목록 상태 표시) — 모르는 서버(구 API)에는 칸 없음 · open 은 옛 모양 · sessionStateV1 을 알린 서버에는 바뀌는 대로 올라간다 · 앱이 쓴 글은 안 간다 · 몰린 변화는 묶는다", async () => {
+    // 한 줄 받을 때마다 그 상태를 보고하는 앱(글 msg 도 함께 — 서버에 가면 안 된다).
+    const secret = Buffer.from("approve Write: secret").toString("base64");
+    await ok("term", "new", "a", "--", "/bin/sh", "-c", `while read s; do printf "\\033]7501;state=$s:msg=${secret}\\007"; done`);
+    const report = (line: string) => termRequest(termPaths(rig.home), { op: "send", name: "a", text: `${line}\r`, paste: false }, { start: false });
+    const listedState = () => fake.listed.find((row) => row.name === "a")?.agentState;
+    await report("working");
+    await until(async () => ((await json("term", "ls")).data as { sessions: Array<{ agentState?: string }> }).sessions[0]?.agentState === "working", "working in ls");
+
+    let run = start();
+    await until(() => fake.listedNames().includes("a"), "listed on an old server");
+    await sleep(500);
+    expect(fake.calls.flatMap((call) => (call.body.sessions ?? []) as object[]).every((row) => !("agentState" in row))).toBe(true);
+    run.stop.abort();
+    await run.done;
+
+    fake.calls.length = 0;
+    fake.features = ["sessionStateV1"];
+    run = start();
+    await until(() => listedState() === "working", "state in sessions");
+    expect(fake.calls.find((call) => call.op === "open")?.body.sessions).toEqual([expect.not.objectContaining({ agentState: expect.anything() })]);
+    for (const state of ["blocked", "done", "idle", "error"]) {
+      await report(state);
+      await until(() => listedState() === state, `${state} listed`);
+    }
+    await report("clear");
+    await until(() => fake.listed.some((row) => row.name === "a" && !("agentState" in row)), "cleared");
+    expect(JSON.stringify(fake.calls)).not.toContain(secret);
+
+    // 한꺼번에 몰린 변화 200번 — 목록을 그만큼 묻지 않고 마지막 상태에 닿는다.
+    const flips = "\\033]7501;state=working\\007\\033]7501;state=done\\007".repeat(100);
+    await ok("term", "new", "burst", "--", "/bin/sh", "-c", `read go; printf "${flips}"; sleep 600`);
+    await until(() => fake.listedNames().includes("burst"), "burst listed");
+    const asked = () => readFileSync(termPaths(rig.home).log, "utf8").split("\n").filter((line) => line.includes('"op":"ls"')).length;
+    const before = asked();
+    await termRequest(termPaths(rig.home), { op: "send", name: "burst", text: "go\r", paste: false }, { start: false });
+    await until(() => fake.listed.find((row) => row.name === "burst")?.agentState === "done", "burst settled");
+    await sleep(500);
+    expect(fake.listed.find((row) => row.name === "burst")?.agentState).toBe("done");
+    expect(asked() - before).toBeLessThan(15);
     run.stop.abort();
     await run.done;
     expectLogPairs();

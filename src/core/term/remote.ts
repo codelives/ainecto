@@ -271,6 +271,8 @@ interface Link extends ViewerLink {
   sessionRowV1: boolean;
   /** 서버가 open 답 features 로 작업자의 총괄(sessionParentV1 — 목록 줄의 parentInstance 칸)을 안다고 알렸나. 옛 서버면 false. */
   sessionParentV1: boolean;
+  /** 서버가 open 답 features 로 앱 상태(sessionStateV1 — 목록 줄의 agentState 칸)를 안다고 알렸나. 옛 서버면 false. */
+  sessionStateV1: boolean;
   /** 서버가 open 답 features 로 웹 총괄 생성(termRulesV1 — 목록의 termRulesV1 칸·create-main)을 안다고 알렸나. 옛 서버면 false. */
   termRulesV1: boolean;
   /** 서버가 open 답 features 로 기본 Agent 고급 설정(agentLaunchV1 — 목록의 광고 칸·agentOptions·agentCreate)을 안다고 알렸나. 옛 서버면 false. */
@@ -430,8 +432,11 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
      * ★끝 기록은 서버 2xx 뒤에만 책에서 지운다 — 실패·끊김이면 책 그대로, 다음 poll·알림 때 다시 싣는다.
      */
     let syncing: Promise<void> = Promise.resolve();
+    /** 목록 바뀜 알림으로 줄 세운 올리기가 아직 시작하지 않았다 — 그 사이의 알림은 그 하나가 함께 본다(앱 상태는 출력이 정하므로 한꺼번에 몰릴 수 있다). */
+    let listChangeQueued = false;
     const syncList = (): Promise<void> => {
       syncing = syncing.then(async () => {
+        listChangeQueued = false;
         if (ending || remote !== "on") return;
         // ★이 목록은 물은 때의 링크·범위(계정)의 것이다 — 답을 기다리는 사이 다시 열렸으면(계정 B 등) 아래에서 버린다(검토 P0-1).
         const asked = link;
@@ -465,7 +470,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         const mail = mailOn();
         // 세션 줄 확장 — 서버가 알렸고 지금 holder 가 줄마다 tool 칸을 줄 때만(옛 holder 면 칸도 사용 의사도 없다).
         const rows = link.sessionRowV1 && current.tools;
-        const sessions = uploadSessions(current.sessions, mail, rows, link.sessionParentV1 && !parentsRefused);
+        const sessions = uploadSessions(current.sessions, mail, rows, link.sessionParentV1 && !parentsRefused, link.sessionStateV1);
         // 옛 holder 세대 안내 — 서버가 알렸을 때만 싣는다(구 서버가 모르는 칸으로 거절하지 않게).
         const outdated = link.holderOutdatedV1 && holderGen ? holderGen : undefined;
         // 웹 총괄 생성 — 세션이 0개여도 싣는다(우편·제출·줄 확장과 독립).
@@ -551,7 +556,9 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
       listWatch = opened;
       let accepted = false;
       opened.onEvent((event) => {
-        if (event.event === "sessions") void syncList();
+        if (event.event !== "sessions" || listChangeQueued) return;
+        listChangeQueued = true;
+        void syncList();
       });
       opened.onClose(() => {
         if (!accepted || ending || listWatch !== opened) return;
@@ -573,7 +580,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
     };
     await watchSessions();
     // 서버가 기능을 알렸으면 곧바로 한 번 견준다 — 사용 의사를 다음 poll 까지 미루지 않는다(설계 «7 연동 순서» 3).
-    if (link.submitV1 || link.mailV1 || link.sessionRowV1 || link.sessionParentV1 || access.scope) void syncList();
+    if (link.submitV1 || link.mailV1 || link.sessionRowV1 || link.sessionParentV1 || link.sessionStateV1 || access.scope) void syncList();
 
     /** 그 채널의 화면 루프를 모두 멈춘다. */
     const stopViewers = (channelId: string): void => {
@@ -837,7 +844,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
             channelsDropped: dropped.length });
           deps.print("AiNecto lost the remote terminal (it may have restarted); opened it again.");
           await bindOwner(link);
-          if (link.submitV1 || link.mailV1 || link.sessionRowV1 || link.sessionParentV1 || access.scope) void syncList();
+          if (link.submitV1 || link.mailV1 || link.sessionRowV1 || link.sessionParentV1 || link.sessionStateV1 || access.scope) void syncList();
           continue;
         }
         if (!(error instanceof PcCallError) || !error.retryable) {
@@ -978,7 +985,7 @@ async function openLink(deps: BridgeDeps, access: TermAccess, generation: number
   const known = serverFeatures(opened.features);
   return { linkId: opened.linkId, generation, ...limits, submitV1: known.includes("submitV1"), mailV1: known.includes("mailV1"),
     holderOutdatedV1: known.includes("holderOutdatedV1"), sessionRowV1: known.includes("sessionRowV1"),
-    sessionParentV1: known.includes("sessionParentV1"), termRulesV1: known.includes("termRulesV1"),
+    sessionParentV1: known.includes("sessionParentV1"), sessionStateV1: known.includes("sessionStateV1"), termRulesV1: known.includes("termRulesV1"),
     agentLaunchV1: known.includes("agentLaunchV1"),
     principal: opened.principal };
 }

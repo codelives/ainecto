@@ -318,7 +318,7 @@ export type TermEvent =
   | { event: "out"; d: string }
   /** watch — 화면이 바뀌었다(다음 read 전까지 한 번만 온다). */
   | { event: "changed" }
-  /** watch-sessions — 세션 목록이 바뀌었다(생김·끝·label). 무엇이 바뀌었는지는 ls 로 본다. */
+  /** watch-sessions — 세션 목록이 바뀌었다(생김·끝·label·앱 상태). 무엇이 바뀌었는지는 ls 로 본다. */
   | { event: "sessions" }
   /** 세션이 끝났다. reset = 사용자 터미널에 남은 모드를 되돌리는 글자(base64). */
   | { event: "exit"; exitCode: number; signal: number; reset: string };
@@ -557,7 +557,7 @@ export interface ListedSession {
   instance?: string;
   /** 만들 때 받은 종류 — 없이 만들었거나 옛 데몬이면 칸 없음(pcSession.bridgeKind). */
   kind?: SessionKind;
-  /** 앱 상태(OSC 7501 — programStatus.ts). 구 holder(칸 없음)·모르는 값은 "unknown". ★원격 목록(remoteSessions.wireSessions)에는 싣지 않는다. */
+  /** 앱 상태(OSC 7501 — programStatus.ts). 구 holder(칸 없음)·모르는 값은 "unknown". 원격 목록에는 sessionStateV1 을 쓸 때만, 아는 값만 싣는다. */
   agentState: AgentState;
   /** 묶인 세션의 소유자(05a) — 그 주체의 다리 범위·로컬 범위의 ls 에만 있다. 원격 목록에는 bound 표시로만 싣는다. */
   owner?: SessionOwner;
