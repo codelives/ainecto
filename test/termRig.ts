@@ -47,16 +47,20 @@ export function useTermRig(): void {
   });
 
   afterEach(async () => {
-    // 바깥과 holder 둘 다 — holder 가 남으면 세션(PTY)이 시험 HOME 을 붙잡는다.
-    for (const pid of [...daemonPids(), ...holderPids()]) {
-      // 목록을 읽은 뒤 스스로 끝난 프로세스는 ESRCH — 이미 없는 것이니 넘긴다(아래 until 이 «다 없음»을 다시 본다).
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    // 표지가 든 프로세스 전부 — 바깥·holder 에 더해 세션 안의 시험 자식(원격 다리 bridgeAt 등)까지. 다리는 holder 가 죽은 뒤 바깥을 다시 띄울 수 있어
+    // (그렇게 남은 바깥이 지워진 HOME 에서 돌았다) 다 없어질 때까지 매번 다시 찾아 죽인다. holder 가 남으면 세션(PTY)이 시험 HOME 을 붙잡는다.
+    await until(() => {
+      const left = markedPids("");
+      for (const pid of left) {
+        // 목록을 읽은 뒤 스스로 끝난 프로세스는 ESRCH — 이미 없는 것이니 넘긴다(다음 회차가 «다 없음»을 다시 본다).
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
       }
-    }
-    await until(() => daemonPids().length + holderPids().length === 0, "daemons gone");
+      return left.length === 0;
+    }, "test processes gone");
     await rm(rig.home, { recursive: true, force: true });
   });
 }
