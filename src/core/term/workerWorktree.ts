@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { cp, lstat, mkdir, readFile, realpath, rmdir, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, createReadStream } from "node:fs";
+import { cp, lstat, mkdir, readdir, readFile, readlink, realpath, rmdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isNodeError, PRIVATE_DIR_MODE } from "../fs/privateFiles";
 import { AGENT_STOP_WAIT_MS } from "../agent/limits";
-import { killTree, processesInFolder, spawnCapture } from "../os/launch";
+import { killTree, processesInFolder, spawnCapture, spawnPiped } from "../os/launch";
 import { errorMessage, TermError } from "./errors";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 import type { ListedSession } from "./protocol";
@@ -15,7 +15,7 @@ import { grantTrust, revokeTrust, type TrustNote } from "./workerTrust";
  * 작업 세션의 새 작업 폴더(git worktree) — 만들기·되돌리기·지우기 한 곳(설계 _workspace/design/ainecto-term-worker-worktree-design.md · 동작은 오르카 v1.4.312).
  * CLI 안에서 돈다 — 큰 저장소의 checkout 은 holder 의 응답 기한보다 길 수 있다. holder 는 가지 이름만 받아 `mail status` 에 보인다.
  * ★사용자의 체크아웃(파일·stash·지금 가지)은 읽기만 한다. gc·prune 을 부르지 않고, 강제로 지우지 않는다 — 방금 만든 것을 되돌릴 때도 `worktree rm` 과 같은
- *   확인을 거치고, 모르면 남기고 알린다.
+ *   확인을 거친다. 지우는 것은 «우리가 만들었고 다른 곳에 그대로 있는 것»뿐이다 — 모르면 남기고 다음에 칠 명령을 알린다.
  */
 export interface WorkerWorktree {
   folder: string;
@@ -32,7 +32,7 @@ export interface WorkerWorktree {
 const MARKER = "ainecto.json";
 interface Marker {
   branch: string;
-  /** 가지를 만든 기록(reflog)에 남긴 표시 — 가지의 이름을 바꾸면 따라가고, 같은 이름으로 다시 만든 가지에는 없다. */
+  /** 가지를 만든 기록(reflog)에 남긴 표시 — 같은 이름으로 다시 만든 가지에는 없다. 이름 바꾸기와 복사는 기록째 옮겨 가 표시도 따라간다. */
   id: string;
   base: string;
   /** 가지를 딴 체크아웃 — 복사해 준 파일의 원본이 여기 있다. */
@@ -48,11 +48,13 @@ interface GitResult {
   err: string;
 }
 
-/** git 한 번. 부른 셸의 GIT_*(훅 안의 GIT_DIR·GIT_INDEX_FILE 등)는 빼서 cwd 의 저장소만 보게 하고, 자격 증명을 묻느라 멈추지 않게 한다. */
-function git(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<GitResult> {
+/** git 한 번(input = 표준 입력). 부른 셸의 GIT_*(훅 안의 GIT_DIR·GIT_INDEX_FILE 등)는 빼서 cwd 의 저장소만 보게 하고, 자격 증명을 묻느라 멈추지 않게 한다. */
+function git(cwd: string, args: readonly string[], signal?: AbortSignal, input?: string): Promise<GitResult> {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
   return new Promise((done, reject) => {
-    const child = spawnCapture(["git", "-c", "core.fsmonitor=false", ...args], { cwd, env: { ...env, GIT_TERMINAL_PROMPT: "0" } });
+    const child = (input === undefined ? spawnCapture : spawnPiped)(["git", "-c", "core.fsmonitor=false", ...args], { cwd, env: { ...env, GIT_TERMINAL_PROMPT: "0" } });
+    // 다 읽기 전에 끝난 git 은 끝 코드로 안다.
+    child.stdin?.on("error", () => undefined).end(input);
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     // 훅이 띄운 손자가 출력을 쥐고 있어도 git 이 끝나는 대로 돌아오게 파이프도 닫는다.
@@ -110,6 +112,35 @@ function exists(path: string): Promise<boolean> {
   return lstat(path).then(() => true, () => false);
 }
 
+/** 없는 파일이면 undefined — 그 밖의 읽기 실패는 던진다. */
+function readIfThere(path: string): Promise<string | undefined> {
+  return readFile(path, "utf8").catch((error: unknown) => {
+    if (isNodeError(error, "ENOENT") || isNodeError(error, "ENOTDIR")) return undefined;
+    throw error;
+  });
+}
+
+/** 바이트까지 같은가(폴더는 이름과 속까지). `git diff --no-index` 는 줄바꿈 바꾸기와 clean 필터를 거쳐 달라도 같다고 할 수 있어 쓰지 않는다. */
+async function same(one: string, other: string): Promise<boolean> {
+  const [a, b] = await Promise.all([lstat(one), lstat(other)]);
+  if (a.isSymbolicLink() && b.isSymbolicLink()) return (await readlink(one)) === (await readlink(other));
+  // mode 에는 종류도 들어 있다.
+  if (a.mode !== b.mode) return false;
+  if (a.isDirectory()) {
+    const [names, others] = await Promise.all([readdir(one), readdir(other)]);
+    if (names.sort().join("\0") !== others.sort().join("\0")) return false;
+    for (const name of names) if (!(await same(join(one, name), join(other, name)))) return false;
+    return true;
+  }
+  if (!a.isFile() || a.size !== b.size) return false;
+  const [x, y] = await Promise.all([one, other].map(async (path) => {
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+    return hash.digest("hex");
+  }));
+  return x === y;
+}
+
 function within(folder: string, path: string): boolean {
   const rest = relative(folder, path);
   return rest === "" || (rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest));
@@ -117,10 +148,7 @@ function within(folder: string, path: string): boolean {
 
 /** 복사할 것과 건너뛸 것 — git 이 무시하는(추적하지 않는) 것만 복사한다. 목록이 없으면 아무것도 고르지 않는다. */
 async function planCopies(top: string, signal: AbortSignal): Promise<Pick<WorkerWorktree, "copied" | "skipped">> {
-  const text = await readFile(join(top, ".worktreeinclude"), "utf8").catch((error: unknown) => {
-    if (isNodeError(error, "ENOENT")) return "";
-    throw error;
-  });
+  const text = await readIfThere(join(top, ".worktreeinclude")) ?? "";
   const copied: string[] = [];
   const skipped: WorkerWorktree["skipped"] = [];
   for (const { path, reason } of parseWorktreeInclude(text)) {
@@ -145,17 +173,18 @@ export async function createWorktree(request: { name: string; from: string; base
     const { folder, ours, registered } = now;
     try {
       let tip = ours?.marker.base;
-      if (ours && registered && folder !== undefined) tip = await removeFolder(folder, ours, []);
+      if (ours && registered && folder !== undefined) tip = await removeFolder(folder, ours, [], true);
       // 등록하기 전에는 비어 있어야 한다 — 그 사이 무엇이 들어왔으면 rmdir 이 거절한다. git 이 스스로 치웠으면 이미 없다.
       else if (folder !== undefined) {
         await rmdir(folder).catch((error: unknown) => {
           if (!isNodeError(error, "ENOENT")) throw error;
         });
       }
-      if (ours && !(await dropBranch(ours, tip))) return ` Some of it could not be undone: the branch ${ours.marker.branch} was kept (it changed or is in use).`;
-      return "";
+      const left = ours && (await dropBranch(ours, tip)).kept;
+      return left === undefined ? "" : ` Some of it could not be undone: ${left}`;
     } catch (error) {
-      return ` Some of it could not be undone: ${errorMessage(error)} The folder ${folder}${ours ? ` and the branch ${ours.marker.branch} were` : " was"} kept.`;
+      return ` Some of it could not be undone: ${errorMessage(error)}. The folder ${folder}${ours ? ` and the branch ${ours.marker.branch} were` : " was"} kept.`
+        + (ours && !registered ? ` Look into the folder, then delete the branch with: ${deleteCommand(ours.common, ours.marker.branch)}` : "");
     }
   };
   try {
@@ -188,9 +217,7 @@ export async function createWorktree(request: { name: string; from: string; base
     const marker: Marker = { branch: slug, id: `ainecto-${randomUUID()}`, base, from: top, copied: plan.copied };
     // 옛 값이 0 = 그 사이 같은 이름의 가지가 생겼으면 실패한다.
     await gitOut(top, ["update-ref", "--create-reflog", "-m", `branch: Created from ${base} (${marker.id})`, `refs/heads/${slug}`, base, "0".repeat(base.length)], signal);
-    // 되돌릴 때 견줄 복사는 끝까지 복사한 것만이다 — 하던 중에 멈춘 조각은 사용자가 고친 것이 아니다.
-    const copied: string[] = [];
-    now.ours = { marker: { ...marker, copied }, common };
+    now.ours = { marker, common };
     const failed = await gitOut(top, ["worktree", "add", "--quiet", folder, slug], signal).then(() => undefined, (error: unknown) => ({ error }));
     // 훅만 실패해도 폴더는 등록된 채 남는다. `.git` 이 없으면 git 이 스스로 치웠거나, 같은 자리에 남아 있던 남의 옛 등록이다 — 건드리지 않는다.
     if (await exists(join(folder, ".git"))) {
@@ -202,7 +229,6 @@ export async function createWorktree(request: { name: string; from: string; base
     for (const path of plan.copied) {
       // 링크는 링크 그대로, 바탕 커밋이 이미 가진 파일은 덮지 않는다.
       await cp(join(top, path), join(folder, path), { recursive: true, force: false, errorOnExist: false, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
-      copied.push(path);
       if (signal.aborted) throw new Error("it was interrupted");
     }
     return { made: { folder, branch: slug, base, ...plan }, undo };
@@ -217,10 +243,7 @@ async function readMarker(folder: string): Promise<{ marker: Marker; path: strin
   // 아무 하위 폴더나 바깥 저장소의 폴더가 아니라 그 worktree 의 맨 위 폴더일 때만.
   if (found.code !== 0 || !top || !own || !common || (await realpath(top)) !== folder) return undefined;
   const path = join(own, MARKER);
-  const text = await readFile(path, "utf8").catch((error: unknown) => {
-    if (isNodeError(error, "ENOENT")) return undefined;
-    throw error;
-  });
+  const text = await readIfThere(path);
   return text === undefined ? undefined : { marker: JSON.parse(text) as Marker, path, common: resolve(folder, common) };
 }
 
@@ -245,8 +268,11 @@ export async function trustWorktree(tool: TermAgentTool, folder: string, branch:
   return { folder, branch, ...(note ? { trusted: note } : {}), ...(skipped !== undefined ? { untrusted: skipped } : {}) };
 }
 
-/** 폴더와 함께 사라질 것(left — 한 줄씩, 없으면 빈 배열)과, 그때 확인한 가지의 커밋(tip — 가지가 없었으면 undefined). */
-async function whatRemains(folder: string, { marker, common }: { marker: Marker; common: string }, sessions: readonly ListedSession[]):
+/**
+ * 폴더와 함께 사라질 것(left — 한 줄씩, 없으면 빈 배열)과, 폴더가 우리 가지 위에 있을 때 그 커밋(tip — 다른 가지·분리된 HEAD 면 undefined).
+ * undoing = 방금 만든 것을 되돌리는 중 — 아직 아무도 쓰기로 한 적이 없는 폴더라, 우리가 넣지 않은 무시 파일도 남의 것으로 본다.
+ */
+async function whatRemains(folder: string, { marker, common }: { marker: Marker; common: string }, sessions: readonly ListedSession[], undoing: boolean):
   Promise<{ left: string[]; tip: string | undefined }> {
   const left: string[] = [];
   for (const session of sessions) {
@@ -254,60 +280,102 @@ async function whatRemains(folder: string, { marker, common }: { marker: Marker;
   }
   const status = await gitOut(folder, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
   if (status !== "") left.push(`${status.split("\n").length} uncommitted change(s) (see: git -C "${folder}" status)`);
-  for (const path of marker.copied) {
-    if (!(await exists(join(folder, path)))) continue;
-    const same = await git(common, ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--quiet", "--", join(marker.from, path), join(folder, path)]);
-    if (same.code !== 0) left.push(`${path}, copied from ${marker.from}, is no longer the same as there`);
+  // 이 표시가 붙은 파일은 고쳐도 status 에 나오지 않고 git 도 그대로 지운다. sparse checkout 이 붙인 것은 폴더에 없다.
+  const hidden: string[] = [];
+  for (const line of (await gitOut(folder, ["ls-files", "-v", "-z"])).split("\0")) {
+    if (/^(?:S|[a-z]) /.test(line) && (await exists(join(folder, line.slice(2))))) hidden.push(line.slice(2));
   }
-  // 이 폴더의 지금 커밋과 우리가 만든 가지에서, 바탕 뒤로 생겼는데 다른 가지·태그·원격 어디에도 없는 것.
+  if (hidden.length > 0) left.push(`${hidden.length} file(s) marked skip-worktree or assume-unchanged, whose changes git does not report: ${hidden[0]} (see: git -C "${folder}" ls-files -v)`);
+  // 복사하기로 한 경로는 모두 — 복사하다 멈춘 조각도, 훅이 먼저 쓴 것도 원본과 다르면 하나뿐인 내용일 수 있다.
+  for (const path of marker.copied) {
+    if ((await exists(join(folder, path))) && !(await same(join(marker.from, path), join(folder, path)).catch(() => false))) {
+      left.push(`${path} is not the same as in ${marker.from} (keep what you need elsewhere, then delete it there)`);
+    }
+  }
+  if (undoing) {
+    const others = (await gitOut(folder, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard"])).split("\0")
+      .filter((file) => file !== "" && !marker.copied.some((path) => file === path || file.startsWith(`${path}/`)));
+    if (others.length > 0) left.push(`${others.length} file(s) that ainecto did not put there, such as ${others[0]}`);
+  }
+  // 이 폴더의 지금 커밋에서, 바탕 뒤로 생겼는데 다른 곳에 없는 것. 다른 작업 폴더의 가지는 그 폴더와 함께 지워질 것이라 세지 않는다.
   const head = await gitOut(folder, ["rev-parse", "HEAD"]);
-  const branch = await git(common, ["rev-parse", "--verify", "--quiet", `refs/heads/${marker.branch}`]);
-  const tip = branch.code === 0 ? branch.out : undefined;
-  const commits = Number(await gitOut(common, ["rev-list", "--count", head, ...(tip !== undefined ? [tip] : []), "--not", marker.base,
-    `--exclude=${marker.branch}`, "--branches", "--tags", "--remotes"]));
-  if (commits !== 0) left.push(`${commits} commit(s) of ${marker.branch} are in no other branch, tag or remote (merge or push them first)`);
+  const workers: string[] = [];
+  for (const row of await readdir(join(common, "worktrees"))) {
+    const text = await readIfThere(join(common, "worktrees", row, MARKER));
+    if (text !== undefined) workers.push((JSON.parse(text) as Marker).branch);
+  }
+  const commits = Number(await gitOut(common, ["rev-list", "--count", head, "--not", marker.base,
+    ...[marker.branch, ...workers].map((branch) => `--exclude=${branch}`), "--branches", "--tags", "--remotes"]));
+  if (commits !== 0) left.push(`${commits} commit(s) of ${marker.branch} are in no other branch, tag or remote, not counting the branches of other --worktree folders (merge or push them first)`);
   // 맨 마지막에 본다 — 위의 git 이 끝난 뒤, Windows 에서는 폴더 이름을 잠깐 바꿔 보기 때문이다. 열린 세션이 있으면 그 프로세스가 또 나올 뿐이라 보지 않는다.
   if (left.length === 0) {
     const used = await processesInFolder(folder, DAEMON_RESPONSE_TIMEOUT_MS);
     if (!used.ok) left.push(`whether a program still runs there could not be checked (${used.reason})`);
     else left.push(...used.users.map((user) => `${user} is running there`));
   }
-  return { left, tip };
+  const on = await git(folder, ["symbolic-ref", "--quiet", "HEAD"]);
+  return { left, tip: on.code === 0 && on.out === `refs/heads/${marker.branch}` ? head : undefined };
 }
 
-/** 등록된 폴더 하나를 지운다(강제 없음) — 함께 사라질 것이 있거나 확인할 수 없거나 git 이 거절하면 아무것도 지우지 않고 던진다. 답 = 확인한 가지의 커밋. */
-async function removeFolder(folder: string, ours: { marker: Marker; common: string }, sessions: readonly ListedSession[]): Promise<string | undefined> {
-  const { left, tip } = await whatRemains(folder, ours, sessions).catch((error: unknown) => {
-    throw kept(`${folder} could not be checked: ${errorMessage(error)}.`);
+/** 등록된 폴더 하나를 지운다(강제 없음) — 함께 사라질 것이 있거나 확인할 수 없거나 git 이 거절하면 아무것도 지우지 않고 던진다. 답 = {@link whatRemains} 의 tip. */
+async function removeFolder(folder: string, ours: { marker: Marker; common: string }, sessions: readonly ListedSession[], undoing = false): Promise<string | undefined> {
+  const again = `When that is settled, run: ainecto term worktree rm "${folder}"`;
+  const { left, tip } = await whatRemains(folder, ours, sessions, undoing).catch((error: unknown) => {
+    throw kept(`${folder} could not be checked: ${errorMessage(error)}.`, again);
   });
-  if (left.length > 0) throw kept(`${folder} is still needed: ${left.join("; ")}.`);
-  // 강제하지 않는다 — 그 사이 생긴 변경·잠긴 worktree·하위 모듈은 git 이 거절한다.
-  const removed = await git(ours.common, ["worktree", "remove", folder]);
-  if (removed.code !== 0) throw new TermError("TERM_WORKTREE_KEPT", `git did not remove ${folder}: ${ends(removed.err)}`);
+  if (left.length > 0) throw kept(`${folder} is still needed: ${left.join("; ")}.`, again);
+  // 강제하지 않는다 — 그 사이 생긴 변경·잠긴 worktree·하위 모듈은 git 이 거절한다. 추적 안 된 파일을 안 보게 해 둔 저장소에서도.
+  const removed = await git(ours.common, ["-c", "status.showUntrackedFiles=all", "worktree", "remove", folder]);
+  if (removed.code !== 0) throw new TermError("TERM_WORKTREE_KEPT", `git did not remove ${folder}: ${ends(removed.err)}. ${again}`);
   return tip;
 }
 
 /**
- * 우리가 만든 그 가지를, 확인한 커밋(tip) 그대로일 때만 지운다 — 지웠으면 참. 같은 이름으로 다시 만든 가지·그 사이 움직이거나 생긴 가지·다른 체크아웃이 쓰는 가지와,
- * 어느 쪽인지 알 수 없는 가지(만든 기록이 지워졌거나 옛 git)는 남긴다.
+ * 이 커밋을 지금 품고 있는 다른 이름 하나(`<이름> <값>`) — 가지·태그·원격, 없으면 가지 없이 커밋 위에 서 있는 주 체크아웃의 HEAD.
+ * 여기서는 다른 작업 폴더의 가지도 된다(남의 작업 가지를 바탕으로 딴 깨끗한 폴더) — 지우는 트랜잭션이 그 값을 잠그고 견주므로 둘이 서로를 근거로 함께 사라지지 않는다.
  */
-async function dropBranch({ marker: { branch, id }, common }: { marker: Marker; common: string }, tip: string | undefined): Promise<boolean> {
-  if (tip === undefined || !id) return false;
-  const ref = `refs/heads/${branch}`;
-  const made = await git(common, ["reflog", "show", "--format=%gs", ref, "--"]);
-  if (made.code !== 0 || !made.out.includes(id)) return false;
-  const used = await git(common, ["for-each-ref", "--format=%(worktreepath)", ref]);
-  if (used.code !== 0 || used.out !== "") return false;
-  if ((await git(common, ["update-ref", "-d", ref, tip])).code !== 0) return false;
-  // 추적 설정도 함께(`git branch -D` 처럼) — 없으면 git 이 거절할 뿐이다.
-  await git(common, ["config", "--remove-section", `branch.${branch}`]);
-  return true;
+async function holderOf(common: string, tip: string, ref: string): Promise<string | undefined> {
+  const names = await git(common, ["for-each-ref", `--contains=${tip}`, "--format=%(refname) %(objectname)%(symref)", "refs/heads", "refs/tags", "refs/remotes"]);
+  // 다른 이름을 가리키기만 하는 것(origin/HEAD)은 값 뒤에 그 이름이 붙어 걸러진다.
+  const found = names.out.split("\n").find((line) => /^\S+ [0-9a-f]+$/.test(line) && !line.startsWith(`${ref} `));
+  if (found !== undefined) return found;
+  const head = await git(common, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  return head.code === 0 && (await git(common, ["merge-base", "--is-ancestor", tip, head.out])).code === 0 ? `HEAD ${head.out}` : undefined;
 }
 
-const kept = (why: string): TermError => new TermError("TERM_WORKTREE_KEPT", `${why} Nothing was removed.`);
+/** 남긴 가지를 사용자가 지우는 명령 — `-d` 라 합쳐지지 않은 가지는 git 이 거절한다. 가지를 딴 체크아웃은 이미 없을 수 있어 저장소의 git 폴더에서 부른다. */
+const deleteCommand = (common: string, branch: string): string => `git -C "${common}" branch -d ${branch}`;
+
+/**
+ * 우리가 만든 그 가지를 지운다 — 폴더가 끝까지 그 위에 있었고(tip), 만든 뒤 이름을 바꾸거나 복사한 적이 없고, 확인한 커밋 그대로이고, 그 커밋을 품은 다른 이름이
+ * 지우는 순간에도 그대로일 때만. 하나라도 아니거나 알 수 없으면(만든 기록이 지워졌거나 옛 git) 남긴다 — kept = 까닭과 다음에 칠 명령(가지가 없으면 비운다).
+ */
+async function dropBranch({ marker, common }: { marker: Marker; common: string }, tip: string | undefined): Promise<{ deleted: boolean; kept?: string }> {
+  const { branch, id } = marker;
+  const ref = `refs/heads/${branch}`;
+  const keep = (why: string) => ({ deleted: false, kept: `The branch ${branch} was kept: ${why}. If you do not need it, delete it with: ${deleteCommand(common, branch)}` });
+  if ((await git(common, ["show-ref", "--verify", "--quiet", ref])).code === 1) return { deleted: false };
+  if (tip === undefined) return keep("the folder was no longer on it");
+  // 이름 바꾸기와 복사는 git 이 «Branch: renamed|copied …» 로 적는다.
+  const made = await git(common, ["reflog", "show", "--format=%gs", ref, "--"]);
+  if (made.code !== 0 || !id || !made.out.includes(id) || /^Branch: /m.test(made.out)) return keep("it was renamed, copied or made again after the folder was made, or its history is gone");
+  const used = await git(common, ["for-each-ref", "--format=%(worktreepath)%(symref)", ref]);
+  if (used.code !== 0 || used.out !== "") return keep("another checkout uses it");
+  const holder = await holderOf(common, tip, ref);
+  if (holder === undefined) return keep("its last commit is in no other branch, tag or remote (merge or push it first)");
+  const dropped = await git(common, ["update-ref", "--stdin"], undefined, `verify ${holder}\noption no-deref\ndelete ${ref} ${tip}\n`);
+  if (dropped.code !== 0) return keep(`something changed while it was being checked (${ends(dropped.err)})`);
+  // 추적 설정만 뺀다(없으면 git 이 거절할 뿐이다) — 오르카는 구역째 지우지만, 거기에는 사용자가 적은 설명도 있을 수 있다.
+  for (const key of ["remote", "merge"]) await git(common, ["config", "--unset-all", `branch.${branch}.${key}`]);
+  return { deleted: true };
+}
+
+const kept = (why: string, next = ""): TermError => new TermError("TERM_WORKTREE_KEPT", `${why} Nothing was removed.${next && ` ${next}`}`);
 
 /** 다 쓴 폴더와 그 가지를 지운다 — 우리가 만든 것만. 남은 것이 하나라도 있으면 아무것도 지우지 않고 모두 알린다. 가지는 우리 것이 확실할 때만({@link dropBranch}). */
 export async function removeWorktree(path: string, sessions: readonly ListedSession[]): Promise<{ folder: string; branch: string; branchDeleted: boolean;
+  /** 가지를 남긴 까닭과 다음에 칠 명령 — 지웠거나 이미 없으면 없다. */
+  branchKept?: string;
   /** 도구 설정에서 뺀 신뢰와, 빼지 못한 신뢰. */
   untrusted: TrustNote[]; stillTrusted: TrustNote[] }> {
   const folder = await realpath(path).catch(() => {
@@ -317,11 +385,11 @@ export async function removeWorktree(path: string, sessions: readonly ListedSess
     throw kept(`${folder} could not be checked: ${errorMessage(error)}.`);
   });
   if (!ours) throw kept(`${folder} is not a folder that --worktree made.`);
-  const branchDeleted = await dropBranch(ours, await removeFolder(folder, ours, sessions));
+  const dropped = await dropBranch(ours, await removeFolder(folder, ours, sessions));
   const { branch, trust = [] } = ours.marker;
   // 폴더가 사라진 뒤에만 뺀다. 같은 경로에 나중에 생긴 폴더가 저절로 신뢰되지 않게 한다.
   const untrusted: TrustNote[] = [];
   const stillTrusted: TrustNote[] = [];
   for (const note of trust) ((await revokeTrust(note)) ? untrusted : stillTrusted).push(note);
-  return { folder, branch, branchDeleted, untrusted, stillTrusted };
+  return { folder, branch, branchDeleted: dropped.deleted, ...(dropped.kept !== undefined ? { branchKept: dropped.kept } : {}), untrusted, stillTrusted };
 }

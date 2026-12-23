@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,12 +9,12 @@ import type { ListedSession } from "../src/core/term/protocol";
 import { createWorktree, parseWorktreeInclude, removeWorktree, worktreeSlug } from "../src/core/term/workerWorktree";
 
 /** 지우기 직전(남은 것을 다 본 뒤)에 끼어드는 일 — 도는 프로그램을 보는 자리가 확인의 맨 끝이다. */
-const between = vi.hoisted(() => ({ run: undefined as (() => void) | undefined }));
+const between = vi.hoisted(() => ({ run: undefined as (() => void | Promise<void>) | undefined }));
 vi.mock("../src/core/os/launch", async (original) => {
   const real = await original<typeof import("../src/core/os/launch")>();
   return { ...real, processesInFolder: async (...args: Parameters<typeof real.processesInFolder>) => {
     const seen = await real.processesInFolder(...args);
-    between.run?.();
+    await between.run?.();
     return seen;
   } };
 });
@@ -30,6 +30,14 @@ const commit = (folder: string, file: string): void => {
   writeFileSync(join(folder, file), file);
   git(folder, "add", "-A");
   git(folder, "commit", "-qm", file);
+};
+/** 가지가 남았을 때 — 까닭과 다음에 칠 명령까지 알린다. */
+const stayed = (branch: string, why: RegExp) => ({ branch, branchDeleted: false, branchKept: expect.stringMatching(new RegExp(`The branch ${branch} was kept: ${why.source}.*branch -d ${branch}$`)) });
+/** 폴더마다 확인이 끝난 자리에서 서로를 기다린다 — 둘 다 «지워도 된다»고 본 뒤에 지우기가 시작된다. */
+const meet = (count: number): (() => Promise<void>) => {
+  let open = (): void => undefined;
+  const all = new Promise<void>((resolve) => { open = resolve; });
+  return () => ((count -= 1) === 0 ? open() : undefined, all);
 };
 const kept = async (path: string, why: RegExp, sessions: ListedSession[] = []): Promise<void> => {
   const branches = git(repo, "branch", "--list");
@@ -174,6 +182,14 @@ describe("만들기", () => {
       chmodSync(join(repo, ".env"), 0);
       await expect(make("copy")).rejects.toMatchObject({ message: expect.stringMatching(/EACCES/) });
       gone("copy");
+      // 폴더 하나를 복사하다 멈추면 무엇까지 우리 것인지 알 수 없다 — 두고 알린다.
+      mkdirSync(join(repo, "local"));
+      for (const file of ["a", "b"]) writeFileSync(join(repo, "local", file), file);
+      chmodSync(join(repo, "local/b"), 0);
+      writeFileSync(join(repo, ".worktreeinclude"), "local\n");
+      const half = join(home, "worktrees", "우리-앱", "half");
+      await expect(make("half")).rejects.toMatchObject({ message: expect.stringMatching(/EACCES.*could not be undone: .*local is not the same as in .*ainecto term worktree rm ".*half"/) });
+      expect([existsSync(join(half, "local")), git(repo, "branch", "--list", "half")]).toEqual([true, "+ half"]);
     }
   }, 30_000);
 
@@ -207,6 +223,22 @@ describe("만들기", () => {
     rmSync(join(folder, "made-by-hook.txt"));
     expect(await removeWorktree(folder, []), "남긴 폴더도 나중에 지울 수 있다").toMatchObject({ branchDeleted: true });
 
+    // 복사하기로 한 경로를 훅이 먼저 썼다 — 원본과 같으면 잃을 것이 없고, 다르면 하나뿐인 내용이다. 목록에 없는 무시 파일도 우리가 넣은 것이 아니다.
+    writeFileSync(join(repo, ".env"), "KEY=1");
+    writeFileSync(join(repo, ".worktreeinclude"), ".env\nlocal\n");
+    mkdirSync(join(repo, "local"));
+    writeFileSync(join(repo, "local/c.json"), "{}");
+    for (const [name, script, why] of [["env", "printf KEY=9 > .env", /\.env is not the same as in /], ["log", "echo 1 > hook.log", /1 file\(s\) that ainecto did not put there, such as hook\.log/]] as const) {
+      const at = join(home, "worktrees", "우리-앱", name);
+      writeFileSync(hook, `#!/bin/sh\n${script}\nexit 3\n`, { mode: 0o755 });
+      await expect(make(name)).rejects.toMatchObject({ message: expect.stringMatching(why) });
+      expect([readFileSync(join(at, name === "env" ? ".env" : "hook.log"), "utf8").trim(), git(repo, "branch", "--list", name)]).toEqual([name === "env" ? "KEY=9" : "1", `+ ${name}`]);
+    }
+    writeFileSync(hook, "#!/bin/sh\nprintf KEY=1 > .env\nexit 3\n", { mode: 0o755 });
+    await expect(make("same")).rejects.toMatchObject({ message: expect.not.stringContaining("could not be undone") });
+    expect([existsSync(join(home, "worktrees", "우리-앱", "same")), git(repo, "branch", "--list", "same")]).toEqual([false, ""]);
+    rmSync(hook);
+
     const stays = async (name: string, touch: (folder: string) => void, why: RegExp): Promise<string> => {
       const { made, undo } = await make(name);
       touch(made.folder);
@@ -218,6 +250,7 @@ describe("만들기", () => {
     };
     const edited = await stays("edited", (at) => writeFileSync(join(at, "a.txt"), "사람이 고치는 중"), /1 uncommitted change/);
     expect(readFileSync(join(edited, "a.txt"), "utf8")).toBe("사람이 고치는 중");
+    await stays("installed", (at) => mkdirSync(join(at, "node_modules/x"), { recursive: true }) && writeFileSync(join(at, "node_modules/x/i.js"), ""), /1 file\(s\) that ainecto did not put there, such as node_modules\/x\/i\.js/);
     await stays("locked", (at) => void git(repo, "worktree", "lock", at), /git did not remove .*lock/);
     let user: ReturnType<typeof spawn> | undefined;
     try {
@@ -275,19 +308,24 @@ describe("지우기", () => {
     expect(await removeWorktree(folder, [])).toMatchObject({ branchDeleted: true });
   });
 
-  it("작업자가 다른 가지로 옮겨 갔으면 그 가지는 남긴다", async () => {
+  it("폴더가 우리 가지 위에 있지 않으면(다른 가지·분리된 HEAD) 폴더만 지우고 가지는 모두 남긴다 — 다음에 칠 명령을 알린다", async () => {
     const { folder } = (await make("first")).made;
+    commit(folder, "f.txt");
     git(folder, "switch", "-qc", "second");
     commit(folder, "s.txt");
-    expect(await removeWorktree(folder, [])).toEqual({ folder, branch: "first", branchDeleted: true, untrusted: [], stillTrusted: [] });
-    expect(git(repo, "log", "-1", "--format=%s", "second")).toBe("s.txt");
+    expect(await removeWorktree(folder, [])).toEqual({ folder, ...stayed("first", /the folder was no longer on it/), untrusted: [], stillTrusted: [] });
+    expect(["first", "second"].map((name) => git(repo, "log", "-1", "--format=%s", name))).toEqual(["f.txt", "s.txt"]);
+    const loose = (await make("loose")).made.folder;
+    git(loose, "checkout", "-q", "--detach");
+    expect(await removeWorktree(loose, [])).toMatchObject(stayed("loose", /the folder was no longer on it/));
+    git(repo, "branch", "-d", "loose");
   });
 
   it("이름만 같은 가지는 남긴다 — 우리 가지의 이름을 바꾼 뒤 다시 만든 것 · 검사 때 없다가 생긴 것 · 다른 체크아웃이 쓰는 것", async () => {
     const again = (await make("again")).made.folder;
     git(again, "branch", "-m", "again", "renamed");
     git(repo, "branch", "again", "main");
-    expect(await removeWorktree(again, [])).toMatchObject({ branch: "again", branchDeleted: false });
+    expect(await removeWorktree(again, [])).toMatchObject(stayed("again", /the folder was no longer on it/));
     const late = (await make("late")).made.folder;
     git(late, "branch", "-m", "late", "renamed-2");
     between.run = () => void git(repo, "branch", "late", "main");
@@ -296,21 +334,117 @@ describe("지우기", () => {
     const used = (await make("used")).made.folder;
     git(used, "switch", "-qc", "elsewhere");
     git(repo, "switch", "-q", "used");
-    expect(await removeWorktree(used, [])).toMatchObject({ branch: "used", branchDeleted: false });
+    expect(await removeWorktree(used, [])).toMatchObject(stayed("used", /the folder was no longer on it/));
     expect(git(repo, "branch", "--list", "--format=%(refname:short)").split("\n")).toEqual(["again", "elsewhere", "late", "main", "renamed", "renamed-2", "used"]);
+    const shared = (await make("shared")).made.folder;
+    git(repo, "switch", "-q", "--ignore-other-worktrees", "shared");
+    expect(await removeWorktree(shared, [])).toMatchObject(stayed("shared", /another checkout uses it/));
     expect([again, late, used].map((folder) => existsSync(folder))).toEqual([false, false, false]);
   });
 
-  it("검사한 뒤 새 커밋이 생긴 가지는 남긴다 — 이름을 되돌려 놓은 우리 가지는 지운다", async () => {
+  it("개명한 우리 가지를 옛 이름으로 복사한 것은 남긴다 — 만든 기록이 따라와도 설정까지 그대로 · 폴더가 그 복사본 위에 있어도 · 이름을 되돌려 놓아도", async () => {
+    for (const [name, on] of [["copied", false], ["copied-on", true]] as const) {
+      const { folder } = (await make(name)).made;
+      git(folder, "branch", "-m", name, `${name}-saved`);
+      git(repo, "branch", "-c", `${name}-saved`, name);
+      git(repo, "config", `branch.${name}.description`, "사용자가 적은 설명");
+      if (on) git(folder, "switch", "-q", name);
+      expect(await removeWorktree(folder, [])).toMatchObject(stayed(name, on ? /it was renamed, copied or made again/ : /the folder was no longer on it/));
+      expect([git(repo, "branch", "--list", `${name}*`).split("\n").length, git(repo, "config", `branch.${name}.description`)]).toEqual([2, "사용자가 적은 설명"]);
+    }
+    const back = (await make("back")).made.folder;
+    git(back, "branch", "-m", "back", "tmp");
+    git(back, "branch", "-m", "tmp", "back");
+    expect(await removeWorktree(back, [])).toMatchObject(stayed("back", /it was renamed, copied or made again/));
+  });
+
+  it("다른 가지를 가리키게 바꿔 놓은 이름은 남긴다 — 가리키는 가지도 그대로", async () => {
+    const { folder } = (await make("alias")).made;
+    git(repo, "branch", "target");
+    git(repo, "symbolic-ref", "refs/heads/alias", "refs/heads/target");
+    expect(await removeWorktree(folder, [])).toMatchObject({ branchDeleted: false });
+    expect(git(repo, "branch", "--list", "--format=%(refname:short)").split("\n")).toEqual(["alias", "main", "target"]);
+  });
+
+  it("검사한 뒤 새 커밋이 생긴 가지는 남긴다", async () => {
     const { folder } = (await make("moving")).made;
     between.run = () => commit(folder, "late.txt");
     expect(await removeWorktree(folder, [])).toMatchObject({ branchDeleted: false });
     expect(git(repo, "log", "-1", "--format=%s", "moving")).toBe("late.txt");
+  });
+
+  it("다른 작업 폴더의 가지는 커밋이 남아 있다는 근거가 아니다 — 두 폴더를 한꺼번에 정리해도 새 커밋이 사라지지 않는다", async () => {
+    const pair = async (one: string, two: string): Promise<string[]> => {
+      const a = (await make(one)).made.folder;
+      const b = (await make(two)).made.folder;
+      commit(a, `${one}.txt`);
+      git(b, "merge", "-q", "--ff-only", one);
+      return [a, b];
+    };
+    const apart = await pair("p", "q");
+    between.run = meet(2);
+    const both = await Promise.race([Promise.allSettled(apart.map((folder) => removeWorktree(folder, []))), new Promise<never>((_, no) => setTimeout(() => no(new Error("기다림")), 10_000))]);
     between.run = undefined;
-    const back = (await make("back")).made.folder;
-    git(back, "branch", "-m", "back", "tmp");
-    git(back, "branch", "-m", "tmp", "back");
-    expect(await removeWorktree(back, [])).toMatchObject({ branchDeleted: true });
+    expect(both.map((row) => row.status === "rejected" && String(row.reason.message))).toEqual(Array(2).fill(expect.stringMatching(/1 commit\(s\) of [pq] are in no other branch/)));
+    expect(git(repo, "log", "--branches", "--format=%s", "-1", "--", "p.txt")).toBe("p.txt");
+
+    // 합친 뒤에는 둘을 한꺼번에 지워도 된다.
+    git(repo, "merge", "-q", "--ff-only", "p");
+    between.run = meet(2);
+    expect(await Promise.all(apart.map((folder) => removeWorktree(folder, [])))).toMatchObject([{ branchDeleted: true }, { branchDeleted: true }]);
+    between.run = undefined;
+    expect(git(repo, "log", "-1", "--format=%s", "main")).toBe("p.txt");
+  }, 20_000);
+
+  it("커밋을 가진 다른 가지가 확인한 뒤에 사라지면 우리 가지를 남긴다", async () => {
+    const { folder } = (await make("last")).made;
+    commit(folder, "l.txt");
+    git(repo, "branch", "keep", "last");
+    between.run = () => void git(repo, "branch", "-D", "keep");
+    expect(await removeWorktree(folder, [])).toMatchObject(stayed("last", /its last commit is in no other branch, tag or remote \(merge or push it first\)/));
+    expect(git(repo, "log", "-1", "--format=%s", "last")).toBe("l.txt");
+  });
+
+  it("바탕 커밋이 작업 가지들에만 남았으면 마지막 하나는 남긴다 — 한꺼번에 지워도 · 다른 작업 폴더에서 딴 깨끗한 폴더는 가지까지 지운다", async () => {
+    git(repo, "checkout", "-q", "--detach");
+    commit(repo, "loose.txt");
+    const folders = [(await make("x")).made.folder, (await make("y")).made.folder];
+    git(repo, "switch", "-q", "main");
+    between.run = meet(2);
+    const done = await Promise.all(folders.map((folder) => removeWorktree(folder, [])));
+    between.run = undefined;
+    expect(done.filter((row) => !row.branchDeleted).length).toBeGreaterThanOrEqual(1);
+    expect(git(repo, "log", "--branches", "--format=%s", "-1", "--", "loose.txt")).toBe("loose.txt");
+
+    const coder = (await make("coder")).made.folder;
+    commit(coder, "c.txt");
+    const reviewer = (await make("reviewer", { base: "coder" })).made.folder;
+    expect(await removeWorktree(reviewer, [])).toMatchObject({ branchDeleted: true });
+    expect(git(repo, "log", "-1", "--format=%s", "coder")).toBe("c.txt");
+  }, 20_000);
+
+  it("git status 에 안 나오는 변경도 남긴다 — skip-worktree·assume-unchanged 로 숨긴 파일", async () => {
+    const { folder } = (await make("hidden")).made;
+    for (const flag of ["skip-worktree", "assume-unchanged"]) {
+      git(folder, "update-index", `--${flag}`, "a.txt");
+      writeFileSync(join(folder, "a.txt"), "나만의 설정");
+      await kept(folder, /1 file\(s\) marked skip-worktree or assume-unchanged.*: a\.txt/);
+      git(folder, "update-index", `--no-${flag}`, "a.txt");
+      git(folder, "checkout", "-q", "--", "a.txt");
+    }
+    expect(await removeWorktree(folder, [])).toMatchObject({ branchDeleted: true });
+  });
+
+  it("폴더 안의 링크가 가리키는 바깥 폴더와, 우리 가지에 사용자가 적은 설명은 그대로다", async () => {
+    const outside = join(root, "outside");
+    mkdirSync(outside);
+    writeFileSync(join(outside, "keep.txt"), "바깥");
+    const { folder } = (await make("link")).made;
+    mkdirSync(join(folder, "node_modules"));
+    symlinkSync(outside, join(folder, "node_modules/dep"), "junction");
+    git(repo, "config", "branch.link.description", "사용자가 적은 설명");
+    expect(await removeWorktree(folder, [])).toMatchObject({ branchDeleted: true });
+    expect([existsSync(folder), readFileSync(join(outside, "keep.txt"), "utf8"), git(repo, "config", "branch.link.description")]).toEqual([false, "바깥", "사용자가 적은 설명"]);
   });
 
   it("복사해 준 파일이 원본과 달라졌으면 남긴다", async () => {
@@ -318,7 +452,11 @@ describe("지우기", () => {
     writeFileSync(join(repo, ".worktreeinclude"), ".env\n");
     const { folder } = (await make("env")).made;
     writeFileSync(join(folder, ".env"), "KEY=2");
-    await kept(folder, /\.env, copied from .*, is no longer the same/);
+    await kept(folder, /\.env is not the same as in .*ainecto term worktree rm /);
+    // git 의 줄바꿈 바꾸기나 필터를 거치면 같아 보이는 것도 다른 것이다.
+    writeFileSync(join(repo, ".git/info/attributes"), ".env filter=blank\n");
+    git(repo, "config", "filter.blank.clean", "sed s/=.*/=/");
+    await kept(folder, /\.env is not the same as in /);
     writeFileSync(join(folder, ".env"), "KEY=1");
     expect(await removeWorktree(folder, [])).toMatchObject({ branchDeleted: true });
   });

@@ -135,7 +135,8 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       if (positionals[0] !== "rm" || !positionals[1] || positionals.length > 2) throw usage("term worktree rm <folder>");
       const listed = await termRequest(paths, { op: "ls" }, { start: false, scope: LOCAL_SCOPE });
       const removed = await removeWorktree(resolve(positionals[1]), listed.daemon ? listedSessions(listed.data) : []);
-      return print(input, removed, `Removed ${removed.folder}${removed.branchDeleted ? ` and its branch ${removed.branch}` : `; no branch was deleted (${removed.branch} is gone, changed, in use, or not the one made for this folder)`}.`
+      return print(input, removed, `Removed ${removed.folder}${removed.branchDeleted ? ` and its branch ${removed.branch}` : ""}.`
+        + (removed.branchDeleted ? "" : `\n${removed.branchKept ?? `No branch was deleted: there is no branch ${removed.branch} any more.`}`)
         + removed.untrusted.map((note) => `\nTook the folder out of the trusted folders in ${note.file}.`).join("")
         + removed.stillTrusted.map((note) => `\nStill marked as trusted in ${note.file}: ${note.folders.join(", ")}`).join(""));
     }
