@@ -108,14 +108,21 @@ export function parseWorktreeInclude(text: string): { path: string; reason?: str
   });
 }
 
+/** 정말 없다는 답인가 — 그 밖의 오류는 «확인하지 못함»이다. 없다고 보면 하나뿐인 파일을 지울 수 있다. */
+const absent = (error: unknown): boolean => isNodeError(error, "ENOENT") || isNodeError(error, "ENOTDIR");
+
+/** 있는가 — 확인하지 못했으면 던진다. */
 function exists(path: string): Promise<boolean> {
-  return lstat(path).then(() => true, () => false);
+  return lstat(path).then(() => true, (error: unknown) => {
+    if (absent(error)) return false;
+    throw error;
+  });
 }
 
 /** 없는 파일이면 undefined — 그 밖의 읽기 실패는 던진다. */
 function readIfThere(path: string): Promise<string | undefined> {
   return readFile(path, "utf8").catch((error: unknown) => {
-    if (isNodeError(error, "ENOENT") || isNodeError(error, "ENOTDIR")) return undefined;
+    if (absent(error)) return undefined;
     throw error;
   });
 }

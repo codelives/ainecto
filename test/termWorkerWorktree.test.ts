@@ -19,6 +19,17 @@ vi.mock("../src/core/os/launch", async (original) => {
   } };
 });
 
+/** 이 경로의 첫 조회만 디스크 오류로 실패한다 — 뒤의 조회와 git 은 그대로 성공한다. */
+const flaky = vi.hoisted(() => ({ path: undefined as string | undefined }));
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  return { ...real, lstat: (async (path: string) => {
+    if (path !== flaky.path) return real.lstat(path);
+    flaky.path = undefined;
+    throw Object.assign(new Error(`EIO: i/o error, lstat '${path}'`), { code: "EIO" });
+  }) as typeof real.lstat };
+});
+
 /** 작업 세션의 새 작업 폴더 — 진짜 git 저장소·진짜 폴더·진짜 프로세스. 지우지 말아야 할 것마다 폴더와 가지가 그대로인지까지 본다. */
 let root: string;
 let repo: string;
@@ -56,6 +67,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   between.run = undefined;
+  flaky.path = undefined;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -272,6 +284,34 @@ describe("만들기", () => {
         await once(user, "exit");
       }
     }
+  }, 30_000);
+});
+
+describe("확인하지 못한 파일은 «없다»가 아니다", () => {
+  const unchecked = (file: string): RegExp => new RegExp(`could not be checked: EIO: i/o error, lstat '.*${file.replace(".", "\\.")}'`);
+
+  it("지우기 — 첫 조회만 실패해도 달라진 복사본과 숨김 표시가 붙은 파일이 남고 경로를 알린다", async () => {
+    writeFileSync(join(repo, ".env"), "KEY=1");
+    writeFileSync(join(repo, ".worktreeinclude"), ".env\n");
+    for (const [name, file, why] of [["copied", ".env", /\.env is not the same as in /], ["hidden", "a.txt", /1 file\(s\) marked skip-worktree/]] as const) {
+      const { folder } = (await make(name)).made;
+      if (name === "hidden") git(folder, "update-index", "--skip-worktree", file);
+      writeFileSync(join(folder, file), "하나뿐인 내용");
+      flaky.path = join(folder, file);
+      await kept(folder, unchecked(file));
+      expect([flaky.path, readFileSync(join(folder, file), "utf8")]).toEqual([undefined, "하나뿐인 내용"]);
+      await kept(folder, why);
+    }
+  }, 30_000);
+
+  it("만들다 실패한 뒤 되돌리기 — 훅이 먼저 쓴 다른 내용의 첫 조회만 실패해도 폴더와 가지가 남고 경로를 알린다", async () => {
+    writeFileSync(join(repo, ".env"), "KEY=1");
+    writeFileSync(join(repo, ".worktreeinclude"), ".env\n");
+    writeFileSync(join(repo, ".git/hooks/post-checkout"), "#!/bin/sh\nprintf KEY=9 > .env\nexit 3\n", { mode: 0o755 });
+    const file = join(home, "worktrees", "우리-앱", "hook", ".env");
+    flaky.path = file;
+    await expect(make("hook")).rejects.toMatchObject({ code: "TERM_WORKTREE_REFUSED", message: expect.stringMatching(new RegExp(`could not be undone: .*${unchecked(".env").source}`)) });
+    expect([flaky.path, readFileSync(file, "utf8"), git(repo, "branch", "--list", "hook")]).toEqual([undefined, "KEY=9", "+ hook"]);
   }, 30_000);
 });
 
