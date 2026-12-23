@@ -61,6 +61,7 @@ async function refusesAll(lead: string, w: { instance: string; attemptId: string
   const letter = ["term", "mail", "send", "--to", w.instance, "--seq", String(seq), "--type", "report", "--attempt", w.attemptId, "--stdin"];
   expect(await inside("lead", [...letter, "--interrupt"], "지시")).toMatchObject({ code: 1, err: { error: { code: "TERM_MAIL_UNSUPPORTED",
     message: expect.stringMatching(/Nothing was sent\..*without --interrupt/) } } });
+  expect(await inside("lead", ["term", "mail", "relay", "--attempt", w.attemptId, "--reply-to", randomUUID(), "--stdin"], "응"), "사용자의 답 전하기").toMatchObject(unsupported());
   for (const extra of [["--all"], ["--project", randomUUID(), "--agent", "person", "--include-backlog"]]) {
     expect(await json("term", "notify", "on", "w", ...extra), extra.join(" ")).toMatchObject({ error: { code: "TERM_NOTIFY_UNSUPPORTED" } });
   }

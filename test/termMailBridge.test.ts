@@ -119,12 +119,13 @@ describe("mailBridge — stdio 서버", () => {
     const { replies } = await bridge([
       tool(1, { ...send, interrupt: true }), tool(2, { ...send, interrupt: false }), tool(3, { ...send, interrupt: "yes" }),
       tool(4, { ...send, type: "question", interrupt: true }), tool(5, { action: "status", interrupt: true }),
+      tool(6, { action: "relay", attemptId: A, replyTo: M, userAnswer: "응", interrupt: true }),
     ], async (action, interrupt) => {
       if (action.kind !== "register") calls.push([action.kind, interrupt]);
       return {};
     });
     expect(calls).toEqual([["send", true], ["send", undefined]]);
-    expect(replies.map((reply) => reply.result.isError === true)).toEqual([false, false, true, true, true]);
+    expect(replies.map((reply) => reply.result.isError === true)).toEqual([false, false, true, true, true, true]);
   });
 
   it("등록 전이면 다음 호출에서 다시 · holder 거절은 코드와 함께 도구 오류로(본문은 오류 출력에 없음)", async () => {

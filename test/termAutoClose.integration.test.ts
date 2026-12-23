@@ -186,6 +186,41 @@ describe.runIf(VERIFIED)("끝난 작업자 저절로 닫기 — 닫지 않는 �
     viewer.pty.kill();
   }, LONG * 3);
 
+  it("총괄이 사용자의 답을 전한 작업자도 세 도구 모두 닫힌다(답과 안내는 사람 입력이 아니다) · 전한 답을 아직 안 읽었으면 남고, 읽으면 닫힌다", async () => {
+    const lead = await coordinator();
+    const tools = { claude: "claude", codex: "codex", agy: "agy", unread: "codex" } as const;
+    const workers: Worker[] = [];
+    for (const [name, agent] of Object.entries(tools)) workers.push(await hire(lead, name, { tool: agent }));
+    for (const { name, attemptId } of workers) {
+      const asked = name === "agy" ? (await runs(name, { op: "worker-question", to: lead, seq: 1, attemptId, body: "빨강? 파랑?" }) as { data: any }).data
+        : await tool(name, { action: "send", seq: 1, type: "question", attemptId, body: "빨강? 파랑?", needsUser: true }, true);
+      expect(await tool("lead", { action: "relay", attemptId, replyTo: asked.mailId, userAnswer: "파랑으로 해줘" }), name).toMatchObject({ status: "answered" });
+    }
+    const read = async (name: string): Promise<void> => {
+      const noticeId = await noticed(name);
+      const mail = name === "agy" ? (await runs(name, { op: "mail-check" }) as { data: any }).data : (await tool(name, { action: "take", noticeId }, true)).mail;
+      expect(mail, name).toMatchObject({ source: "relayed-user-answer", data: { body: "파랑으로 해줘" } });
+      if (name === "agy") expect(await runs(name, { op: "mail-ack", receipt: mail.receipt })).toMatchObject({ ok: true });
+      else expect(await tool(name, { action: "ack", receipt: mail.receipt }, true)).toMatchObject({ status: "acked" });
+    };
+    const [unread, ...readers] = [...workers].reverse() as [Worker, ...Worker[]];
+    const finish = async (worker: Worker): Promise<void> => {
+      if (worker.name === "agy") return reportByCli(lead, worker, 2);
+      expect(await tool(worker.name, { action: "send", seq: 2, type: "done", attemptId: worker.attemptId, outcome: "succeeded", result: "끝", evidence: "근거" }, true)).toMatchObject({ status: "stored" });
+    };
+    await finish(unread);
+    for (const worker of readers) {
+      await read(worker.name);
+      await finish(worker);
+    }
+    await handleAll();
+    for (const { name } of readers) await closed(name);
+    await sleep(QUIET_MS);
+    expect(await names()).toEqual(["keep", "lead", "unread"]);
+    await read("unread");
+    await closed("unread");
+  }, LONG * 3);
+
   it("뒤에서 명령이 도는데 루트만 done 이면 남고 그 명령이 끝나면 닫힌다(검토 P0-1) · 보고 전에 사람이 친 작업자는 지웠어도 남는다(P0-3) — 견줄 작업자는 닫힌다", async () => {
     const lead = await coordinator();
     mode("shell", "shell");
