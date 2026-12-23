@@ -79,6 +79,31 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
       data: { role: "sub", nextSeq: 2, parentInstance: lead, taskId: task, attemptId: second, stage: "running", dispatch: { state: "submitted" } } });
   }, LONG);
 
+  it("켜질 때 잠깐 막히는 작업자 — 풀리면 첫 과제가 한 번에 들어간다(claude·codex·agy) · 풀리지 않는 창이면 0바이트 notSent, 사람이 푼 뒤 다시 보내면 들어간다", async () => {
+    const lead = await coordinator();
+    const start = (name: string, tool: string) => {
+      writeFileSync(agentFile(name, "mode"), "asking");
+      return call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name, tool, brief: "일" });
+    };
+    for (const tool of ["claude", "codex", "agy"]) {
+      const starting = start(tool, tool);
+      await until(async () => (await sessions()).some((row) => row.name === tool && row.agentState === "blocked"), `${tool} blocked`);
+      await sleep(1_000);
+      expect(typed(tool), `${tool} 막힌 동안`).toBe("");
+      writeFileSync(agentFile(tool, "mode"), "");
+      expect(await starting, tool).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
+      expect(typed(tool), tool).toBe(pastes(tool)[0]);
+    }
+    const held = await start("held", "agy");
+    expect(held).toMatchObject({ ok: true, data: { stage: "running", dispatch: { state: "notSent", code: "TERM_SUBMIT_BLOCKED" } } });
+    expect(typed("held")).toBe("");
+    if (!held.ok) return;
+    writeFileSync(agentFile("held", "mode"), "");
+    await until(async () => (await sessions()).some((row) => row.name === "held" && row.agentState === "idle"), "answered");
+    expect(await call("lead", { op: "worker-dispatch", attemptId: held.data.attemptId, version: held.data.version })).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
+    expect(typed("held")).toBe(pastes("held")[0]);
+  }, LONG * 2);
+
   it("거절 — 일반 세션·남의 부모·중첩 실행·같은 작업·같은 이름은 아무것도 만들지 않는다", async () => {
     const lead = await coordinator();
     await ok("term", "new", "sh1", "--", "/bin/sh");

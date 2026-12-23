@@ -631,6 +631,46 @@ describe("TermSession — 작업자 첫 입력(07a)", () => {
     await rm(dir, { recursive: true, force: true });
   }, 30_000);
 
+  const BLOCKED = "printf '\\033]7501;state=blocked:kind=auth\\007'";
+
+  it("켜질 때 잠깐 막힌 도구(agy 의 로그인 확인) — 막힌 동안 0바이트 · 풀리면 한 번 넣는다", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-worker-boot-"));
+    const r = await workerRig(dir, "boot", `stty raw -echo; ${BLOCKED}; sleep 1; ${IDLE}; cat > OUT`);
+    const done = r.dispatch();
+    await until(() => r.session.info().agentState === "blocked", "blocked report");
+    await sleep(500);
+    expect(await r.got(), "막힌 동안").toBe("");
+    expect(await done).toEqual({ result: "submitted" });
+    await until(async () => (await r.got()) === `${PASTE}\r`, "paste + enter once");
+    await sleep(400);
+    expect(await r.got()).toBe(`${PASTE}\r`);
+    r.session.kill();
+    await rm(dir, { recursive: true, force: true });
+  }, 30_000);
+
+  it("풀리지 않는 창(신뢰·승인) — 기한까지 기다린 뒤 막혔다는 까닭의 0바이트 not-sent · 기다리는 중 사람이 답하면 그 입력만 · 과제를 받은 뒤의 막힘은 기다리지 않는다", async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "term-worker-asking-"));
+    const script = `stty raw -echo; ${BLOCKED}; cat > OUT`;
+    const [asking, answered, later] = await Promise.all([workerRig(dir, "asking", script), workerRig(dir, "answered", script),
+      workerRig(dir, "later", `stty raw -echo; ${IDLE}; dd bs=1 count=${Buffer.byteLength(PASTE) + 1} of=OUT 2>/dev/null; ${BLOCKED}; cat >> OUT`)]);
+    await until(() => [asking, answered].every((r) => r.session.info().agentState === "blocked"), "blocked reports");
+    const startedAt = Date.now();
+    const results = Promise.all([asking.dispatch(pass, 800), answered.dispatch()]);
+    await sleep(300);
+    await answered.session.send("1", false, ORIGIN);
+    expect(await results).toEqual([{ result: "not-sent", code: "TERM_SUBMIT_BLOCKED" }, { result: "not-sent", code: "TERM_INPUT_CANCELLED" }]);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(790);
+
+    expect(await later.dispatch()).toEqual({ result: "submitted" });
+    await until(() => later.session.info().agentState === "blocked", "blocked after its task");
+    const ready = later.session.awaitAgentReady(5_000, new AbortController().signal).then(() => "now");
+    expect(await Promise.race([ready, sleep(1_000).then(() => "waits")])).toBe("now");
+    await sleep(400);
+    expect([await asking.got(), await answered.got(), await later.got()]).toEqual(["", "1", `${PASTE}\r`]);
+    for (const r of [asking, answered, later]) r.session.kill();
+    await rm(dir, { recursive: true, force: true });
+  }, 30_000);
+
   it("보고 없음·기한 지남·연결 취소·세션 끝은 0바이트 not-sent", async () => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), "term-worker-none-"));
     const silent = await workerRig(dir, "silent", "stty raw -echo; cat > OUT");

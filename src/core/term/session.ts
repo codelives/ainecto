@@ -798,10 +798,13 @@ export class TermSession {
   /**
    * 작업자 첫 입력의 준비 대기(term 우편함 07a · 설계 07 «7.2» 3·4) — 도구의 첫 루트 상태 보고와 그때 본 신원을 사건(상태 변화·입력 접수·붙음·끝·취소)으로만
    * 기다린다. 폴링·별도 대기 상수 없음 — 남은 요청 기한(데몬 응답 기한 이하)이 지나면 미실행. 큐를 점유하지 않는다. 경합({@link contention})·취소면 쓰지 않고 거절한다.
+   * ★막 띄운 작업자(과제를 아직 안 받음)가 막혔다고 알리면 풀릴 때까지 같은 기한 안에서 기다린다 — agy 는 켜질 때마다 로그인을 확인하는 2~3초를 blocked 로 알린다
+   * (실물 12-23). 신뢰·승인 창처럼 풀리지 않으면 막혔다는 까닭으로 미실행이다. 과제를 받은 뒤의 막힘은 일하다 묻는 것이라 기다리지 않는다.
    * 준비되면 그때의 입력 누계 — {@link submitWorkerInput} 에 그대로 넘긴다. 전경·대화상자 판정은 넣기 직전의 05 두 확인이 한다.
    */
   awaitAgentReady(remaining: number, signal: AbortSignal): Promise<{ mark: number }> {
     const mark = this.queue.accepted();
+    const blocked = (): boolean => !this.tasked && this.status.agentState() === "blocked";
     return new Promise((resolve, reject) => {
       let done = false;
       const refusal = (): TermError | undefined => (signal.aborted ? inputCancelled("its connection closed") : this.contention(mark, false));
@@ -818,9 +821,10 @@ export class TermSession {
         const refused = refusal();
         if (refused) return finish(refused);
         const identity = this.identity;
-        if (identity) void identity.then(() => this.identity === identity && finish(refusal()));
+        if (identity) void identity.then(() => this.identity === identity && !blocked() && finish(refusal()));
       };
-      const timer = setTimeout(() => finish(inputExpired()), Math.max(0, Math.min(remaining, DAEMON_RESPONSE_TIMEOUT_MS)));
+      const timer = setTimeout(() => finish(blocked() ? new TermError("TERM_SUBMIT_BLOCKED", "the app is still waiting for an answer on its screen; nothing was sent.")
+        : inputExpired()), Math.max(0, Math.min(remaining, DAEMON_RESPONSE_TIMEOUT_MS)));
       this.wakers.add(look);
       signal.addEventListener("abort", look);
       look();

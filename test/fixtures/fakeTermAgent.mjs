@@ -70,6 +70,7 @@ if (server) {
  * 입력칸 — 두 가로줄 사이 `❯ `(Codex 는 `› `)와 친 글, 커서는 글 끝. 화면 폭에서 접고 이어진 줄은 두 칸 들인다. Ctrl-U 는 칸을 비우고 백스페이스는 한 글자 지운다.
  * 변형은 $HOME/agent-<세션>.mode 의 낱말들(그때그때 읽는다) — stuck: 붙인 줄의 Enter 를 무시 · ask: 붙이면 0.9초 동안 blocked · working: 제출 뒤 working 에 머묾 ·
  * lag: 받은 입력을 2초 늦게 그린다(그 순간의 칸 그대로 — 화면 반영이 늦은 앱) · quiet: 칸이 바뀌지 않는 키에는 아무것도 출력하지 않는다.
+ * asking: 켜질 때 이 낱말이 지워질 때까지 blocked(로그인 확인이 스치는 agy · 신뢰 창).
  * turn: 제출 뒤 이 낱말이 지워질 때까지 working · child: 제출 뒤 루트는 idle 이지만 하위 하나가 이 낱말이 지워질 때까지 working.
  * shell: 제출 뒤 루트는 done 이지만 이 낱말이 지워질 때까지 뒤에서 명령 하나가 돈다(실측 Codex 0.178.0 — 새 세션으로 띄우고, 상태 보고 없이, 끝나면 화면만 다시 그린다).
  * 도는 차례(turn)에 Esc 하나가 오면 idle 로 끝낸다 · deaf: 그 Esc 를 무시 · returns: 끝내면서 방금 낸 글을 칸에 도로 넣는다(Claude 가 답을 내기 전에 멈췄을 때).
@@ -216,4 +217,11 @@ process.stdin.on("data", (chunk) => {
   report("idle");
 });
 draw();
-report("idle");
+if (has("asking")) {
+  report("blocked:kind=permission");
+  const timer = setInterval(() => {
+    if (has("asking")) return;
+    clearInterval(timer);
+    report("idle");
+  }, 50);
+} else report("idle");
