@@ -15,7 +15,7 @@ import type { TermAgentTool } from "./termRules";
  *   codex   `config.toml` 의 `[projects."<폴더>"]` — 폴더를 지울 때 뺀다.
  *   agy     `settings.json` 의 trustedWorkspaces — 폴더를 지울 때 뺀다.
  * ★사용자의 파일이다 — 신뢰 항목 자리에만 글을 끼워 넣고 나머지 글자·권한·링크는 그대로 둔다. 파일이 없거나, 읽지 못하거나, 모양이 다르거나, 그 사이 바뀌었으면
- *   고치지 않는다(도구가 창으로 묻는다). 파일의 다른 내용은 오류 글에도 싣지 않는다. 로그인·권한 승인은 다루지 않는다.
+ *   고치지 않는다(도구가 창으로 묻는다). 고치기는 모두 {@link edit} 한 곳에서 파일마다 한 번에 하나씩이다 — 작업자를 한꺼번에 여럿 열고 지워도 서로 덮지 않는다. 파일의 다른 내용은 오류 글에도 싣지 않는다. 로그인·권한 승인은 다루지 않는다.
  */
 export interface TrustNote {
   tool: TermAgentTool;
@@ -159,11 +159,16 @@ export function untrustInCodex(text: string, folder: string): string {
   return (rest === "" && before.endsWith(eol + eol) ? before.slice(0, -eol.length) : before) + rest;
 }
 
-/** 파일 하나를 고친다 — 읽은 뒤 그대로일 때만 임시 파일로 바꿔치기한다(권한·링크 유지). 바뀐 것이 있으면 참. */
+/** 파일 하나를 고친다 — 읽기부터 바꿔치기까지 우리끼리는 한 줄로 선다(잠금은 링크를 푼 진짜 파일 옆에). 바뀐 것이 있으면 참. */
 async function edit(file: string, change: (text: string) => string): Promise<boolean> {
   const target = await realpath(file).catch((error: unknown) => {
     throw new TrustSkipped(isNodeError(error, "ENOENT") ? "it has no settings file yet" : "its settings file could not be read");
   });
+  return await underLock(`${target}.ainecto.lock`, () => replace(target, change));
+}
+
+/** 읽은 뒤 그대로일 때만 임시 파일로 바꿔치기한다(권한·링크 유지) — 도구 자신은 우리 잠금을 모른다. */
+async function replace(target: string, change: (text: string) => string): Promise<boolean> {
   const before = await readFile(target);
   const text = before.toString("utf8");
   if (!Buffer.from(text, "utf8").equals(before)) throw new TrustSkipped("its settings file has an unexpected shape");
@@ -188,9 +193,8 @@ async function edit(file: string, change: (text: string) => string): Promise<boo
   return true;
 }
 
-/** Claude 자신이 설정을 쓸 때 잡는 잠금(`<설정>.lock` 폴더) 안에서 — 도는 Claude 의 쓰기와 서로 덮지 않게. 남의 잠금은 치우지 않는다. */
-async function underClaudeLock<T>(file: string, run: () => Promise<T>): Promise<T> {
-  const lock = `${file}.lock`;
+/** 잠금 폴더 하나를 잡고 — 기다려도 못 잡으면 고치지 않는다. 남의 잠금은 치우지 않는다. */
+async function underLock<T>(lock: string, run: () => Promise<T>): Promise<T> {
   const until = Date.now() + SHORT_WRITE_LOCK.waitMs;
   for (;;) {
     try {
@@ -228,7 +232,8 @@ export async function grantTrust(tool: TermAgentTool, folder: string, commonGitD
       // 홈이나 그 윗 폴더가 저장소면 신뢰가 그 아래 전부로 번진다 — 저장소는 적지 않는다.
       const broad = `${await realpath(userHome(env))}${sep}`.startsWith(repository.endsWith(sep) ? repository : `${repository}${sep}`);
       const folders = [folder, ...(broad ? [] : [repository])];
-      const changed = await underClaudeLock(file, () => edit(file, (text) => trustInClaude(text, folders.map((path) => path.normalize("NFC").split(sep).join("/")))));
+      // Claude 자신이 설정을 쓸 때 잡는 잠금(`<설정>.lock` 폴더) 안에서 — 도는 Claude 의 쓰기와 서로 덮지 않게.
+      const changed = await underLock(`${file}.lock`, () => edit(file, (text) => trustInClaude(text, folders.map((path) => path.normalize("NFC").split(sep).join("/")))));
       return changed ? { note: { tool, file, folders } } : {};
     }
     const file = tool === "codex" ? join(env.CODEX_HOME ? resolve(folder, env.CODEX_HOME) : join(userHome(env), ".codex"), "config.toml")
