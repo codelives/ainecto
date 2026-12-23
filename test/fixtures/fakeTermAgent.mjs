@@ -76,6 +76,7 @@ if (server) {
  * full: 대체 화면에 경고 0개 Codex 처럼 그린다(상태 줄 · 마지막 줄은 빈칸이면 단축키 안내, 글이 들면 빈 줄) · list: full 에서 글이 들면 위 선 바로 위에 완성 목록을 그린다.
  * 칸 속 줄바꿈은 다음 줄로(두 칸 들여) 그린다.
  * agy 는 `> ` 와 하단(빈칸이면 대기 `? for shortcuts` · 작업 중 `esc to cancel` · 글이 들면 사라진다). tray: 하단 위에 뒤에서 도는 작업 목록 한 줄을 그린다(낱말이 바뀌면 다시 그린다).
+ * agy 의 $HOME/agent-<세션>.window 가 있으면 입력칸 대신 그 글을 그대로 그린다(묻는 창 — 상태 보고는 바꾸지 않는다. 생기거나 사라지면 다시 그린다).
  */
 const LAG_MS = 2000;
 // Codex 는 추론 단계 ultra 에서만 화살표의 글자가 다르다(실측 0.178.0 — max 는 `›` 에 색만 입힌다).
@@ -92,7 +93,9 @@ const mode = () => {
   }
 };
 const has = (word) => mode().split(/\s+/).includes(word);
+const windowed = () => agy && existsSync(file("window"));
 function draw() {
+  if (windowed()) return void process.stdout.write(`\x1b[H\x1b[2J${readFileSync(file("window"), "utf8")}`);
   const cols = process.stdout.columns ?? 80;
   const width = cols - 3;
   const rows = [];
@@ -122,10 +125,11 @@ async function useTool(out, input) {
 
 // 도구가 스스로 부르는 자리 — $HOME/agent-<세션>.call 의 `<결과 파일> <인자 파일>`. PTY 에 치지 않으므로 사람의 입력이 아니다.
 // agy 는 우편 도구가 없어 $HOME/agent-<세션>.run 의 셸 명령을 자기 자식으로 돌린다.
-let trayed = false;
+let shown = "false false";
 setInterval(() => {
-  if (agy && trayed !== has("tray")) {
-    trayed = !trayed;
+  const now = `${has("tray")} ${windowed()}`;
+  if (agy && shown !== now) {
+    shown = now;
     draw();
   }
   try {

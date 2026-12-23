@@ -6,6 +6,7 @@ import { agyInput } from "../src/core/term/agyPrompt";
 import { compute } from "../src/core/term/compute";
 import { backgroundShown } from "../src/core/term/promptBox";
 import { isStatusSight, styledScreen, trackScreenFlags } from "../src/core/term/screen";
+import { agyWindow, agyWindows } from "./fixtures/agyWindows";
 
 /** agy 입력란 판독(총괄 자동 수신 설계 «4») — Orca 고정 화면 15개(MIT · THIRD_PARTY_NOTICES.md)를 120×40 에 끝까지 재생한 마지막 화면. */
 const FIXTURES = join(__dirname, "fixtures/agy");
@@ -77,19 +78,6 @@ describe("agy 입력란 — 합성 화면", () => {
     expect((await look(box(["> "], ["esc to cancel"], 2, ["x"], "\x1b[?1049h"))).input).toMatchObject({ state: "blank", turn: "working" });
   });
 
-  /** 입력란 자리를 대신 차지하는 창(모양은 오르카 v1.4.312 의 agy 1.5.x 녹화) — 위에는 앞선 입력의 선과 `>` 줄이 남아 있다. */
-  const WINDOWS: Record<string, string[]> = {
-    permission: ["Command", RULE, "Requesting permission for:", "   curl -sI https://example.com", "Run this command?", "> 1. Yes, run command", "  2. No, cancel",
-      "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel                    accept-edits · Model · high"],
-    // 명령 글에 입력란처럼 생긴 줄이 들어 있어도 속지 않는다.
-    spoofed: ["Command", RULE, "Requesting permission for:", "   printf '", RULE, "> ", RULE, "Run this command?", "> 1. Yes, run command", "  2. No, cancel",
-      "  ↑/↓ Navigate · tab Amend", "esc to cancel"],
-    question: ["Question", RULE, "Question 1/1: Which one?", "> 1. Option A (Recommended)", "  2. Option B", "  ↑/↓ Navigate · enter Select · esc Skip", "esc to cancel"],
-    trust: ["Accessing workspace:", "", "/w", "", "Do you trust the contents of this project?", "", "> Yes, I trust this folder", "  No, exit", "",
-      "  ↑/↓ Navigate · enter Confirm", "auto · Model · high"],
-    survey: ["How's the CLI experience so far? Help us improve:", "[1] Good  [2] Fine  [3] Bad  [0] Skip", "? for shortcuts"],
-  };
-
   it("뒤에서 도는 일(저절로 닫기) — 작업 목록(넷을 넘어 접힌 것까지)이나 남은 `esc to cancel` 이면 보인다 · 상태줄은 그대로 첫 줄", async () => {
     const fixture = async (name: string) => (await look(readFileSync(join(FIXTURES, `antigravity-${name}.txt`), "utf8"))).below;
     const shown = (below: unknown): boolean => {
@@ -108,9 +96,8 @@ describe("agy 입력란 — 합성 화면", () => {
   });
 
   it("권한·질문·신뢰·설문 창 — 커서가 화면 어디에 있어도 빈칸이 아니다 · 작업 중인 입력란은 빈칸이다(같은 `esc to cancel`)", async () => {
-    const before = [RULE, "> Run it", "● Ran (ls)"];
-    for (const [name, rows] of Object.entries(WINDOWS)) {
-      const lines = [...before, ...rows];
+    for (const [name, rows] of Object.entries(agyWindows(RULE))) {
+      const lines = agyWindow(RULE, rows);
       for (let row = 1; row <= lines.length; row += 1) {
         for (const col of [1, 3]) {
           const { sight } = await look(`${lines.join("\r\n")}\x1b[${row};${col}H`);
@@ -118,7 +105,7 @@ describe("agy 입력란 — 합성 화면", () => {
         }
       }
     }
-    const busy = await look(box([">"], ["esc to cancel                    auto · Model · high"], 2, [...before, "⠋ Thinking..."]));
+    const busy = await look(box([">"], ["esc to cancel                    auto · Model · high"], 2, agyWindow(RULE, ["⠋ Thinking..."])));
     expect(busy.input).toMatchObject({ kind: "input", tool: "agy", state: "blank", turn: "working" });
   });
 

@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
-import { coordinator, json, LONG, noticed, ok, pastes, pcBridgeSession, rig, ROOT, screen, sleep, tool, TSX, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
+import { call, coordinator, json, LONG, noticed, ok, pastes, pcBridgeSession, rig, ROOT, runs, screen, sleep, tool, TSX, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
 
 /**
  * 고른 세션의 웹 알림(term 우편함 06) 한 바퀴 — 진짜 CLI·바깥·holder·PTY·다리 + 서버 대역 + 가짜 도구. 켜기 → 커밋된 알림이 쉬는 총괄을 깨움 → 도구로 읽음 →
@@ -119,6 +120,23 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
     expect(await notify("on", "keep", "--all")).toMatchObject({ notify: { state: "on", manual: true } });
     expect(await ok("term", "notify", "ls")).toMatch(/keep .*listening, not woken/);
   }, LONG * 3);
+
+  it("agy 총괄과 agy 작업자도 깨어나 CLI 로 읽는다 — notify ls 에 «not woken» 이 없다", async () => {
+    const lead = await coordinator("agy");
+    await bridge();
+    await until(() => fake.ops().includes("poll"), "bridge polls");
+    expect(await call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name: "w", tool: "agy", brief: "일" }))
+      .toMatchObject({ ok: true, data: { dispatch: { state: "submitted" }, mailTool: { state: "ready" } } });
+    for (const name of ["lead", "w"]) expect((await notify("on", name, "--all")).notify, name).not.toHaveProperty("manual");
+    const listed = await ok("term", "notify", "ls");
+    expect(listed.match(/listening/g)).toHaveLength(2);
+    expect(listed).not.toContain("not woken");
+    const id = fake.notifyWeb();
+    for (const name of ["lead", "w"]) {
+      await noticed(name);
+      expect(await runs(name, { op: "mail-check" }), name).toMatchObject({ ok: true, data: { kind: "notification", data: { id } } });
+    }
+  }, LONG * 2);
 
   it("켤 수 없는 까닭을 그 자리에서 — PC 연결 없음 · 옛 서버 · 못 보는 프로젝트 · 틀린 사용법", async () => {
     await coordinator();
