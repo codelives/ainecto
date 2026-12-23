@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
+/** 웹 알림 대역이 가리키는 카드 — UUID 에 줄표가 없다(진짜 서버의 카드·문서 모양). */
+export const WEB_CARD = "75b91163c83f48718d4bf8f7df971ae3";
+export const WEB_CARD_URL = `https://ainecto.test/app/docs/6eb1ea5b61a04cdd92ef12b6cb3a8c5f?card=${WEB_CARD}`;
+
 /** PC 가 올린 봉인 화면(§14-4) — 서버는 c 를 모른다. */
 export interface WireFrame { linkId: string; channelId: string; session: string; cols: number; rows: number; n: number; c: string }
 
@@ -108,7 +112,7 @@ export class FakeRemoteServer {
   /** 새 웹 알림이 커밋됐다 — 듣는 PC 의 poll 을 한 비트로 깨운다. 제목은 PC 로 가면 안 되는 글(표지). */
   notifyWeb(kind = "CARD_COMMENTED", id: string = randomUUID()): string {
     this.inbox.push({ id, seq: String(this.inbox.length + 1), kind, count: 1, title: "WEBMARK-제목",
-      target: { type: "KANBAN_CARD", uuid: randomUUID(), commentId: 7, title: "WEBMARK-제목" }, url: `https://ainecto.test/n/${id}` });
+      target: { type: "KANBAN_CARD", uuid: WEB_CARD, commentId: 7, title: "WEBMARK-제목" }, url: WEB_CARD_URL });
     this.inboxChanged = this.listens;
     if (this.listens) this.wake();
     return id;

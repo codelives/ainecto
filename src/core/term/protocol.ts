@@ -953,11 +953,11 @@ function changeField(value: unknown): NotifyChange {
     return { kind: "problem", code: nonEmptyField(record, "code"), ...(record.stop === true ? { stop: true } : {}) };
   }
   if (record.kind !== "page") throw new TermProtocolError(`"change.kind" must be "page" or "problem".`);
-  exactKeys(record, ["kind", "expected", "cursor", "items"], `"change"`);
+  exactKeys(record, ["kind", "expected", "cursor", "items", "unreadable"], `"change"`);
   const items = Array.isArray(record.items) ? record.items.map((item) => webPointer(item)) : [undefined];
   if (items.includes(undefined)) throw new TermProtocolError(`"change.items" must be notification pointers.`);
   return { kind: "page", expected: record.expected === null ? null : nonEmptyField(record, "expected"), cursor: nonEmptyField(record, "cursor"),
-    items: items as WebPointer[] };
+    items: items as WebPointer[], ...(record.unreadable !== undefined ? { unreadable: sizeField(record, "unreadable") } : {}) };
 }
 
 export type RelayedAnswer = Pick<Extract<TermWorkerRequestBody, { op: "worker-relay" }>, "attemptId" | "replyTo" | "userAnswer">;

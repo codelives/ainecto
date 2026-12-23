@@ -12,8 +12,12 @@ import { NotifyPump, notifyFilter, notifyNames, webPointer, type NotifyChange, t
 /** 고른 세션의 웹 알림(term 우편함 06) — 모양·우편함·구독의 원본(진짜 Mailbox)·다리의 펌프(가짜 서버 호출과 시계). 한 바퀴는 termNotify.integration.test.ts. */
 const PROJECT = "00000000-0000-4000-8000-000000000001";
 const OWNER: SessionOwner = { endpoint: "https://ainecto.test/mcp", userId: "u", subject: "person", pcId: "p" };
+/** 서버가 저장하는 카드·문서 UUID 의 모양 — 줄표가 없다(api KanbanCard·DocumentService). */
+const CARD = "75b91163c83f48718d4bf8f7df971ae3";
+const BOARD = "6eb1ea5b61a04cdd92ef12b6cb3a8c5f";
+const APP = "https://ainecto.test/app";
 const pointer = (seq: number, id: string = randomUUID()): WebPointer => ({ id, seq: String(seq), event: "CARD_COMMENTED", count: 1,
-  target: { type: "KANBAN_CARD", commentId: 7 }, url: "https://ainecto.test/x" });
+  target: { type: "KANBAN_CARD", uuid: CARD, commentId: 7 }, url: `${APP}/docs/${BOARD}?card=${CARD}` });
 
 describe("모양", () => {
   it("조건은 정렬·중복 제거, 모르는 칸은 거절 · 가리키는 값은 아는 칸만 남긴다", () => {
@@ -23,17 +27,43 @@ describe("모양", () => {
     const full = { workspaces: [other], projects: [PROJECT], agent: "all", kinds: ["A"], directOnly: true, includeBacklog: true };
     expect(notifyFilter(full)).toEqual(full);
     expect(notifyFilter({ agent: PROJECT })).toEqual({ agent: PROJECT });
+    expect(notifyFilter({ workspaces: [CARD], projects: [PROJECT, CARD] }), "옛 프로젝트·워크스페이스는 줄표가 없다").toEqual({ workspaces: [CARD], projects: [PROJECT, CARD] });
     for (const bad of [undefined, [], { projects: [] }, { projects: ["x"] }, { workspaces: ["x"] }, { projects: [PROJECT], kinds: [] }, { projects: [PROJECT], directOnly: false },
-      { agent: "me" }, { agent: "tester" }, { projects: [PROJECT], includeBacklog: 1 }, { projects: [PROJECT], actor: "x" }]) {
+      { agent: "me" }, { agent: "tester" }, { agent: CARD }, { projects: [PROJECT], includeBacklog: 1 }, { projects: [PROJECT], actor: "x" }]) {
       expect(notifyFilter(bad), JSON.stringify(bad)).toBeUndefined();
     }
-    expect(notifyNames({ [PROJECT]: " 이름\u001b[2J\u202e ", x: "y", [other]: 3 })).toEqual({ [PROJECT]: "이름 [2J" });
+    expect(notifyNames({ [PROJECT]: " 이름\u001b[2J\u202e ", x: "y", [other]: 3, [CARD]: "옛 프로젝트" })).toEqual({ [PROJECT]: "이름 [2J", [CARD]: "옛 프로젝트" });
 
     const good = pointer(3);
     expect(webPointer({ ...good, title: "남의 글", target: { ...good.target, title: "남의 글" } })).toEqual(good);
-    for (const bad of [{ ...good, seq: 3 }, { ...good, event: "소문자 아님 글" }, { ...good, url: "javascript:alert(1)" }, { ...good, url: "https://x/\u001b[2J" }, { ...good, id: "x" }]) {
-      expect(webPointer(bad)).toBeUndefined();
+    for (const bad of [{ ...good, seq: 3 }, { ...good, event: "소문자 아님 글" }, { ...good, id: "x" }, { ...good, count: -1 }, { ...good, target: { type: "남의 글" } }, null]) {
+      expect(webPointer(bad), JSON.stringify(bad)).toBeUndefined();
     }
+    const { url: _url, ...unlinked } = good;
+    for (const url of ["javascript:alert(1)", "https://x/\u001b[2J", 3]) expect(webPointer({ ...good, url }), "링크만 뺀다").toEqual(unlinked);
+    expect(webPointer({ ...good, target: { type: "KANBAN_CARD", uuid: "남의 글", commentId: "7", messageSeq: -1 } }), "틀린 대상 칸만 뺀다").toEqual({ ...good, target: { type: "KANBAN_CARD" } });
+  });
+
+  // 칸과 모양의 출처: api c43a93d76 의 RemoteTerminalPcController.mailBody · NotificationTargetResolver · FrontendResourceUrlResolver, UUID 길이는 개발 DB 건수(12-23).
+  it.each([
+    ["카드", "CARD_ASSIGNED", { type: "KANBAN_CARD", uuid: CARD }, `/docs/${BOARD}?card=${CARD}`],
+    ["카드 댓글", "CARD_COMMENTED", { type: "KANBAN_CARD", uuid: CARD, commentId: 4812 }, `/docs/${BOARD}?card=${CARD}`],
+    ["카드가 있는 업무", "WORK_FINISHED", { type: "KANBAN_CARD", uuid: CARD }, `/docs/${BOARD}?card=${CARD}`],
+    ["문서 댓글", "COMMENT_MENTIONED", { type: "DOCUMENT", uuid: BOARD, commentId: 4813 }, `/docs/${BOARD}`],
+    ["문서 변경", "DOCUMENT_UPDATED", { type: "DOCUMENT", uuid: BOARD }, `/docs/${BOARD}`],
+    ["프로젝트", "PROJECT_ARCHIVED", { type: "PROJECT", uuid: PROJECT }, `/projects/${PROJECT}`],
+    ["옛 프로젝트(줄표 없음)", "AUTO_REMINDER", { type: "PROJECT", uuid: CARD }, `/projects/${CARD}`],
+    ["폴더 공유", "SHARE_GRANTED", { type: "FOLDER", uuid: PROJECT }, `/projects/${CARD}?folder=${PROJECT}`],
+    ["옛 폴더(줄표 없음)", "SHARE_GRANTED", { type: "FOLDER", uuid: CARD }, `/projects/${CARD}?folder=${CARD}`],
+    ["워크스페이스 — 링크 없음", "DOCUMENT_STALE_REMINDER", { type: "WORKSPACE", uuid: PROJECT }, undefined],
+    ["옛 워크스페이스(줄표 없음)", "WORKSPACE_ARCHIVED", { type: "WORKSPACE", uuid: CARD }, undefined],
+    ["대화", "CONVERSATION_MENTIONED", { type: "CONVERSATION", uuid: PROJECT, messageSeq: 31 }, `/projects/${PROJECT}`],
+    ["지금 못 읽는 공유 대상 — 링크 없음", "SHARE_ACCEPTED", { type: "DOCUMENT", uuid: BOARD }, undefined],
+  ])("서버가 실제로 주는 모양을 하나도 잃지 않는다 — %s", (_name, kind, target, path) => {
+    const wire = { id: randomUUID(), seq: "918", kind, count: 2, target, ...(path === undefined ? {} : { url: APP + path }) };
+    const { kind: event, ...rest } = wire;
+    expect(webPointer(wire, "kind")).toEqual({ ...rest, event });
+    expect(webPointer({ ...rest, event }), "다리가 넘긴 것을 holder 가 다시 읽는다").toEqual({ ...rest, event });
   });
 
   it("구독은 서버에 올리는 목록에 실리지 않는다", () => {
@@ -139,6 +169,7 @@ describe("우편함", () => {
 });
 
 describe("구독의 원본(holder)", () => {
+  const OTHER = "00000000-0000-4000-8000-000000000002";
   const session = (owner?: SessionOwner): TermSession => ({ name: "s", owner, mailbox: new Mailbox(randomUUID(), true) }) as unknown as TermSession;
   const page = (expected: string | null, cursor: string, items: WebPointer[] = []): NotifyChange => ({ kind: "page", expected, cursor, items });
   const desk = (state: { owner?: SessionOwner; manual?: boolean }) => new NotifyDesk({ linkOwner: () => state.owner, wakes: () => !state.manual, changed: () => undefined });
@@ -163,6 +194,20 @@ describe("구독의 원본(holder)", () => {
     expect(on.mailbox.status().pending).toBe(MAILBOX_MAX_ITEMS - 1);
   });
 
+  it("못 읽은 수는 위치와 함께 한 번만 쌓이고, 조건을 바꿔도 이어진다 · 끄면 사라진다", async () => {
+    const at = desk({ owner: OWNER });
+    const on = session();
+    const { id } = await turnOn(at, on);
+    expect(at.listing(on, "all").notify).not.toHaveProperty("unreadable");
+    const lost = { ...page("now", "c1", [pointer(1)]), unreadable: 2 } as NotifyChange;
+    expect(at.put(on, OWNER, id, lost)).toMatchObject({ cursor: "c1", unreadable: 2 });
+    expect(at.put(on, OWNER, id, lost), "답을 잃고 다시 보낸 쪽 — 두 번 세지 않는다").toMatchObject({ unreadable: 2 });
+    expect(at.put(on, OWNER, id, { ...page("c1", "c2"), unreadable: 1 } as NotifyChange)).toMatchObject({ cursor: "c2", unreadable: 3 });
+    expect((await turnOn(at, on, [OTHER])).answer).toMatchObject({ notify: { unreadable: 3 } });
+    await at.set(on, undefined);
+    expect((await turnOn(at, on)).answer.notify).not.toHaveProperty("unreadable");
+  });
+
   it("소유자 고정 — 다른 소유자의 다리는 보지도 적지도 못하고, 그동안 깨우지 않는다 · 위치는 로컬 명령에 보이지 않는다", async () => {
     const link = { owner: OWNER as SessionOwner | undefined };
     const at = desk(link);
@@ -181,8 +226,6 @@ describe("구독의 원본(holder)", () => {
     link.owner = undefined;
     await expect(at.set(session(), { projects: [PROJECT] })).rejects.toMatchObject({ code: "TERM_NOTIFY_NOT_CONNECTED" });
   });
-
-  const OTHER = "00000000-0000-4000-8000-000000000002";
 
   it("같은 조건이면 그대로 · 바꾸면 앞 위치를 물려받고 안 읽은 우편도 남는다(앞 조건으로 읽던 쪽은 받지 않는다) · 위치가 거절됐으면 지금부터 · 끄면 버린다", async () => {
     const at = desk({ owner: OWNER });
@@ -325,14 +368,18 @@ describe("다리의 펌프", () => {
     let view: NotifyView = { id: randomUUID(), filter: { projects: [PROJECT] }, state: "starting", room };
     const got: string[] = [];
     const calls: Array<Record<string, unknown>> = [];
-    const state = { epoch: {} as object | undefined, blocked: undefined as string | undefined, error: undefined as Error | undefined, gate: undefined as Promise<void> | undefined };
+    const state = { epoch: {} as object | undefined, blocked: undefined as string | undefined, error: undefined as Error | undefined, gate: undefined as Promise<void> | undefined,
+      answer: undefined as Record<string, unknown> | undefined };
+    const pages: NotifyChange[] = [];
+    const logs: unknown[] = [];
     const pump = new NotifyPump({
-      epoch: () => state.epoch, blocked: () => state.blocked, log: () => undefined,
+      epoch: () => state.epoch, blocked: () => state.blocked, log: (line) => void logs.push(line),
       call: async (body) => {
         calls.push(body);
         const { error } = state;
         await state.gate;
         if (error) throw error;
+        if (state.answer) return state.answer;
         if (body.kind === "snapshot") return { nextCursor: String(inbox.length) };
         const after = inbox.slice(Number(body.cursor));
         const items = after.slice(0, body.limit as number);
@@ -342,6 +389,7 @@ describe("다리의 펌프", () => {
         if (id !== view.id) return undefined;
         if (change.kind === "problem") view = { ...view, problem: change.code, ...(change.stop ? { state: "stopped" } : {}) };
         else if (change.expected === (view.cursor ?? null) && change.items.length <= view.room) {
+          pages.push(change);
           got.push(...change.items.map((item) => item.seq));
           const { problem: _problem, ...rest } = view;
           view = { ...rest, state: "on", cursor: change.cursor, room: view.room - change.items.length };
@@ -349,7 +397,7 @@ describe("다리의 펌프", () => {
         return view;
       },
     });
-    return { inbox, got, calls, state, pump, view: () => view, list: () => pump.sync([{ name: "s", instance: "i", notify: view }]),
+    return { inbox, got, calls, state, pump, pages, logs, view: () => view, list: () => pump.sync([{ name: "s", instance: "i", notify: view }]),
       free: (count: number) => { view = { ...view, room: view.room + count }; } };
   }
 
@@ -463,16 +511,40 @@ describe("다리의 펌프", () => {
     expect(w.got).toEqual(["1"]);
   });
 
-  it("모르는 모양의 답은 한 건도 적지 않는다(위치도 그대로) — 다시 시도한다", async () => {
+  it("한 쪽의 모양을 통째로 모르면 한 건도 적지 않는다(위치도 그대로) — 다시 시도한다", async () => {
     const w = world();
     w.list();
     await flush();
-    w.inbox.push({ ...pointer(1), url: "javascript:1" });
+    w.state.answer = { items: "x", nextCursor: "9" };
+    w.inbox.push(pointer(1));
     w.pump.wake();
     await flush();
     expect(w.view()).toMatchObject({ cursor: "0", problem: "BAD_RESPONSE" });
-    w.inbox[0] = pointer(1);
+    w.state.answer = undefined;
     await vi.advanceTimersByTimeAsync(1_000);
     expect(w.got).toEqual(["1"]);
+  });
+
+  it("못 읽는 한 건이 뒤의 알림을 막지 않는다 — 나머지는 모두 오고, 못 읽은 수와 틀린 칸의 이름이 남는다(값은 남기지 않는다)", async () => {
+    const w = world();
+    w.list();
+    await flush();
+    w.inbox.push(pointer(1), { ...pointer(2), id: "남의 글" }, { ...pointer(3), url: "javascript:1" }, pointer(4));
+    w.pump.wake();
+    await flush();
+    expect(w.got).toEqual(["1", "3", "4"]);
+    expect(w.view()).toMatchObject({ state: "on", cursor: "4" });
+    expect(w.view()).not.toHaveProperty("problem");
+    expect(w.pages.at(-1)).toMatchObject({ unreadable: 1 });
+    expect(w.logs.at(-1)).toEqual({ id: w.view().id, items: 3, unreadable: 1, misfits: ["id", "url"] });
+    w.inbox.push({ ...pointer(5), id: "x" });
+    w.pump.wake();
+    await flush();
+    expect(w.pages.at(-1), "읽을 것이 하나도 없어도 위치는 나아간다").toMatchObject({ cursor: "5", items: [], unreadable: 1 });
+    w.inbox.push(pointer(6));
+    w.pump.wake();
+    await flush();
+    expect(w.pages.at(-1)).not.toHaveProperty("unreadable");
+    expect(w.got).toEqual(["1", "3", "4", "6"]);
   });
 });

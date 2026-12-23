@@ -48,13 +48,15 @@ export interface NotifyView {
   ownAgent?: string;
   /** 조건의 UUID → 이름 — 켤 때 서버가 준 것. 보이는 데만 쓴다. */
   names?: Record<string, string>;
+  /** 모양을 몰라 우편으로 못 옮긴 알림 수(원본은 웹 알림함에 있다) — 없으면 0. */
+  unreadable?: number;
   /** 우편이 와도 저절로 깨지 않는 세션이다 — 사람이나 에이전트가 직접 읽는다. */
   manual?: true;
 }
 
-/** 다리가 holder 에 적는 한 가지 — page: 우편과 새 위치를 함께(expected = 읽기 시작한 위치 · 시작이면 null) · problem: 못 듣는 까닭(stop 이면 구독을 멈춘다). */
+/** 다리가 holder 에 적는 한 가지 — page: 우편·못 읽은 수와 새 위치를 함께(expected = 읽기 시작한 위치 · 시작이면 null) · problem: 못 듣는 까닭(stop 이면 구독을 멈춘다). */
 export type NotifyChange =
-  | { kind: "page"; expected: string | null; cursor: string; items: WebPointer[] }
+  | { kind: "page"; expected: string | null; cursor: string; items: WebPointer[]; unreadable?: number }
   | { kind: "problem"; code: string; stop?: true };
 
 /** 다시 켜야 풀리는 거절 — 그 밖의 거절은 일시로 보고 다시 시도한다(새 위치로 조용히 건너뛰지 않는다). */
@@ -84,6 +86,8 @@ const count = (value: unknown): value is number => typeof value === "number" && 
 const code = (value: unknown): value is string => typeof value === "string" && CODE.test(value);
 
 const uuid = (value: unknown): value is string => typeof value === "string" && isUuid(value);
+/** 서버 자원의 UUID — 카드·문서는 줄표 없는 32자, 프로젝트·워크스페이스·폴더는 줄표 있는 것과 옛 32자가 섞여 있다(개발 DB 12-23). 받은 모양 그대로 쓴다. */
+const resourceUuid = (value: unknown): value is string => uuid(value) || (typeof value === "string" && /^[0-9a-f]{32}$/.test(value));
 
 /**
  * 조건 하나 — 정렬·중복 제거(같은 조건은 같은 모양). 모양이 틀리면 undefined. ★모르는 칸도 틀린 것이다 — 버리고 받으면 고른 것보다 넓게 듣는다. 순수 함수.
@@ -92,7 +96,7 @@ export function notifyFilter(value: unknown): NotifyFilter | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const { workspaces, projects, agent, kinds, directOnly, includeBacklog, ...unknown } = value as Record<string, unknown>;
   const list = (items: unknown, item: (one: unknown) => boolean): boolean => items === undefined || (Array.isArray(items) && items.length > 0 && items.every(item));
-  if (Object.keys(unknown).length > 0 || !list(workspaces, uuid) || !list(projects, uuid) || !list(kinds, code)) return undefined;
+  if (Object.keys(unknown).length > 0 || !list(workspaces, resourceUuid) || !list(projects, resourceUuid) || !list(kinds, code)) return undefined;
   if (agent !== undefined && agent !== "person" && agent !== "all" && !uuid(agent)) return undefined;
   if (![directOnly, includeBacklog].every((flag) => flag === undefined || flag === true)) return undefined;
   const sorted = (items: unknown): string[] => [...new Set(items as string[])].sort();
@@ -108,35 +112,48 @@ function wireFilter({ workspaces, projects, agent, kinds, directOnly, includeBac
 
 /** UUID → 이름 — 이름은 남이 쓴 글이라 제어 글자를 지운다. 모양이 틀린 줄은 뺀다(보이는 데만 쓴다). 순수 함수. */
 export function notifyNames(value: unknown): Record<string, string> | undefined {
-  const names = Object.entries(record(value)).flatMap(([id, name]) => (isUuid(id) && typeof name === "string"
+  const names = Object.entries(record(value)).flatMap(([id, name]) => (resourceUuid(id) && typeof name === "string"
     ? [[id, name.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ").trim()] as const] : []));
   return names.length > 0 ? Object.fromEntries(names) : undefined;
 }
 
-/** 가리키는 값 하나 — 아는 칸만 새로 담는다. 모양이 틀리면 undefined. 순수 함수. */
-export function webPointer(value: unknown, event: "event" | "kind" = "event"): WebPointer | undefined {
+/**
+ * 가리키는 값 하나 — 아는 칸만 새로 담는다. 꼭 있어야 하는 칸(id·순번·종류·건수·대상 종류)이 틀리면 undefined, 나머지는 틀린 칸만 뺀다.
+ * 틀린 칸의 이름은 misfits 에 더한다(값은 남이 쓴 글일 수 있어 담지 않는다).
+ */
+export function webPointer(value: unknown, event: "event" | "kind" = "event", misfits: Set<string> = new Set()): WebPointer | undefined {
   const item = record(value);
   const target = record(item.target);
+  const { id, seq, count: number, url } = item;
   const kind = item[event];
-  if (typeof item.id !== "string" || !isUuid(item.id) || typeof item.seq !== "string" || !/^\d+$/.test(item.seq) || !code(kind) || !count(item.count)) return undefined;
-  if (!code(target.type) || (target.uuid !== undefined && (typeof target.uuid !== "string" || !isUuid(target.uuid)))) return undefined;
-  if (![target.commentId, target.messageSeq].every((part) => part === undefined || count(part))) return undefined;
-  if (item.url !== undefined && (typeof item.url !== "string" || item.url.length > MAIL_MAX_BYTES || !LINK.test(item.url))) return undefined;
-  return { id: item.id, seq: item.seq, event: kind, count: item.count,
-    target: { type: target.type, ...(target.uuid !== undefined ? { uuid: target.uuid as string } : {}),
-      ...(target.commentId !== undefined ? { commentId: target.commentId as number } : {}),
-      ...(target.messageSeq !== undefined ? { messageSeq: target.messageSeq as number } : {}) },
-    ...(item.url !== undefined ? { url: item.url as string } : {}) };
+  const { type, uuid: resource, commentId, messageSeq } = target;
+  const fits = (name: string, ok: boolean): boolean => {
+    if (!ok) misfits.add(name);
+    return ok;
+  };
+  const needed = [fits("id", uuid(id)), fits("seq", typeof seq === "string" && /^\d+$/.test(seq)), fits(event, code(kind)), fits("count", count(number)),
+    fits("target.type", code(type))];
+  if (needed.includes(false)) return undefined;
+  return { id: id as string, seq: seq as string, event: kind as string, count: number as number,
+    target: { type: type as string, ...(resource !== undefined && fits("target.uuid", resourceUuid(resource)) ? { uuid: resource as string } : {}),
+      ...(commentId !== undefined && fits("target.commentId", count(commentId)) ? { commentId: commentId as number } : {}),
+      ...(messageSeq !== undefined && fits("target.messageSeq", count(messageSeq)) ? { messageSeq: messageSeq as number } : {}) },
+    ...(url !== undefined && fits("url", typeof url === "string" && url.length <= MAIL_MAX_BYTES && LINK.test(url)) ? { url: url as string } : {}) };
 }
 
-/** 서버 답(snapshot·delta) → 한 쪽. 한 건이라도 모양이 틀리면 던진다 — 빼고 넘어가면 그 알림을 조용히 잃는다. */
-function webPage(answer: Record<string, unknown>): { cursor: string; items: WebPointer[]; more: boolean; names?: Record<string, string> } {
-  const items = answer.items === undefined ? [] : Array.isArray(answer.items) ? answer.items.map((item) => webPointer(item, "kind")) : [undefined];
-  if (typeof answer.nextCursor !== "string" || answer.nextCursor === "" || items.includes(undefined)) {
+/**
+ * 서버 답(snapshot·delta) → 한 쪽. 쪽의 모양(위치·목록)을 모르면 던진다. ★한 건의 모양이 틀렸다고 던지지 않는다 — 그 쪽을 되풀이하며 뒤의 알림까지 모두
+ * 막는다(실물 12-23). 못 읽는 건은 세어서(unreadable) 남기고 넘어간다.
+ */
+function webPage(answer: Record<string, unknown>): { cursor: string; items: WebPointer[]; unreadable: number; misfits: string[]; more: boolean; names?: Record<string, string> } {
+  const { items: listed = [], nextCursor: cursor } = answer;
+  if (typeof cursor !== "string" || cursor === "" || !Array.isArray(listed)) {
     throw new TermError("BAD_RESPONSE", "AiNecto answered the notification request in a shape this version does not know.");
   }
+  const misfits = new Set<string>();
+  const items = listed.flatMap((item) => webPointer(item, "kind", misfits) ?? []);
   const names = notifyNames(answer.names);
-  return { cursor: answer.nextCursor, items: items as WebPointer[], more: answer.hasMore === true, ...(names ? { names } : {}) };
+  return { cursor, items, unreadable: listed.length - items.length, misfits: [...misfits], more: answer.hasMore === true, ...(names ? { names } : {}) };
 }
 
 /** `ls` 줄의 notify 칸 — 모양이 틀리면 undefined(구독을 모르는 것과 같다). 순수 함수. */
@@ -147,7 +164,8 @@ export function notifyView(value: unknown): NotifyView | undefined {
   const names = notifyNames(view.names);
   return { id: view.id, filter, state: view.state, room: view.room, ...(typeof view.problem === "string" ? { problem: view.problem } : {}),
     ...(typeof view.cursor === "string" ? { cursor: view.cursor } : {}), ...(typeof view.ownAgent === "string" ? { ownAgent: view.ownAgent } : {}),
-    ...(names ? { names } : {}), ...(view.manual === true ? { manual: true } : {}) };
+    ...(names ? { names } : {}), ...(count(view.unreadable) && view.unreadable > 0 ? { unreadable: view.unreadable } : {}),
+    ...(view.manual === true ? { manual: true } : {}) };
 }
 
 export interface NotifyRow {
@@ -164,7 +182,8 @@ export interface NotifyPumpDeps {
   call(body: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** holder 에 적는다 — 답은 적은 뒤의 구독(앞 위치가 달라 적지 않았으면 지금 것) · 구독이 없으면 undefined. */
   put(session: Pick<NotifyRow, "name" | "instance">, id: string, change: NotifyChange, names?: Record<string, string>): Promise<NotifyView | undefined>;
-  log(line: { id: string; items?: number; code?: string; message?: string; stopped?: true; retryMs?: number }): void;
+  /** unreadable = 못 읽고 넘어간 건수 · misfits = 모양이 틀려 뺀 칸의 이름(값은 없다). */
+  log(line: { id: string; items?: number; unreadable?: number; misfits?: string[]; code?: string; message?: string; stopped?: true; retryMs?: number }): void;
 }
 
 interface Line extends NotifyRow {
@@ -252,10 +271,14 @@ export class NotifyPump {
     }
     if (answer.more && answer.cursor === cursor) throw new TermError("NO_PROGRESS", "AiNecto returned the same position with more to read.");
     if (answer.cursor !== cursor || line.notify.problem !== undefined) {
-      const next = await this.deps.put(line, line.notify.id, { kind: "page", expected: cursor ?? null, cursor: answer.cursor, items: answer.items }, answer.names);
+      const next = await this.deps.put(line, line.notify.id, { kind: "page", expected: cursor ?? null, cursor: answer.cursor, items: answer.items,
+        ...(answer.unreadable > 0 ? { unreadable: answer.unreadable } : {}) }, answer.names);
       if (!next) return this.forget(line);
       line.notify = next;
-      if (answer.items.length > 0 || cursor === undefined) this.deps.log({ id: next.id, items: answer.items.length });
+      if (answer.items.length > 0 || answer.misfits.length > 0 || cursor === undefined) {
+        this.deps.log({ id: next.id, items: answer.items.length, ...(answer.unreadable > 0 ? { unreadable: answer.unreadable } : {}),
+          ...(answer.misfits.length > 0 ? { misfits: answer.misfits } : {}) });
+      }
       // 시작 위치를 정하는 사이 온 것 · 남은 쪽 · 앞 위치가 달라 적지 않은 것 · 바꾸기 전 구독의 위치를 물려받은 것 — 바로 이어 읽는다.
       if (cursor === undefined || answer.more || next.cursor !== answer.cursor) line.due = true;
     }

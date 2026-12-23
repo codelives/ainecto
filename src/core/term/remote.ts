@@ -120,7 +120,7 @@ export type RemoteLogRecord =
   /** 서버가 링크를 잊어(api 재시작) 같은 PC 로 다시 열었다. */
   | { event: "remote_reopened"; reason: string; previousLinkId: string; linkId: string; channelsDropped: number }
   /** 웹 알림 구독(06) — 우편으로 넣은 수, 또는 못 읽은 까닭과 다음 시도까지(stopped 면 다시 켜야 한다). 커서·알림 내용은 남기지 않는다. */
-  | { event: "remote_notify"; id: string; items?: number; code?: string; message?: string; stopped?: true; retryMs?: number }
+  | { event: "remote_notify"; id: string; items?: number; unreadable?: number; misfits?: string[]; code?: string; message?: string; stopped?: true; retryMs?: number }
   /** 원격 상태가 바뀌었다(웹 끊기 등). */
   | { event: "remote_state"; remote: string }
   /** 웹이 보는 (채널, 세션)이 바뀌었다. */

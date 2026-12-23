@@ -15,6 +15,7 @@ interface Subscription {
   filter: NotifyFilter;
   ownAgent?: string;
   names?: Record<string, string>;
+  unreadable?: number;
   state: NotifyState;
   cursor?: string;
   /** 바꾸기 전 구독이 읽은 위치 — 서버가 새 조건을 받아들이면 «지금»이 아니라 여기서 잇는다. */
@@ -69,7 +70,7 @@ export class NotifyDesk {
     // 위치 자체가 거절된 구독만 «지금부터» 다시 시작한다.
     const resume = mine && now.problem !== "CURSOR_INVALID" ? now.cursor ?? now.resume : undefined;
     const next: Subscription = { id: randomUUID(), owner, filter, ...(ownAgent !== undefined ? { ownAgent } : {}), state: "starting",
-      ...(resume !== undefined ? { resume } : {}), settled, settle };
+      ...(resume !== undefined ? { resume } : {}), ...(mine && now.unreadable ? { unreadable: now.unreadable } : {}), settled, settle };
     this.subscriptions.set(session, next);
     this.host.changed();
     let timer: NodeJS.Timeout | undefined;
@@ -99,6 +100,7 @@ export class NotifyDesk {
       now.cursor = now.resume ?? change.cursor;
       delete now.resume;
       if (names) now.names = names;
+      if (change.unreadable) now.unreadable = (now.unreadable ?? 0) + change.unreadable;
       now.state = "on";
       delete now.problem;
       session.mailbox.arrive(change.items, now.owner);
@@ -125,8 +127,8 @@ export class NotifyDesk {
     return now !== undefined && owner !== undefined && sameOwner(now.owner, owner);
   }
 
-  private shown(session: TermSession, { id, filter, ownAgent, names, state, problem }: Subscription): NotifyView {
+  private shown(session: TermSession, { id, filter, ownAgent, names, unreadable, state, problem }: Subscription): NotifyView {
     return { id, filter, state, room: session.mailbox.room(), ...(problem !== undefined ? { problem } : {}), ...(ownAgent !== undefined ? { ownAgent } : {}),
-      ...(names ? { names } : {}), ...(this.host.wakes(session) ? {} : { manual: true as const }) };
+      ...(names ? { names } : {}), ...(unreadable ? { unreadable } : {}), ...(this.host.wakes(session) ? {} : { manual: true as const }) };
   }
 }

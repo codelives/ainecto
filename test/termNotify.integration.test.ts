@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { FakeRemoteServer } from "./support/fakeRemoteServer";
+import { FakeRemoteServer, WEB_CARD, WEB_CARD_URL } from "./support/fakeRemoteServer";
 import { call, coordinator, json, LONG, noticed, ok, pastes, pcBridgeSession, rig, ROOT, runs, screen, sessions, sleep, tool, TSX, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
 
 /**
@@ -68,16 +68,19 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
 
     const first = fake.notifyWeb("DECISION_ANSWERED");
     expect(await drain(await noticed("lead"))).toMatchObject([{ kind: "notification", trusted: false, from: "web",
-      data: { id: first, event: "DECISION_ANSWERED", count: 1, target: { type: "KANBAN_CARD", commentId: 7 }, url: `https://ainecto.test/n/${first}` } }]);
+      data: { id: first, event: "DECISION_ANSWERED", count: 1, target: { type: "KANBAN_CARD", uuid: WEB_CARD, commentId: 7 }, url: WEB_CARD_URL } }]);
 
     // 쓰던 글이 있으면 건드리지 않고 모았다가, 칸이 비면 한 번에.
     await ok("term", "send", "lead", "--", "쓰던 글");
     await until(async () => (await screen("lead")).join("\n").includes("쓰던 글"), "draft on screen");
+    fake.notifyWeb("CARD_COMMENTED", "모르는 모양");   // 못 읽는 한 건이 뒤의 것을 막지 않는다
     const [second, third] = [fake.notifyWeb(), fake.notifyWeb()];
     await sleep(QUIET_MS * 2);
     expect(notices(), "쓰던 글").toHaveLength(1);
     await ok("term", "send", "lead", "--", "\x15");   // Ctrl-U — 칸을 비운다
     expect((await drain(await noticed("lead", 2))).map((mail) => mail.data.id)).toEqual([second, third]);
+    expect(await notify("ls")).toMatchObject({ subscriptions: [{ notify: { state: "on", unreadable: 1 } }] });
+    expect(await ok("term", "notify", "ls")).toContain("1 notification(s) could not be read");
 
     fake.restart();
     const missed = fake.notifyWeb();
@@ -92,7 +95,7 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
     for (const notice of notices()) expect(notice).toMatch(/^\x1b\[200~\[Mail\] \d+ messages\. Run mail_exchange take [0-9a-f-]{36}\x1b\[201~\r?$/);
     for (const log of ["daemon.log", "holder.log", "remote.log"]) {
       const file = join(rig.home, ".ainecto/term", log);
-      if (existsSync(file)) expect(readFileSync(file, "utf8"), log).not.toMatch(/WEBMARK|ainecto\.test\/n\//);
+      if (existsSync(file)) expect(readFileSync(file, "utf8"), log).not.toMatch(/WEBMARK|ainecto\.test\/app|모르는 모양/);
     }
     expect(fake.calls.filter((call) => call.op === "sessions").map((call) => call.raw).join("\n"), "목록에는 구독이 없다").not.toContain("notify");
   }, LONG * 3);

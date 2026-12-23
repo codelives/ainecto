@@ -79,10 +79,11 @@ function filterOf({ flags }: ParsedTermArgs): NotifyFilter {
   return filter;
 }
 
-function stateText({ state, problem }: NotifyView): string {
+function stateText({ state, problem, unreadable }: NotifyView): string {
   const why = problem === undefined ? "" : ` (${notifyProblem(problem)})`;
-  if (state === "on") return problem === undefined ? "listening" : `waiting${why}`;
-  return state === "stopped" ? `stopped${why}` : `starting${why || " (check again with `ainecto term notify ls`)"}`;
+  const lost = unreadable ? `, ${unreadable} notification(s) could not be read (see your AiNecto inbox on the web)` : "";
+  if (state === "on") return (problem === undefined ? "listening" : `waiting${why}`) + lost;
+  return (state === "stopped" ? `stopped${why}` : `starting${why || " (check again with `ainecto term notify ls`)"}`) + lost;
 }
 
 /** 조건 — 서버가 준 이름으로, 이름을 모르면 UUID 로. */
