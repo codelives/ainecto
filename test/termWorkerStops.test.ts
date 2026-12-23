@@ -153,9 +153,11 @@ describe("보고 없이 차례를 끝낸 작업자", () => {
 
   it("오류로 멈춤 · 화면의 한도 문구 · 하위가 일하는 동안은 일하는 중", async () => {
     const r = rig();
+    r.state.due = true;
     r.to("working", "error");
     await after(WORKER_DONE_QUIET_MS);
-    expect(r.read()).toEqual(["errored"]);
+    expect(r.read(), "오류 난 앱에는 우편이 들어가지 않는다").toEqual(["errored"]);
+    r.state.due = false;
     r.state.screen = ["  ⎿  You've hit your limit · resets 3pm (Asia/Seoul)"];
     r.to("working", "rest");
     await after(WORKER_DONE_QUIET_MS);

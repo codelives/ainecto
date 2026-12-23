@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WORKER_DONE_QUIET_MS } from "../src/core/term/limits";
-import { agentFile, call, coordinator, LONG, noticed, ok, pastes, rig, sleep, tool, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
+import { agentFile, call, coordinator, LONG, noticed, ok, pastes, personCli, rig, sleep, tool, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
 
 /**
  * 멈춘 작업자를 총괄에게 알리기(workerStops) — 진짜 CLI·바깥·holder·PTY 와 가짜 도구. 판정의 세부(기다림·경합)는 termWorkerStops.test.ts.
@@ -64,40 +64,43 @@ describe.runIf(VERIFIED)("멈춘 작업자 — 보고 없이 끝낸 차례", () 
     await ok("term", "key", "solo", "Enter");
     const shell = await hire(lead, "shell", "codex", "shell");
     const child = await hire(lead, "child", "claude", "child");
+    const tray = await hire(lead, "tray", "agy", "tray");
     const quiet = [];
     for (const agent of TOOLS) quiet.push(await hire(lead, `quiet-${agent}`, agent));
     for (const { name } of quiet) await logged(name, "told finished");
     await noticed("lead");
-    await logged("shell", "held finished background");
+    for (const name of ["shell", "tray"]) await logged(name, "held finished background");
     await sleep(SETTLED_MS);
     for (const { name } of quiet) expect(log(name), name).toEqual(["told finished"]);
-    expect(log("shell")).toEqual(["held finished background"]);
+    for (const name of ["shell", "tray"]) expect(log(name), name).toEqual(["held finished background"]);
     expect(log("child")).toEqual([]);
 
     const mails = await readAll();
     expect(mails.map(({ from }) => from).sort()).toEqual(quiet.map(({ instance }) => instance).sort());
     for (const mail of mails) expect(mail).toMatchObject({ kind: "question", source: "holder", stop: "finished", data: { body: expect.stringContaining("ended its turn without sending a result") } });
 
-    mode("shell", "");
-    mode("child", "");
-    await logged("shell", "told finished");
-    await logged("child", "told finished");
-    expect((await readAll()).map(({ from }) => from).sort()).toEqual([shell.instance, child.instance].sort());
+    for (const { name } of [shell, child, tray]) mode(name, "");
+    for (const { name } of [shell, child, tray]) await logged(name, "told finished");
+    expect((await readAll()).map(({ from }) => from).sort()).toEqual([shell, child, tray].map(({ instance }) => instance).sort());
     expect([...log("solo"), ...log("lead"), ...log("keep")]).toEqual([]);
   }, LONG * 2);
 
-  it("질문하고 끝낸 차례는 알리지 않는다 — 답을 받고 또 말없이 끝내면 알린다 · 진행 보고만 하고 끝내면 알린다 · 결과를 냈으면 알리지 않는다", async () => {
+  it("질문하고 끝낸 차례는 알리지 않는다 — 답을 받고 또 말없이 끝내거나 답 없이 닫히면 알린다 · 진행 보고만 하고 끝내면 알린다 · 결과를 냈으면 알리지 않는다", async () => {
     const lead = await coordinator();
-    const [asker, talker, doer] = [await hire(lead, "asker", "claude", "turn"), await hire(lead, "talker", "codex", "turn"), await hire(lead, "doer", "codex", "turn")];
+    const [asker, talker, doer, waiter] = [await hire(lead, "asker", "claude", "turn"), await hire(lead, "talker", "codex", "turn"), await hire(lead, "doer", "codex", "turn"),
+      await hire(lead, "waiter", "claude", "turn")];
     const asked = await tool("asker", { action: "send", seq: 1, type: "question", attemptId: asker.attemptId, body: "어느 폴더?" }, true);
     await tool("talker", { action: "send", seq: 1, type: "report", attemptId: talker.attemptId, body: "반쯤 했음" }, true);
     await tool("doer", { action: "send", seq: 1, type: "done", attemptId: doer.attemptId, outcome: "succeeded", result: "끝", evidence: "근거" }, true);
-    for (const { name } of [asker, talker, doer]) mode(name, "");
-    await logged("asker", "held finished question");
+    const open = await tool("waiter", { action: "send", seq: 1, type: "question", attemptId: waiter.attemptId, body: "배포할까요?", needsUser: true }, true);
+    for (const { name } of [asker, talker, doer, waiter]) mode(name, "");
+    for (const name of ["asker", "waiter"]) await logged(name, "held finished question");
     await logged("talker", "told finished");
     await sleep(SETTLED_MS);
-    expect(log("asker")).toEqual(["held finished question"]);
+    for (const name of ["asker", "waiter"]) expect(log(name), name).toEqual(["held finished question"]);
     expect(log("doer")).toEqual([]);
+    expect(personCli(["term", "mail", "decide", "--to", lead, open.mailId, "--dismiss"])).toMatchObject({ ok: true, data: { status: "dismissed" } });
+    await logged("waiter", "told finished");
 
     expect(await tool("lead", { action: "send", seq: 1, type: "report", attemptId: asker.attemptId, body: "docs", replyTo: asked.mailId })).toMatchObject({ status: "stored" });
     await noticed("asker");

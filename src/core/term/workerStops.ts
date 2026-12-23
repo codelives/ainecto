@@ -202,13 +202,16 @@ export class WorkerStops {
     this.tell(worker, watch, last.errand, limited ? "usage-limit" : last.stop);
   }
 
-  /** 멈춘 것이 아니라 기다리는 것인가 — 우편이 깨울 것이거나, 차례 끝이면 답을 기다리는 질문이 있거나 이미 알린 뒤 새로 보낸 글이 없다. */
+  /**
+   * 멈춘 것이 아니라 기다리는 것인가 — 우편이 깨울 것이거나, 차례 끝이면 답을 기다리는 질문이 있거나 이미 알린 뒤 새로 보낸 글이 없다.
+   * 오류로 멈춘 앱에는 우편 안내를 넣지 않으므로(TermSession.noticeOpen) 우편이 있어도 알린다.
+   */
   private holding(worker: TermSession, watch: Watch, { attempt }: Errand, stop: WorkerStop): StopHold | undefined {
     if (stop === "finished") {
       if (attempt.talk?.asked !== undefined) return "question";
       if ((attempt.talk?.sent ?? 0) <= watch.reported) return "repeated";
     }
-    return stop !== "start-ready" && stop !== "needs-input" && this.host.due(worker) ? "mail" : undefined;
+    return (stop === "finished" || stop === "start-unconfirmed") && this.host.due(worker) ? "mail" : undefined;
   }
 
   private hold(worker: TermSession, watch: Watch, stop: WorkerStop, why: StopHold): void {
