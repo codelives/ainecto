@@ -43,7 +43,8 @@ export class NotifyDesk {
    * 켜기·바꾸기(filter) 또는 끄기. 같은 조건으로 이미 듣고 있으면 그대로 둔다. 켜면 서버가 조건을 받아들일 때까지 잠깐 기다린다 — 그 사이 거절되면 던지고
    * ★앞 구독을 그대로 둔다. 답이 없으면 starting 으로 답한다(다리가 이어서 정한다).
    * 바꾸기는 앞 구독의 위치를 물려받아 잇고 안 읽은 우편도 둔다(놓침·겹침 0). 새 id 라 앞 조건으로 읽던 쪽은 적히지 않는다.
-   * 끄거나 소유자가 바뀌면 안 읽은 알림 우편을 버리고(원본은 웹 알림함에 있다) 그 수를 준다.
+   * 끄거나 소유자가 바뀌면 안 읽은 알림 우편을 이미 안내에 붙인 것까지 버리고(원본은 웹 알림함에 있다) 그 수를 준다. 켜지 않고 연결만 다른 소유자로 바뀐
+   * 동안은 우편함이 막는다(Mailbox.relink).
    */
   async set(session: TermSession, filter: NotifyFilter | undefined, ownAgent?: string): Promise<{ notify?: NotifyView; dropped: number }> {
     const now = this.subscriptions.get(session);
@@ -80,7 +81,7 @@ export class NotifyDesk {
       this.host.changed();
       throw new TermError("TERM_NOTIFY_REFUSED", `Nothing was changed: ${notifyProblem(next.problem ?? "")}.`);
     }
-    return { notify: this.shown(session, next), dropped: now && !mine ? session.mailbox.dropNotifications() : 0 };
+    return { notify: this.shown(session, next), dropped: now && !mine ? session.mailbox.dropNotifications(owner) : 0 };
   }
 
   /**
@@ -100,7 +101,7 @@ export class NotifyDesk {
       if (names) now.names = names;
       now.state = "on";
       delete now.problem;
-      session.mailbox.arrive(change.items);
+      session.mailbox.arrive(change.items, now.owner);
     }
     now.settle();
     return { ...this.shown(session, now), ...(now.cursor !== undefined ? { cursor: now.cursor } : {}) };

@@ -5,6 +5,7 @@ import { Mailbox } from "../src/core/term/mailbox";
 import type { NoticeHold, NoticeOutcome, Pointer, PointerSight } from "../src/core/term/mailPointer";
 import { readMailFlow } from "../src/core/term/mailView";
 import { MailWake } from "../src/core/term/mailWake";
+import type { SessionOwner } from "../src/core/term/protocol";
 import type { TermSession } from "../src/core/term/session";
 import { WorkerDesk, type AttemptMail, type DeskContext } from "../src/core/term/workerDesk";
 
@@ -12,6 +13,9 @@ import { WorkerDesk, type AttemptMail, type DeskContext } from "../src/core/term
  * 우편 자동 깨우기(총괄 자동 수신 설계 «2») — 진짜 장부(WorkerDesk)·우편함(Mailbox)·깨우기(MailWake). 가짜는 PTY 쪽(입력칸)뿐이고 붙인 줄과 Enter 를 센다.
  */
 const SERVER = "ainecto_mail_0a1b2c3d";
+/** 웹 알림을 켠 PC 연결의 주체. */
+const OWNER: SessionOwner = { endpoint: "https://ainecto.test/mcp", userId: "u", subject: "person", pcId: "p" };
+const web = (event: string) => ({ id: randomUUID(), seq: "1", event, count: 1, target: { type: "KANBAN_CARD" }, url: "https://ainecto.test/x" });
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** 입력칸 하나를 가진 가짜 세션 — 칸의 글·Enter 수·막힘을 시험이 바꾼다. */
@@ -84,7 +88,12 @@ class FakeSession {
   }
 
   private async enter(pointer: Pointer, hold: NoticeHold): Promise<NoticeOutcome> {
-    hold.check();
+    try {
+      hold.check();
+    } catch (error) {
+      // 진짜 세션처럼 — 붙인 줄은 두고 Enter 만 미룬다(TermSession.noticeOutcome).
+      return { state: "held", code: (error as { code: string }).code };
+    }
     hold.pressing();
     this.enters += 1;
     if (this.mode !== "stuck") this.box = "";
@@ -396,10 +405,9 @@ describe("우편 자동 깨우기 — 깨움 사유와 묶음", () => {
 
   it("웹 알림(06) — 총괄과 결과를 낸 작업자까지 깨운다 · 막혀 있으면 모았다가 한 번 · 안내에 내용 0 · 구독한 소유자의 연결이 아니면 0회", async () => {
     const r = await rig();
-    const web = (event: string) => ({ id: randomUUID(), seq: "1", event, count: 1, target: { type: "KANBAN_CARD" }, url: "https://ainecto.test/x" });
     r.main.open = false;
-    r.main.mailbox.arrive([web("CARD_COMMENTED")]);
-    r.main.mailbox.arrive([web("COMMENT_REPLIED")]);
+    r.main.mailbox.arrive([web("CARD_COMMENTED")], OWNER);
+    r.main.mailbox.arrive([web("COMMENT_REPLIED")], OWNER);
     await r.settle();
     expect(r.main.pasted, "권한 창 등").toEqual([]);
     r.main.open = true;
@@ -409,7 +417,7 @@ describe("우편 자동 깨우기 — 깨움 사유와 묶음", () => {
     expect(r.drain(r.main, r.main.pasted[0]!)).toEqual(["CARD_COMMENTED", "COMMENT_REPLIED"]);
 
     r.set({ hears: false });
-    r.main.mailbox.arrive([web("CARD_BLOCKED")]);
+    r.main.mailbox.arrive([web("CARD_BLOCKED")], OWNER);
     await r.settle();
     expect(r.main.pasted).toHaveLength(1);
     r.set({ hears: true });
@@ -418,7 +426,7 @@ describe("우편 자동 깨우기 — 깨움 사유와 묶음", () => {
 
     const a = await r.hire("a");
     await r.done(a.worker, a.attemptId);
-    a.worker.mailbox.arrive([web("CARD_ASSIGNED")]);
+    a.worker.mailbox.arrive([web("CARD_ASSIGNED")], OWNER);
     await r.settle();
     expect(r.drain(a.worker, a.worker.pasted[0]!)).toEqual(["CARD_ASSIGNED"]);
   });
@@ -528,6 +536,67 @@ describe("우편 자동 깨우기 — 경합과 누락", () => {
     await r.settle();
     expect(r.main.pasted, "미전달이 확실하므로 새 안내").toHaveLength(3);
     expect(r.drain(r.main, r.main.pasted[2]!)).toEqual(["q2"]);
+  });
+
+  it("붙여 둔 웹 알림 안내 — PC 가 다른 주체로 바뀌거나 끄면 Enter 를 누르지 않고 읽히지도 않는다 · 다른 우편은 막히지 않는다 · 그 주체가 돌아오면 새로 안내", async () => {
+    const OTHER: SessionOwner = { ...OWNER, userId: "other" };
+    for (const how of ["다른 주체", "끄기"] as const) {
+      const r = await rig();
+      const a = await r.hire("a");
+      const free = async (): Promise<void> => {
+        r.main.mode = "";
+        r.main.afterType = () => undefined;
+        r.main.open = true;
+        r.main.changes += 1;
+        r.main.onWake();
+        await r.settle();
+      };
+      r.main.mode = "held";
+      r.main.afterType = () => void (r.main.open = false);   // 붙인 바로 뒤에 창이 막는다
+      r.main.mailbox.arrive([web("CARD_COMMENTED")], OWNER);
+      await r.settle();
+      expect([r.main.pasted.map(count), r.main.enters]).toEqual([[1], 0]);
+      const first = r.main.pasted[0]!.split(" ").at(-1)!;
+      if (how === "끄기") r.main.mailbox.dropNotifications();
+      else r.main.mailbox.relink(OTHER);
+      r.set({ hears: false });
+      await free();
+      expect([r.main.pasted.length, r.main.enters], how).toEqual([1, 0]);
+      expect(r.main.mailbox.check(), how).toEqual({ empty: true, remaining: 0 });
+
+      // 작업자의 질문은 이 안내 뒤에서 기다리지 않는다 — 빈 안내를 보내고(읽을 것 0) 새 안내로 알린다.
+      await r.letter(a.worker, r.main, a.attemptId, "question", "q");
+      await r.settle();
+      expect([r.main.pasted.map(count), r.main.enters], how).toEqual([[1, 1], 2]);
+      expect(r.main.mailbox.take(first), how).toMatchObject({ status: expect.stringMatching(/^(?:done|gone)$/) });
+      expect(r.drain(r.main, r.main.pasted[1]!)).toEqual(["q"]);
+      if (how === "끄기") continue;
+      r.main.mailbox.relink(OWNER);
+      r.set({ hears: true });
+      await r.settle();
+      expect(r.drain(r.main, r.main.pasted[2]!)).toEqual(["CARD_COMMENTED"]);
+    }
+  });
+
+  it("붙인 뒤 Enter 직전에 주체가 바뀌어도 누르지 않는다 · 다른 우편과 함께 묶인 안내면 누르되 그 알림만 빠진다", async () => {
+    const OTHER: SessionOwner = { ...OWNER, userId: "other" };
+    const r = await rig();
+    r.main.afterType = () => r.main.mailbox.relink(OTHER);
+    r.main.mailbox.arrive([web("CARD_COMMENTED")], OWNER);
+    await r.settle();
+    expect([r.main.pasted.length, r.main.enters, r.outcomes]).toEqual([1, 0, ["held"]]);
+
+    const mixed = await rig();
+    const a = await mixed.hire("a");
+    mixed.main.open = false;
+    mixed.main.mailbox.arrive([web("CARD_COMMENTED")], OWNER);
+    await mixed.letter(a.worker, mixed.main, a.attemptId, "question", "q");
+    mixed.main.afterType = () => mixed.main.mailbox.relink(OTHER);
+    mixed.main.open = true;
+    mixed.main.onWake();
+    await mixed.settle();
+    expect([mixed.main.pasted.map(count), mixed.main.enters]).toEqual([[2], 1]);
+    expect(mixed.drain(mixed.main, mixed.main.pasted[0]!)).toEqual(["q"]);
   });
 
   it("Enter 뒤에도 남음 — 작업자면 총괄에게 전달 확인 질문 한 번(출처 holder), 다시 누르거나 붙이지 않는다 · 총괄 자신의 칸이면 상태만", async () => {

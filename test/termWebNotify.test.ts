@@ -48,11 +48,11 @@ describe("우편함", () => {
   it("안 읽은 같은 알림은 새 판으로 바뀌어 맨 뒤로 — 옛 수령표는 gone · 읽은 뒤 다시 오면 새 한 건", () => {
     const box = new Mailbox(randomUUID(), true);
     const id = randomUUID();
-    box.arrive([pointer(1, id), pointer(2)]);
+    box.arrive([pointer(1, id), pointer(2)], OWNER);
     const first = box.check();
     if (!("receipt" in first)) throw new Error("mail expected");
     expect(first).toMatchObject({ kind: "notification", trusted: false, from: "web", data: { id, seq: "1", event: "CARD_COMMENTED" }, remaining: 1 });
-    box.arrive([{ ...pointer(3, id), count: 2 }]);
+    box.arrive([{ ...pointer(3, id), count: 2 }], OWNER);
     expect(box.status().pending).toBe(2);
     expect(box.ack(first.receipt)).toEqual({ status: "gone" });
     const next = box.check();
@@ -65,10 +65,76 @@ describe("우편함", () => {
   it("끄면 알림 우편만 버린다", () => {
     const [box, sender] = [new Mailbox(randomUUID(), true), new Mailbox(randomUUID(), true)];
     sender.send(box, { to: box.address, seq: 1, type: "report", body: "남는 글" });
-    box.arrive([pointer(1), pointer(2)]);
+    box.arrive([pointer(1), pointer(2)], OWNER);
     expect(box.room()).toBe(MAILBOX_MAX_ITEMS - 3);
     expect(box.dropNotifications()).toBe(2);
     expect(box.check()).toMatchObject({ data: { body: "남는 글" }, remaining: 0 });
+  });
+
+  const STRANGER: SessionOwner = { ...OWNER, userId: "other" };
+  /** 후보를 모두 한 안내로 묶어 그 상태까지 적는다. */
+  const announce = (box: Mailbox, state: "held" | "submitted"): string => {
+    const noticeId = box.claimNotice(box.candidates())!;
+    box.markNotice(noticeId, "held");
+    if (state === "submitted") box.markNotice(noticeId, "submitted");
+    return noticeId;
+  };
+
+  it("PC 가 다른 주체로 연결되면 앞 주체의 알림은 이미 붙인 안내로도 check·넣기로도 못 읽고 세지도 않는다 — 그 주체가 돌아오면 새로 안내할 수 있다", () => {
+    for (const state of ["held", "submitted"] as const) {
+      const box = new Mailbox(randomUUID(), true);
+      box.arrive([pointer(1), pointer(2)], OWNER);
+      const noticeId = announce(box, state);
+      const before = box.status().revision;
+      box.relink(OWNER);
+      expect(box.status(), "같은 주체의 재연결은 아무것도 바꾸지 않는다").toMatchObject({ pending: 2, revision: before });
+      expect(box.noticeRefs(noticeId)).toHaveLength(2);
+
+      box.relink(STRANGER);
+      expect(box.check(), state).toEqual({ empty: true, remaining: 0 });
+      if (state === "held") {
+        expect(box.recalled(noticeId)).toBe(true);
+        box.markNotice(noticeId, "submitted");   // 사람이 Enter 를 눌렀다
+      }
+      expect(box.take(noticeId)).toEqual({ status: "done", noticeId });
+      expect(box.claim(box.status().revision, "op")).toEqual({ ok: false, reason: "empty" });
+      expect([box.status().pending, box.candidates(), box.snapshot()]).toMatchObject([0, [], { pending: 0, droppable: 0 }]);
+      expect(box.flow()).toMatchObject({ stored: 0, notified: 0, taken: 0 });
+
+      box.relink(OWNER);
+      expect(box.candidates(), state).toHaveLength(2);
+      const again = announce(box, "submitted");
+      expect(box.take(again)).toMatchObject({ status: "mail", mail: { data: { seq: "1" } }, remaining: 1 });
+      expect(box.take(noticeId)).toMatchObject({ status: expect.stringMatching(/^(?:done|gone)$/) });
+    }
+  });
+
+  it("이미 받아 간 알림은 주체가 바뀐 뒤에도 처리했다고 할 수 있다 — 다시 읽지는 못하고, 돌아와도 다시 안내하지 않는다 · 다른 우편은 그대로", () => {
+    const [box, sender] = [new Mailbox(randomUUID(), true), new Mailbox(randomUUID(), true)];
+    box.arrive([pointer(1), pointer(2)], OWNER);
+    sender.send(box, { to: box.address, seq: 1, type: "report", body: "동료의 글" });
+    const taken = box.take(announce(box, "submitted"));
+    if (taken.status !== "mail") throw new Error("mail expected");
+    box.relink(STRANGER);
+    const other = box.check();
+    expect(other).toMatchObject({ data: { body: "동료의 글" }, remaining: 0 });
+    box.relink(OWNER);
+    expect(box.candidates().map((item) => item.mailId), "받아 간 것은 빼고").not.toContain(taken.mail.mailId);
+    box.relink(STRANGER);
+    expect(box.ack(taken.mail.receipt)).toEqual({ status: "acked", mailId: taken.mail.mailId, remaining: 1 });
+  });
+
+  it("끄면 붙여 둔 안내의 알림까지 버리고, 바꾼 주체의 새 알림은 남긴다", () => {
+    const box = new Mailbox(randomUUID(), true);
+    box.arrive([pointer(1), pointer(2)], OWNER);
+    const noticeId = announce(box, "held");
+    expect(box.dropNotifications()).toBe(2);
+    expect([box.recalled(noticeId), box.check()]).toEqual([true, { empty: true, remaining: 0 }]);
+    box.arrive([pointer(3)], OWNER);
+    announce(box, "held");
+    box.arrive([pointer(4)], STRANGER);
+    expect(box.dropNotifications(STRANGER)).toBe(1);
+    expect(box.check()).toMatchObject({ data: { seq: "4" }, remaining: 0 });
   });
 });
 
@@ -92,7 +158,7 @@ describe("구독의 원본(holder)", () => {
     expect(at.put(on, OWNER, id, page("now", "c1", [pointer(1)]))).toMatchObject({ cursor: "c1" });
     expect(at.put(on, OWNER, id, page("now", "c1", [pointer(1)])), "답을 잃고 다시 보낸 쪽 — 두 번 넣지 않는다").toMatchObject({ cursor: "c1" });
     expect(on.mailbox.status().pending).toBe(1);
-    on.mailbox.arrive(Array.from({ length: MAILBOX_MAX_ITEMS - 2 }, (_, index) => pointer(index + 10)));
+    on.mailbox.arrive(Array.from({ length: MAILBOX_MAX_ITEMS - 2 }, (_, index) => pointer(index + 10)), OWNER);
     expect(at.put(on, OWNER, id, page("c1", "c3", [pointer(200), pointer(201)]))).toMatchObject({ cursor: "c1", room: 1 });
     expect(on.mailbox.status().pending).toBe(MAILBOX_MAX_ITEMS - 1);
   });
@@ -171,6 +237,27 @@ describe("구독의 원본(holder)", () => {
     at.put(on, link.owner, at.listing(on, link.owner).notify!.id, page(null, "c9"));
     expect(await answer).toMatchObject({ dropped: 1 });
     expect(at.listing(on, link.owner).notify).toMatchObject({ cursor: "c9" });
+  });
+
+  it("안내를 붙여 둔 채(Enter 전) 끄거나 다른 계정으로 다시 켜도 앞 계정의 알림이 남지 않는다 — 켜면서 함께 온 새 계정의 알림은 남는다", async () => {
+    for (const next of ["off", "other"] as const) {
+      const link = { owner: OWNER };
+      const at = desk(link);
+      const on = session();
+      const { id } = await turnOn(at, on);
+      at.put(on, OWNER, id, page("now", "c1", [pointer(1)]));
+      on.mailbox.markNotice(on.mailbox.claimNotice(on.mailbox.candidates())!, "held");
+      if (next === "off") {
+        expect(await at.set(on, undefined)).toEqual({ dropped: 1 });
+        expect(on.mailbox.check()).toEqual({ empty: true, remaining: 0 });
+        continue;
+      }
+      link.owner = { ...OWNER, userId: "other" };
+      const answer = at.set(on, { projects: [PROJECT] });
+      at.put(on, link.owner, at.listing(on, link.owner).notify!.id, page(null, "c9", [pointer(9)]));
+      expect(await answer).toMatchObject({ dropped: 1 });
+      expect(on.mailbox.check()).toMatchObject({ data: { seq: "9" }, remaining: 0 });
+    }
   });
 
   it("켠 채로 바꾸는 사이 온 알림 — 앞 조건으로 읽던 답은 버리고 같은 위치부터 새 조건으로 읽어, 놓치지도 두 번 받지도 않는다", async () => {

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
-import { call, coordinator, json, LONG, noticed, ok, pastes, pcBridgeSession, rig, ROOT, runs, screen, sleep, tool, TSX, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
+import { call, coordinator, json, LONG, noticed, ok, pastes, pcBridgeSession, rig, ROOT, runs, screen, sessions, sleep, tool, TSX, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
 
 /**
  * 고른 세션의 웹 알림(term 우편함 06) 한 바퀴 — 진짜 CLI·바깥·holder·PTY·다리 + 서버 대역 + 가짜 도구. 켜기 → 커밋된 알림이 쉬는 총괄을 깨움 → 도구로 읽음 →
@@ -27,8 +27,17 @@ afterEach(async () => {
   await fake.stop();
 });
 
-const bridge = (): Promise<void> => pcBridgeSession([process.execPath, "--import", TSX, `--conditions=${rig.marker}`, join(ROOT, "test/fixtures/bridgeAt.ts"),
-  fake.endpoint, PC_ID, USER_ID, "null"]);
+const bridge = (userId = USER_ID): Promise<void> => pcBridgeSession([process.execPath, "--import", TSX, `--conditions=${rig.marker}`, join(ROOT, "test/fixtures/bridgeAt.ts"),
+  fake.endpoint, PC_ID, userId, "null"]);
+/** 이 PC 의 연결을 끝내고 다른 계정으로 다시 연결한다. */
+async function reconnect(userId: string): Promise<void> {
+  await ok("term", "kill", "ainecto-pc");
+  await until(async () => !(await sessions()).some((session) => session.name === "ainecto-pc"), "bridge ended");
+  fake.principal = { userId, callerAgentUuid: null, pcId: PC_ID };
+  const polls = fake.ops().filter((op) => op === "poll").length;
+  await bridge(userId);
+  await until(() => fake.ops().filter((op) => op === "poll").length > polls, `bridge polls as ${userId}`);
+}
 const notify = async (...args: string[]): Promise<any> => JSON.parse(await ok("term", "notify", ...args, "--json")).data;
 const notices = (): string[] => pastes("lead").filter((paste) => paste.includes("[Mail]"));
 
@@ -86,6 +95,32 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
     }
     expect(fake.calls.filter((call) => call.op === "sessions").map((call) => call.raw).join("\n"), "목록에는 구독이 없다").not.toContain("notify");
   }, LONG * 3);
+
+  it("다른 계정으로 PC 를 연결하면 앞 계정의 알림은 이미 보낸 안내로도 CLI 로도 못 읽는다 — 돌아오면 새 안내로 받고, 다른 계정으로 다시 켜면 사라진다", async () => {
+    const OTHER = "7c2d3e4f-1b8e-4f74-9a52-ad3e8c7b4f21";
+    await coordinator();
+    await bridge();
+    await until(() => fake.ops().includes("poll"), "bridge polls");
+    await notify("on", "lead", "--project", PROJECT);
+    const secret = fake.notifyWeb();
+    const first = await noticed("lead");
+    await reconnect(OTHER);
+    expect(await tool("lead", { action: "take", noticeId: first })).toEqual({ status: "done", noticeId: first });
+    expect(await runs("lead", { op: "mail-check" })).toEqual({ ok: true, data: { empty: true, remaining: 0 } });
+    expect(await runs("lead", { op: "mail-status" })).toMatchObject({ data: { pending: 0 } });
+
+    await reconnect(USER_ID);
+    expect((await drain(await noticed("lead", 2))).map((mail) => mail.data.id)).toEqual([secret]);
+
+    const unread = fake.notifyWeb();
+    const third = await noticed("lead", 3);
+    await reconnect(OTHER);
+    expect(await notify("on", "lead", "--project", PROJECT)).toMatchObject({ dropped: 1, notify: { state: "on" } });
+    expect(await tool("lead", { action: "take", noticeId: third })).toMatchObject({ status: expect.stringMatching(/^(?:done|gone)$/) });
+    const theirs = fake.notifyWeb();
+    expect((await drain(await noticed("lead", 4))).map((mail) => mail.data.id)).toEqual([theirs]);
+    expect(theirs).not.toBe(unread);
+  }, LONG * 4);
 
   it("필터 — 이름으로 보이고 서버에 웹과 같은 인자로 간다 · 켠 채로 바꾸면 이어진다 · 거절된 조건은 앞 필터를 건드리지 않는다 · 폴더의 에이전트 이름도 간다 · 저절로 깨지 않는 세션은 그렇다고 보인다", async () => {
     const [WORKSPACE, AGENT] = ["00000000-0000-4000-8000-0000000000aa", "00000000-0000-4000-8000-0000000000bb"];
