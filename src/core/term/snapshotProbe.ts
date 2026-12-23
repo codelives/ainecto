@@ -1,7 +1,9 @@
 import { AGENT_STOP_WAIT_MS } from "../agent/limits";
 import { killTree, resolveCommand, spawnCapture } from "../os/launch";
+import { helpDeclares } from "./agentLaunchModel";
 import { helpDeclaresNoDaemon, helpDeclaresNoServer, type AgySupport, type CodexSupport } from "./mailLaunch";
 import { helpDeclaresSnapshotOff, type TermAgentTool } from "./termRules";
+import { fullAccessMode, webModeArgs } from "./webLaunch";
 
 /**
  * 지정 Claude 재개의 기능 확인(총괄 웹·resume 설계 «4.2» · 결재 3) — 재개할 세션과 같은 cwd·env 에서 `claude --help` 를 비대화식으로 한 번.
@@ -25,10 +27,10 @@ export async function probeCodexNoDaemon(options: ProbeOptions): Promise<CodexSu
   return probe && { exe: probe.exe, noDaemon: helpDeclaresNoDaemon(probe.help) };
 }
 
-/** agy 를 CLI 우편으로 깨울 수 있나 — 같은 실행 파일의 `agy --help` 가 `--no-server` 를 선언하는가. 미확인이면 undefined. */
-export async function probeAgyNoServer(options: ProbeOptions): Promise<AgySupport | undefined> {
+/** agy 를 CLI 우편으로 깨울 수 있나(`--no-server`)와 «모두 허용»으로 띄울 수 있나 — 같은 실행 파일의 `agy --help` 가 선언하는가. 미확인이면 undefined. */
+export async function probeAgy(options: ProbeOptions): Promise<AgySupport | undefined> {
   const probe = await probeHelp("agy", options);
-  return probe && { exe: probe.exe, noServer: helpDeclaresNoServer(probe.help) };
+  return probe && { exe: probe.exe, noServer: helpDeclaresNoServer(probe.help), fullAccess: helpDeclares(probe.help, webModeArgs("agy", fullAccessMode("agy"))) };
 }
 
 interface ProbeOptions {

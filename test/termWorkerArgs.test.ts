@@ -1,6 +1,6 @@
 import { Writable } from "node:stream";
 import { executeTermCommand } from "../src/adapters/cli/termCommand";
-import { newCommandKind, parseMailCommand, splitArgs } from "../src/adapters/cli/termWorkerArgs";
+import { newCommandKind, parseMailCommand, permissionNote, splitArgs } from "../src/adapters/cli/termWorkerArgs";
 import { TermError } from "../src/core/term/errors";
 import { renderTermRules, TERM_RULES_VERSION } from "../src/core/term/termRules";
 
@@ -9,7 +9,7 @@ const M = "515b0d28-c37b-4719-b5ff-58b37ec42b6f";
 const T = "55309d5a-e24c-4f99-b012-521f252dccde";
 const A = "fc2482af-932b-491e-9952-11ea63906744";
 const NEW_FLAGS = { cwd: "string", project: "string", "no-rules": "boolean", parent: "string", task: "string", after: "string", "keep-open": "boolean", worktree: "boolean",
-  "base-branch": "string", model: "string", effort: "string" } as const;
+  "base-branch": "string", model: "string", effort: "string", permission: "string" } as const;
 const kind = (argv: string[]) => newCommandKind(splitArgs(argv, NEW_FLAGS));
 const code = (run: () => unknown): string => {
   try {
@@ -61,9 +61,19 @@ describe("term new — 일반·표준 총괄·작업자 분기", () => {
     expect(kind(["audit", "--parent", M, "--task", T, "--keep-open", "--", "codex"])).toEqual({ kind: "worker", parent: M, task: T, keepOpen: true, tool: "codex" });
     expect(kind(["audit", "--parent", M, "--task", T, "--model", "gpt-6.2-sol", "--effort", "high", "--", "codex"]))
       .toEqual({ kind: "worker", parent: M, task: T, model: "gpt-6.2-sol", effort: "high", tool: "codex" });
+    // 권한 — 웹의 방식 이름 그대로. 적지 않으면 칸이 없다(기본은 newWorker 가 «모두 허용»으로 정한다).
+    expect(kind(["audit", "--parent", M, "--task", T, "--permission", "mine", "--", "agy"])).toEqual({ kind: "worker", parent: M, task: T, permission: "mine", tool: "agy" });
+    expect(kind(["audit", "--parent", M, "--task", T, "--permission", "readOnly", "--", "codex"])).toMatchObject({ permission: "readOnly" });
     // 새 작업 폴더의 작업자는 저절로 닫지 않는다.
     expect(kind(["audit", "--parent", M, "--task", T, "--worktree", "--", "codex"])).toEqual({ kind: "worker", parent: M, task: T, keepOpen: true, worktree: {}, tool: "codex" });
     expect(kind(["audit", "--parent", M, "--task", T, "--worktree", "--base-branch", "main", "--", "codex"])).toMatchObject({ worktree: { base: "main" } });
+  });
+
+  it("바란 권한과 다르게 열렸으면 까닭을 한 줄로 — 옛 서비스 · 옵션을 모르는 agy · 같으면 아무 말도 하지 않는다", () => {
+    expect(permissionNote("codex", "fullAccess", "fullAccess")).toBe("");
+    expect(permissionNote("codex", "mine", undefined)).toBe("");
+    expect(permissionNote("codex", "fullAccess", undefined)).toMatch(/^\nStarted with codex's own permission settings, not full access: the running term service is older\./);
+    expect(permissionNote("agy", "bypassPermissions", "mine")).toMatch(/not full access: this agy does not list --dangerously-skip-permissions in its help\.$/);
   });
 
   it("작업자 거절 — 부모·작업 누락·짧은 UUID·도구 밖·추가 인자·--no-rules·중복 옵션", () => {
@@ -75,6 +85,10 @@ describe("term new — 일반·표준 총괄·작업자 분기", () => {
       ["audit", "--model", "m", "--", "codex"],
       ["audit", "--parent", M, "--task", T, "--effort", "high", "--", "codex"],
       ["audit", "--worktree", "--", "codex"],
+      ["audit", "--permission", "mine", "--", "codex"],
+      ["audit", "--parent", M, "--task", T, "--permission", "bypassPermissions", "--", "codex"],
+      ["audit", "--parent", M, "--task", T, "--permission", "toString", "--", "claude"],
+      ["audit", "--parent", M, "--task", T, "--permission", "mine", "--permission", "plan", "--", "claude"],
       ["audit", "--parent", M, "--task", T, "--base-branch", "main", "--", "codex"],
       ["audit", "--parent", M.slice(0, 8), "--task", T, "--", "codex"],
       ["audit", "--parent", M, "--task", T, "--", "bash"],
@@ -197,7 +211,7 @@ describe("도움말 — 07 명령과 제약(07d)", () => {
       "--type done --attempt <attemptUUID> --outcome succeeded|failed", "--needs-user --attempt <attemptUUID>", "term mail status [--attempt <attemptUUID> | --decisions]",
       "term mail decide --to <coordinatorUUID> <questionUUID> --stdin|--dismiss",
       "term mail continue --task <taskUUID> --attempt <attemptUUID> --stdin", "term mail dispatch --attempt <attemptUUID> --version N", "Windows",
-      "--worktree [--base-branch REF]", ".worktreeinclude", "term worktree rm <folder>"]) {
+      "--worktree [--base-branch REF]", ".worktreeinclude", "--permission mine", "term worktree rm <folder>"]) {
       expect({ part, found: help.includes(part) }).toEqual({ part, found: true });
     }
     expect(help).not.toContain("mail review");

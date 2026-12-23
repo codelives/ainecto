@@ -3,7 +3,7 @@
 // 입력칸 하나를 그린다(아래). 붙여넣기(ESC[200~ … ESC[201~) 뒤 Enter 면 working → idle 을 알린다. 붙여넣기 밖에서 친 한 줄(끝 CR)은 /bin/sh -c 로 자식에서 실행한다 —
 // 세션 안 계보에서 07 요청을 보내는 자리(총괄·작업자의 명령). 승인창·모델은 없다.
 // 우편 도구(총괄 자동 수신) — 실행 인자의 MCP 서버(Claude --mcp-config · Codex -c mcp_servers.*)를 도구처럼 자식으로 띄워 두고,
-// 친 줄이 `@mcp <결과 파일> <인자 파일>` 이면 그 서버의 mail_exchange 를 한 번 불러 결과를 파일에 쓴다. `--help` 에는 --no-daemon(표준 출력)과 agy 의 --no-server(표준 오류)를 선언한다.
+// 친 줄이 `@mcp <결과 파일> <인자 파일>` 이면 그 서버의 mail_exchange 를 한 번 불러 결과를 파일에 쓴다. `--help` 에는 --no-daemon(표준 출력)과 agy 의 --no-server·--dangerously-skip-permissions(표준 오류)를 선언한다.
 // 실행 인자에 `--no-server` 가 있으면 agy 다 — 우편 도구 없이 agy 모양의 입력칸을 그린다.
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -15,7 +15,8 @@ import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
 if (args[0] === "--help") {
   process.stdout.write("      --no-daemon\n          Run without the shared background server\n");
-  process.stderr.write("Usage of agy:\n  --no-server                     Run with an embedded language server instead of attaching to or starting a shared server\n");
+  process.stderr.write("Usage of agy:\n  --no-server                     Run with an embedded language server instead of attaching to or starting a shared server\n"
+    + "  --dangerously-skip-permissions  Auto-approve all tool permission requests without prompting\n");
   process.exit(0);
 }
 const name = process.env.AINECTO_TERM_SESSION ?? "unknown";

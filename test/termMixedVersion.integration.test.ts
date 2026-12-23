@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { daemonCaps } from "../src/core/term/client";
 import { appHome, termPaths } from "../src/core/term/paths";
-import { agentFile, coordinator, daemonPids, holderPids, inside, json, LONG, rig, ROOT, sessions, TSX, typed, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
+import { agentFile, coordinator, daemonPids, firstArgs, holderPids, inside, json, LONG, rig, ROOT, sessions, TSX, typed, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
 
 /**
  * 0.24.0 의 holder·바깥과 섞였을 때 0.25.0 의 새 옵션 — 하나도 조용히 버려지지 않고 보내기 전에 거절된다(판정은 holderTalk). 진짜 0.24.0 코드로 띄운다.
@@ -54,7 +54,7 @@ async function endOuter(): Promise<void> {
 async function refusesAll(lead: string, w: { instance: string; attemptId: string }, seq: number): Promise<void> {
   const [before, keys] = [await names(), typed("w")];
   const unsupported = (code = "TERM_MAIL_UNSUPPORTED") => ({ code: 1, err: { error: { code } } });
-  for (const extra of [["--worktree"], ["--worktree", "--base-branch", "main"], ["--model", "m"], ["--model", "m", "--effort", "high"], ["--worktree", "--keep-open"]]) {
+  for (const extra of [["--worktree"], ["--worktree", "--base-branch", "main"], ["--model", "m"], ["--model", "m", "--effort", "high"], ["--worktree", "--keep-open"], ["--permission", "readOnly"], ["--permission", "fullAccess"]]) {
     expect(await start(lead, "no", ...extra), extra.join(" ")).toMatchObject(unsupported());
   }
   expect([existsSync(join(appHome(process.platform, rig.env, rig.home), "worktrees")), git("branch", "--list")]).toEqual([false, "* main"]);
@@ -79,6 +79,10 @@ describe.runIf(VERIFIED)("0.24.0 과 섞임 — 0.25.0 의 새 옵션", () => {
     const made = await start(lead, "w");
     expect(made).toMatchObject({ code: 0, out: { data: { dispatch: { state: "submitted" } } } });
     expect(await knows()).toEqual({ holder: false, outer: false });
+    // 고르지 않은 «모두 허용»은 옛 holder 가 모른다 — 도구의 설정대로 열고 그렇게 알린다. mine 은 옛 동작과 같은 뜻이라 받는다.
+    expect(made.out.data.permission).toBe("mine");
+    expect(firstArgs("w")).not.toContain("--dangerously-bypass-approvals-and-sandbox");
+    expect(await start(lead, "own", "--permission", "mine")).toMatchObject({ code: 0, out: { data: { permission: "mine" } } });
     await refusesAll(lead, made.out.data, 1);
 
     const holder = holderPids();

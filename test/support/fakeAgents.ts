@@ -8,7 +8,7 @@ const ROWS = ["g-hydro-high\tG Hydro (High)", "g-hydro-low\tG Hydro (Low)"];
 const HELP: Record<string, string> = {
   claude: `  --permission-mode <mode>  Permission mode to use (choices: "acceptEdits",\n                            "bypassPermissions", "manual", "plan")\n  --model <model>`,
   codex: "  -s, --sandbox <SANDBOX_MODE>\n          [possible values: read-only, workspace-write, danger-full-access]\n\n      --approve-for-me",
-  agy: "  --mode     Set the agent execution mode for this session (accept-edits, auto, plan)\n  --model    Model",
+  agy: "  --mode     Set the agent execution mode for this session (accept-edits, auto, plan)\n  --model    Model\n  --dangerously-skip-permissions  Auto-approve all tool permission requests without prompting",
 };
 
 /**

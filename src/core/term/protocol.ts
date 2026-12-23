@@ -8,7 +8,7 @@ import type { CellStyle, ScreenCursor } from "./screen";
 import { OUTER_TALK } from "./holderTalk";
 import { TERM_AGENT_TOOLS, type TermAgentTool } from "./termRules";
 import { notifyFilter, notifyNames, notifyView, webPointer, type NotifyChange, type NotifyFilter, type NotifyView, type WebPointer } from "./webNotify";
-import { isWebMainTool, WEB_EFFORTS, webOptionsProblem, type WebEffort } from "./webLaunch";
+import { isWebMainTool, WEB_EFFORTS, webModeIds, webOptionsProblem, type WebEffort } from "./webLaunch";
 
 /**
  * 제어 소켓 프로토콜 — ★한 곳(설계 2-3·2-4). 양방향 모두 «JSON 한 줄»이다.
@@ -245,7 +245,7 @@ export type TermWorkerRequestBody =
   | { op: "rules-new"; holder: string; name: string; cwd: string; tool: TermAgentTool; env: Record<string, string>; cols?: number; rows?: number;
       project?: string; caller?: LineageEntry[]; deadline?: number; intent?: RulesIntent }
   | { op: "worker-start"; holder: string; parentInstance: string; taskId: string; name: string; tool: TermAgentTool; brief: string; cwd?: string;
-      project?: string; after?: string; cols?: number; rows?: number; keepOpen?: true; model?: string; effort?: string; branch?: string; caller?: LineageEntry[]; deadline?: number }
+      project?: string; after?: string; cols?: number; rows?: number; keepOpen?: true; model?: string; effort?: string; branch?: string; permission?: string; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-continue"; holder: string; taskId: string; attemptId: string; brief: string; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-dispatch"; holder: string; attemptId: string; version: number; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-status"; holder: string; query: WorkerQuery; caller?: LineageEntry[]; owner?: OwnerProof; deadline?: number }
@@ -884,7 +884,8 @@ function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWo
       return { op, ...common, parentInstance: uuidField(record, "parentInstance"), taskId: uuidField(record, "taskId"), name: nonEmptyField(record, "name"),
         tool: toolField(record), brief: stringField(record, "brief"), ...optional("cwd", nonEmptyField), ...optional("project", projectField),
         ...optional("after", uuidField), ...optional("cols", sizeField), ...optional("rows", sizeField), ...(record.keepOpen === true ? { keepOpen: true as const } : {}),
-        ...optional("model", nonEmptyField), ...optional("effort", nonEmptyField), ...optional("branch", nonEmptyField) };
+        ...optional("model", nonEmptyField), ...optional("effort", nonEmptyField), ...optional("branch", nonEmptyField),
+        ...(record.permission === undefined ? {} : { permission: permissionField(record.permission, toolField(record)) }) };
     case "worker-continue":
       return { op, ...common, taskId: uuidField(record, "taskId"), attemptId: uuidField(record, "attemptId"), brief: stringField(record, "brief") };
     case "worker-dispatch":
@@ -1043,6 +1044,13 @@ function intentField(value: unknown, tool: TermAgentTool): RulesIntent {
     return intent;
   }
   throw new TermProtocolError(`"intent.kind" must be "resume" or "web".`);
+}
+
+/** 작업 세션의 권한 — 그 도구의 방식 이름(webLaunch 표)만. */
+function permissionField(value: unknown, tool: TermAgentTool): string {
+  const id = webModeIds(tool).find((known) => known === value);
+  if (id === undefined) throw new TermProtocolError(`"permission" must be one of ${webModeIds(tool).join(", ")} for ${tool}.`);
+  return id;
 }
 
 function toolField(record: Record<string, unknown>): TermAgentTool {

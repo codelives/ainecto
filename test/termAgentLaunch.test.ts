@@ -181,7 +181,7 @@ describe("agy 어댑터 — `agy models` 읽기 전용 조회", () => {
       { effort: "high", args: ["--model", "g-hydro-high"] }, { effort: "xhigh", args: ["--model", "g-hydro-xhigh"] },
       { effort: "medium", args: ["--model", "g-hydro-medium"] }, { effort: "low", args: ["--model", "g-hydro-low"] },
     ] }]);
-    expect(options.modes.map((m) => m.id)).toEqual(["mine", "plan", "acceptEdits"]);
+    expect(options.modes.map((m) => m.id)).toEqual(["mine", "plan", "acceptEdits", "bypassPermissions"]);
   });
 
   it("변형 하나면 단계가 든 표시명 한 줄 · 애매한 행은 원본 그대로 · 중복 행은 한 번 · 접미사를 조립하지 않는다", () => {
@@ -268,6 +268,12 @@ describe("적용 판정(순수)과 판독 수단", () => {
     expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m" } }, { model: "m" })).toEqual({ state: "unverified", field: "mode" });
     expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m" } }, { model: "z", mode: "readOnly" }))
       .toEqual({ state: "mismatch", field: "model", requested: "m", actual: "z" });
+    // 화면이 그리지 않는 권한(agy «모두 허용») — 권한은 대조하지 않고 모델·단계는 그대로 대조한다. 상태줄을 못 읽었으면 그대로 확인 못 함.
+    const undrawn = ["all"];
+    expect(judgeAgentLaunch({ mode: "all", selection: { model: "m" } }, { model: "m", mode: "acceptEdits" }, undrawn)).toEqual({ state: "verified", actual: { model: "m", mode: "acceptEdits" } });
+    expect(judgeAgentLaunch({ mode: "all", selection: { model: "m" } }, { model: "z" }, undrawn)).toMatchObject({ state: "mismatch", field: "model" });
+    expect(judgeAgentLaunch({ mode: "all" }, {}, undrawn)).toEqual({ state: "verified", actual: {} });
+    expect(judgeAgentLaunch({ mode: "all" }, undefined, undrawn)).toEqual({ state: "unverified" });
     expect(judgeAgentLaunch({ mode: "readOnly", selection: { model: "m" } }, { model: "m", mode: "readOnly" }))
       .toEqual({ state: "verified", actual: { model: "m", mode: "readOnly" } });
   });
@@ -454,6 +460,10 @@ describe("도움말의 권한 선언(순수)", () => {
     expect(helpDeclares(help, ["--mode", "accept"])).toBe(false);
     expect(helpDeclares(help, ["--mode", "manual"])).toBe(false);
     expect(helpDeclares(help, ["--missing", "plan"])).toBe(false);
+    // 값 없는 옵션은 그 줄이 있으면 된다 — 설명 속 언급·앞부분만 같은 옵션은 세지 않는다.
+    const agyHelp = ["  --dangerously-skip-permissions  Auto-approve all tool permission requests", "  --sandbox-all   see --sandbox"].join("\n");
+    expect(helpDeclares(agyHelp, ["--dangerously-skip-permissions"])).toBe(true);
+    expect(helpDeclares(agyHelp, ["--sandbox"])).toBe(false);
   });
 });
 

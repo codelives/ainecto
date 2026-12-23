@@ -1,4 +1,4 @@
-import { webCommand, webOptionsProblem, WEB_COMMAND_MAX_CHARS } from "../src/core/term/webLaunch";
+import { fullAccessMode, webCommand, webModeArgs, webModeIds, webOptionsProblem, WEB_COMMAND_MAX_CHARS } from "../src/core/term/webLaunch";
 
 /**
  * 웹 표준 선택 → 원래 명령(총괄 웹·resume «2.1» 표 · 결재 1). ★이 표는 front terminalSessionOptions 의 계약 시험과 같은 예시다 — 한쪽만 바꾸지 않는다.
@@ -15,6 +15,7 @@ const CONTRACT: [tool: "claude" | "agy", options: Parameters<typeof webCommand>[
   ["agy", { mode: "plan" }, ["agy", "--mode", "plan"]],
   ["agy", { mode: "acceptEdits", effort: "low" }, ["agy", "--mode", "accept-edits", "--effort", "low"]],
   ["agy", { mode: "auto", model: "us.anthropic/claude[1m]@v:2" }, ["agy", "--mode", "auto", "--model", "us.anthropic/claude[1m]@v:2"]],
+  ["agy", { mode: "bypassPermissions", effort: "high" }, ["agy", "--dangerously-skip-permissions", "--effort", "high"]],
 ];
 
 describe("webLaunch — 웹 선택의 검증과 원래 명령", () => {
@@ -24,10 +25,19 @@ describe("webLaunch — 웹 선택의 검증과 원래 명령", () => {
     }
   });
 
+  it("«모두 허용» — 도구마다 하나 · 작업 세션(term new --permission)이 고를 수 있는 이름은 웹의 방식 이름 그대로", () => {
+    expect((["claude", "codex", "agy"] as const).map((tool) => webModeArgs(tool, fullAccessMode(tool)))).toEqual([
+      ["--permission-mode", "bypassPermissions"], ["--dangerously-bypass-approvals-and-sandbox"], ["--dangerously-skip-permissions"]]);
+    expect(webModeIds("claude")).toEqual(["mine", "manual", "plan", "acceptEdits", "auto", "bypassPermissions"]);
+    expect(webModeIds("codex")).toEqual(["mine", "readOnly", "workspace", "network", "approveForMe", "fullAccess"]);
+    expect(webModeIds("agy")).toEqual(["mine", "plan", "acceptEdits", "auto", "bypassPermissions"]);
+    for (const tool of ["claude", "codex", "agy"] as const) expect(webModeArgs(tool, "mine")).toEqual([]);
+  });
+
   it("거절 — 도구에 없는 mode·모델 문법·추론 수준·2,000자 초과", () => {
     for (const [tool, options] of [
       ["agy", { mode: "manual" }],
-      ["agy", { mode: "bypassPermissions" }],
+      ["agy", { mode: "fullAccess" }],
       ["claude", { mode: "default" }],
       ["claude", { mode: "toString" }],
       ["claude", { mode: "mine", model: "" }],

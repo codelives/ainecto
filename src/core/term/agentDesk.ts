@@ -33,7 +33,7 @@ export interface AgentContext {
 }
 
 /**
- * 권한 보고 — 설치된 Agent 만. modes 는 첫 입력 전에 대조까지 되는 권한, advanced 는 모델을 고를 수 있는가(모델 조회 없이 판단).
+ * 권한 보고 — 설치된 Agent 만. modes 는 첫 입력 전에 대조까지 되는 권한(화면이 그리지 않는 agy «모두 허용»은 도움말에 있으면), advanced 는 모델을 고를 수 있는가(모델 조회 없이 판단).
  * unread = 이번에 판이나 도움말을 못 읽어 줄어든 칸(읽었는데 지원하지 않는 판과 다르다) — 다리가 다시 읽을 표지이고 서버로는 가지 않는다.
  */
 export type AgentCapabilities = Partial<Record<AgentId, { modes: string[]; advanced: boolean; unread?: true }>>;
@@ -177,7 +177,7 @@ export class AgentDesk {
         });
         const status = session.alive ? await Promise.race([session.readStatus(sink), gone]) : "gone";
         if (status === "gone") return { state: "failed", reason: "exited" };
-        const verdict = judgeAgentLaunch(launch.wanted, status && launch.adapter.readActual(status, launch));
+        const verdict = judgeAgentLaunch(launch.wanted, status && launch.adapter.readActual(status, launch), launch.adapter.undrawn);
         if (verdict.state === "verified") return verdict;
         const why = await Promise.race([gone, over, next]);
         if (why === "gone") return { state: "failed", reason: "exited" };

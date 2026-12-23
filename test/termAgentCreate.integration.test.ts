@@ -70,7 +70,7 @@ describe.runIf(VERIFIED)("기본 Agent — 권한 보고와 조회는 읽기만"
     expect(await report()).toEqual({
       "claude-code": { modes: ["mine"], advanced: false },
       codex: { modes: ["mine", "readOnly", "workspace", "fullAccess"], advanced: true },
-      antigravity: { modes: ["mine", "plan", "acceptEdits"], advanced: true },
+      antigravity: { modes: ["mine", "plan", "acceptEdits", "bypassPermissions"], advanced: true },
     });
     writeFileSync(home("help-agy"), "  --mode     Set the agent execution mode (auto, plan)\n");
     expect(await report()).toMatchObject({ antigravity: { modes: ["mine", "plan"] } });
@@ -164,6 +164,25 @@ describe.runIf(VERIFIED)("기본 Agent — 고른 설정을 확인하기 전에�
     const models = lines("calls.log").filter((line) => line === "agy models").length;
     expect(await create("a2", "antigravity", { mode: "acceptEdits" })).toMatchObject({ state: "verified", command: ["agy", "--mode", "accept-edits"] });
     expect(lines("calls.log").filter((line) => line === "agy models")).toHaveLength(models);
+    client.close();
+  }, LONG);
+
+  it("agy «모두 허용»(Ryan 12-23) — 상태줄이 그리지 않는 권한이라 모델·단계만 대조한다 · 모델이 다르면 mismatch · 상태줄이 없으면 unverified", async () => {
+    const { client, create, chosen } = await connect();
+    const flag = "--dangerously-skip-permissions";
+    expect(await create("b1", "antigravity", await chosen("antigravity", "g-hydro-high", "low", "bypassPermissions"))).toMatchObject({ state: "verified",
+      actual: { model: "g-hydro-high", effort: "low" }, command: ["agy", flag, "--model", "g-hydro-low"] });
+    expect(await create("b2", "antigravity", { mode: "bypassPermissions" })).toMatchObject({ state: "verified", command: ["agy", flag] });
+    expect(spawned().map(({ args }) => args)).toEqual([[flag, "--model", "g-hydro-low"], [flag]]);
+    mode("other");
+    expect(await create("b3", "antigravity", await chosen("antigravity", "g-hydro-high", "low", "bypassPermissions"), 2_000)).toMatchObject({ state: "mismatch", field: "effort" });
+    mode("blank");
+    expect(await create("b3", "antigravity", { mode: "bypassPermissions" }, 2_000)).toEqual({ state: "unverified" });
+    // 도움말에 없는 판이면 고를 수 없다.
+    mode("");
+    writeFileSync(home("help-agy"), "  --mode     Set the agent execution mode (auto, plan)\n");
+    expect(await create("b3", "antigravity", { mode: "bypassPermissions" })).toEqual({ state: "changed", field: "mode" });
+    expect(await names()).toEqual(["b1", "b2"]);
     client.close();
   }, LONG);
 

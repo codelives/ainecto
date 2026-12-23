@@ -44,7 +44,7 @@ const MAIN_RULES = [
     + "context compression, recover assignments, open questions and evidence from the work item and status before acting.",
   "On each wake, start ready work. For new independent tasks, run ainecto term new <name> --parent <yourUUID> --task <taskUUID> -- <tool> and pipe the "
     + "scope, constraints and required evidence to stdin. Name it with a short noun in the user's language that shows the work. Choose claude, codex or agy. "
-    + "Add --model (and --effort) only if the user named one. Aim for about four workers at a time. Keep conflicting edits separate. "
+    + "Add --model (and --effort) or --permission only if the user named one. Aim for about four workers at a time. Keep conflicting edits separate. "
     + "When workers would edit the same repository at once, or the user asks, add --worktree to give each its own folder and branch. It starts from the current "
     + "commit without uncommitted changes (--base-branch <ref> picks another). Never make worktrees yourself.",
   "Check dispatch.state. For confirmed notSent, use ainecto term mail dispatch --attempt <attempt> --version <current> after resolving the cause. "
@@ -227,12 +227,13 @@ export interface WorkerConversation {
 }
 
 /**
- * 작업자 실행 배열 — 원래 도구 한 단어에 제품이 정한 대화 번호와 확인을 지난 모델 인자(AgentDesk.workerModel)만(사용자 추가 argv 0개 · Ryan 12-17).
+ * 작업자 실행 배열 — 원래 도구 한 단어에 제품이 정한 대화 번호와 options(권한 인자 — webLaunch 표 · 확인을 지난 모델 인자 — AgentDesk.workerModel)만
+ * (사용자 추가 argv 0개 · Ryan 12-17).
  * 시작문은 첫 입력으로 간다. 순수 함수.
  */
-export function planWorkerLaunch(tool: TermAgentTool, conversation?: WorkerConversation, model: readonly string[] = []): TermLaunch {
+export function planWorkerLaunch(tool: TermAgentTool, conversation?: WorkerConversation, options: readonly string[] = []): TermLaunch {
   const option = tool === "agy" ? "--conversation" : conversation?.resume ? "--resume" : "--session-id";
-  const argv = [tool, ...(conversation ? [option, conversation.id] : []), ...model];
+  const argv = [tool, ...(conversation ? [option, conversation.id] : []), ...options];
   return { argv, rules: { role: "sub", channel: "first-input", version: TERM_RULES_VERSION } };
 }
 

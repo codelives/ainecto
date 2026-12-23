@@ -4,12 +4,19 @@
  * launch.planLaunch 가 본다. 순수 모듈(I/O 없음).
  */
 
+import type { TermAgentTool } from "./termRules";
+
 /** 웹에서 총괄로 열 수 있는 도구 — Codex 는 사용자 설정 덮어쓰기를 피하는 기존 정책대로 웹 총괄이 없다. */
 export const WEB_MAIN_TOOLS = ["claude", "agy"] as const;
 export type WebMainTool = (typeof WEB_MAIN_TOOLS)[number];
 
-/** 화면의 mode ID → 도구 인자(«mine» = 사용자 설정 그대로 · 인자 없음). front SESSION_TOOL_OPTIONS 와 계약 시험으로 맞춘다. */
-const MODE_ARGS: Readonly<Record<WebMainTool, Readonly<Record<string, readonly string[]>>>> = {
+const CODEX_NETWORK = ["-c", "sandbox_workspace_write.network_access=true"] as const;
+
+/**
+ * 화면의 mode ID → 도구 인자(«mine» = 사용자 설정 그대로 · 인자 없음). front SESSION_TOOL_OPTIONS 와 계약 시험으로 맞춘다. 작업 세션(`term new --permission`)도 이 표다.
+ * ★codex 의 fullAccess 만 웹(agentLaunchCodex)과 글이 다르다 — 작업 세션은 오르카와 같은 옵션 하나로, 웹은 첫 화면 대조를 실측한 `-s`·`-a` 로 연다(뜻은 같다).
+ */
+const MODE_ARGS: Readonly<Record<TermAgentTool, Readonly<Record<string, readonly string[]>>>> = {
   claude: {
     mine: [],
     manual: ["--permission-mode", "manual"],
@@ -18,17 +25,36 @@ const MODE_ARGS: Readonly<Record<WebMainTool, Readonly<Record<string, readonly s
     auto: ["--permission-mode", "auto"],
     bypassPermissions: ["--permission-mode", "bypassPermissions"],
   },
+  codex: {
+    mine: [],
+    readOnly: ["-s", "read-only", "-a", "on-request"],
+    workspace: ["-s", "workspace-write", "-a", "on-request"],
+    network: ["-s", "workspace-write", "-a", "on-request", ...CODEX_NETWORK],
+    approveForMe: ["--approve-for-me", ...CODEX_NETWORK],
+    fullAccess: ["--dangerously-bypass-approvals-and-sandbox"],
+  },
   agy: {
     mine: [],
     plan: ["--mode", "plan"],
     acceptEdits: ["--mode", "accept-edits"],
     auto: ["--mode", "auto"],
+    bypassPermissions: ["--dangerously-skip-permissions"],
   },
 };
 
-/** 그 도구의 실행 권한 인자 — 웹 총괄({@link webCommand})과 기본 Agent 어댑터(agentLaunchClaude·agentLaunchAgy)가 같은 표를 쓴다. 순수 함수. */
-export function webModeArgs(tool: WebMainTool, mode: string): readonly string[] {
+/** 그 도구의 실행 권한 인자 — 웹 총괄({@link webCommand})·기본 Agent 어댑터(agentLaunch*)·작업 세션(workerDesk)이 같은 표를 쓴다. 순수 함수. */
+export function webModeArgs(tool: TermAgentTool, mode: string): readonly string[] {
   return MODE_ARGS[tool][mode] ?? [];
+}
+
+/** 그 도구의 mode ID 전부. 순수 함수. */
+export function webModeIds(tool: TermAgentTool): string[] {
+  return Object.keys(MODE_ARGS[tool]);
+}
+
+/** 그 도구의 «모두 허용» — 작업 세션의 기본(Ryan 12-23 «셋 모두 바꾸기»). 순수 함수. */
+export function fullAccessMode(tool: TermAgentTool): string {
+  return tool === "codex" ? "fullAccess" : "bypassPermissions";
 }
 
 /** 추론 수준(두 도구 공통 `--effort`). */
@@ -57,7 +83,7 @@ export function isWebMainTool(value: unknown): value is WebMainTool {
  * 모델은 받은 값 그대로 본다(앞뒤 공백·빈 값은 보내는 쪽이 정리한다 — 여기서 고쳐 받지 않는다).
  */
 export function webOptionsProblem(tool: WebMainTool, options: WebOptions): string | undefined {
-  if (!Object.hasOwn(MODE_ARGS[tool], options.mode)) return `"mode" must be one of ${Object.keys(MODE_ARGS[tool]).join(", ")} for ${tool}`;
+  if (!Object.hasOwn(MODE_ARGS[tool], options.mode)) return `"mode" must be one of ${webModeIds(tool).join(", ")} for ${tool}`;
   if (options.model !== undefined && (typeof options.model !== "string" || !MODEL_WORD.test(options.model))) {
     return `"model" must be one word of letters, digits and . _ : / @ [ ] - (not starting with -)`;
   }

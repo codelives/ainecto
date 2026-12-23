@@ -3,6 +3,7 @@ import { CLI_VERSION } from "../version";
 import { isLaunchValue, MODE_MINE, type AgentActualReader, type AgentLaunchAdapter, type AgentMode, type AgentModel,
   type AgentOptions } from "./agentLaunchModel";
 import { stoppedOptions, superviseChild, type ChildIo } from "./agentLaunchRun";
+import { webModeArgs } from "./webLaunch";
 
 /**
  * Codex 기본 Agent 어댑터(KAN-2042 순서 1 — 첫 구현 대상). 조회 = 별도 `codex app-server` stdio 에서
@@ -10,7 +11,7 @@ import { stoppedOptions, superviseChild, type ChildIo } from "./agentLaunchRun";
  * ★thread/start · thread/resume · turn/start 는 부르지 않는다(대화·이력 0 — 설계 2.2 · 2.4). 사용자 config.toml 을 쓰지 않는다.
  */
 
-/** 권한 — 웹이 쓰던 결재 목록(Ryan 11-30 · RES 5590ee65 · 12-17)을 PC 로 옮긴 것. sandbox·approval 은 정책 대조용 사실. */
+/** 권한 — 웹이 쓰던 결재 목록(Ryan 11-30 · RES 5590ee65 · 12-17)을 PC 로 옮긴 것. 인자는 {@link webModeArgs} 표에서, sandbox·approval 은 정책 대조용 사실. */
 interface CodexMode extends AgentMode {
   /** 정책(allowedSandboxModes · allowedApprovalPolicies)과 대조할 값. 없으면 정책이 있을 때 확인할 수 없어 뺀다. */
   policy?: { sandbox: string; approval: string };
@@ -18,19 +19,18 @@ interface CodexMode extends AgentMode {
   shown?: readonly [permissions: string, approval: string];
 }
 
-const NETWORK = ["-c", "sandbox_workspace_write.network_access=true"] as const;
-
 const CODEX_MODES: readonly CodexMode[] = [
   { id: MODE_MINE, args: [] },
-  { id: "readOnly", args: ["-s", "read-only", "-a", "on-request"], policy: { sandbox: "read-only", approval: "on-request" },
+  { id: "readOnly", args: webModeArgs("codex", "readOnly"), policy: { sandbox: "read-only", approval: "on-request" },
     shown: ["Read Only", "Ask for approval"] },
-  { id: "workspace", args: ["-s", "workspace-write", "-a", "on-request"], policy: { sandbox: "workspace-write", approval: "on-request" },
+  { id: "workspace", args: webModeArgs("codex", "workspace"), policy: { sandbox: "workspace-write", approval: "on-request" },
     shown: ["Workspace", "Ask for approval"] },
   // 네트워크를 연 두 권한은 «Custom permissions» 로만 그려진다 — 사용자 설정이 만든 다른 권한과 가를 수 없어 shown 이 없다.
-  { id: "network", args: ["-s", "workspace-write", "-a", "on-request", ...NETWORK], notes: ["otherTerminal"],
+  { id: "network", args: webModeArgs("codex", "network"), notes: ["otherTerminal"],
     policy: { sandbox: "workspace-write", approval: "on-request" } },
   // AI 검토 — 승인 경로가 자동 검토(approvals_reviewer)라 정책의 승인 목록과 대조할 값이 없다.
-  { id: "approveForMe", args: ["--approve-for-me", ...NETWORK], notes: ["otherTerminal", "reviewUsage"] },
+  { id: "approveForMe", args: webModeArgs("codex", "approveForMe"), notes: ["otherTerminal", "reviewUsage"] },
+  // 상태줄 «Full Access · never» 를 실측한 인자 그대로 — 표의 작업 세션용 옵션과 뜻이 같다.
   { id: "fullAccess", args: ["-s", "danger-full-access", "-a", "never"], danger: true, policy: { sandbox: "danger-full-access", approval: "never" },
     shown: ["Full Access", "never"] },
 ];

@@ -63,6 +63,7 @@ describe.runIf(VERIFIED)("term 총괄 — 웹 표준 실행(총괄 웹·resume �
       { body: web("lead", "claude", { mode: "manual", model: "claude-opus-5-5", effort: "high" }), token: "link" },
       { body: web("lead2", "claude", { mode: "mine" }), token: "link" },
       { body: web("agent", "agy", { mode: "acceptEdits" }), token: "link" },
+      { body: web("agent2", "agy", { mode: "bypassPermissions" }), token: "link" },
     ] });
     expect(run.results[0]).toMatchObject({ ok: true, data: { name: "lead", role: "main", owner: A,
       command: ["claude", "--permission-mode", "manual", "--model", "claude-opus-5-5", "--effort", "high"],
@@ -77,6 +78,9 @@ describe.runIf(VERIFIED)("term 총괄 — 웹 표준 실행(총괄 웹·resume �
     const agy = firstArgs("agent") as string[];
     expect(agy.slice(0, 4)).toEqual(["--no-server", "--mode", "accept-edits", "--add-dir"]);
     expect(agy[5]).toBe("--agent");
+    expect(run.results[3]).toMatchObject({ ok: true, data: { role: "main", command: ["agy", "--dangerously-skip-permissions"] } });
+    await until(() => existsSync(join(rig.home, "agent-agent2.args")), "agy2 started");
+    expect((firstArgs("agent2") as string[]).slice(0, 3)).toEqual(["--no-server", "--dangerously-skip-permissions", "--add-dir"]);
     expect(JSON.stringify(await sessions())).not.toContain("append-system-prompt");
   }, LONG);
 

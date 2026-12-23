@@ -1,7 +1,7 @@
 import { isLaunchValue, MODE_MINE, type AgentActual, type AgentActualReader, type AgentLaunchAdapter, type AgentMode, type AgentModel,
   type AgentOptions } from "./agentLaunchModel";
 import { stoppedOptions, superviseChild } from "./agentLaunchRun";
-import { webModeArgs } from "./webLaunch";
+import { fullAccessMode, webModeArgs } from "./webLaunch";
 
 /**
  * Antigravity(agy) 기본 Agent 어댑터(KAN-2042 순서 1). 조회 = `agy models`(stdout 에 «ID\t표시명» 줄 · 진행 안내는 stderr — 설계 2.3).
@@ -10,9 +10,13 @@ import { webModeArgs } from "./webLaunch";
 
 /**
  * 권한 — 인자는 웹 총괄과 같은 표({@link webModeArgs})에서. ★auto(`--mode auto`)는 OS·계정 정책·보호 환경 검증 전이라 넣지 않는다(설계 4.1).
- * 도움말의 위험 우회 옵션은 권한으로 추가하지 않는다.
+ * «모두 허용»은 Ryan 12-23 결정으로 넣었다 — 이 판의 도움말에 있을 때만 알린다(helpDeclares).
  */
-const AGY_MODES: readonly AgentMode[] = [MODE_MINE, "plan", "acceptEdits"].map((id) => ({ id, args: webModeArgs("agy", id) }));
+const FULL_ACCESS = fullAccessMode("agy");
+const AGY_MODES: readonly AgentMode[] = [
+  ...[MODE_MINE, "plan", "acceptEdits"].map((id) => ({ id, args: webModeArgs("agy", id) })),
+  { id: FULL_ACCESS, args: webModeArgs("agy", FULL_ACCESS), danger: true },
+];
 
 interface Row {
   id: string;
@@ -113,5 +117,7 @@ export const agyLaunchAdapter: AgentLaunchAdapter = {
   },
   readActual: agyReadActual,
   reads: ["mode", "model", "effort"],
+  // `--dangerously-skip-permissions` 는 확인 창만 건너뛴다(agy changelog 1.3.2) — 상태줄의 모드 낱말은 그와 상관없는 실행 모드다.
+  undrawn: [FULL_ACCESS],
   readsBeforeTrust: true,
 };

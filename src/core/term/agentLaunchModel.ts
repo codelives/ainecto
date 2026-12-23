@@ -102,19 +102,26 @@ export interface AgentLaunchAdapter {
   readonly display?: readonly string[];
   /** 첫 입력 전에 화면에서 읽히는 칸 — 여기 없는 칸을 고르면 띄우지 않고 unverified 다. */
   readonly reads: readonly (keyof AgentActual)[];
+  /**
+   * 화면에 그려지지 않는 «모두 허용» 권한 id — 대조하지 않는다. 실행 인자는 도움말의 선언을 보고 붙였고, 적용되지 않았다면 더 묻는 쪽이라 고른 것보다 넓어지지 않는다.
+   * ★더 좁은 권한은 넣지 않는다(적용되지 않으면 고른 것보다 넓다).
+   */
+  readonly undrawn?: readonly string[];
   /** 신뢰한 적 없는 폴더에서도 읽히는가 — 웹의 새 세션 폴더는 늘 그렇다. 아니면 권한을 광고하지 않는다(설계 4.3-5 «사람의 입력이 먼저 필요한 조합»). */
   readonly readsBeforeTrust: boolean;
 }
 
 /**
- * 도움말이 이 권한 인자([플래그, 값])를 «선언»하는가(순수) — 그 플래그의 줄부터 다음 옵션 줄 전까지에 값이 낱말로 있다. 인자가 없으면(기존 설정) 늘 참.
+ * 도움말이 이 권한 인자([플래그, 값])를 «선언»하는가(순수) — 그 플래그의 줄부터 다음 옵션 줄 전까지에 값이 낱말로 있다. 값 없는 플래그면 그 줄이 있으면
+ * 되고, 인자가 없으면(기존 설정) 늘 참.
  */
 export function helpDeclares(help: string, args: readonly string[]): boolean {
   const [flag, value] = args;
-  if (flag === undefined || value === undefined) return args.length === 0;
+  if (flag === undefined) return true;
   const lines = help.split("\n");
   const start = lines.findIndex((line) => new RegExp(`^\\s*(?:-\\w, )?${flag}(?![\\w-])`).test(line));
   if (start < 0) return false;
+  if (value === undefined) return true;
   const next = lines.findIndex((line, index) => index > start && /^\s*-/.test(line));
   return new RegExp(`(?<![\\w-])${value}(?![\\w-])`).test(lines.slice(start, next < 0 ? undefined : next).join("\n"));
 }
@@ -157,13 +164,13 @@ export function selectionArgs(models: readonly AgentModel[], { model, effort }: 
 /**
  * 요청값과 판독값 대조(순수) — 제약 없는 기본 실행은 started(모델을 확인했다고 하지 않는다) · 판독값이 없으면 unverified ·
  * 요청한 칸(권한 · 모델 · 단계)을 차례로 보고, 읽었는데 다르면 mismatch · 못 읽었으면 그 칸의 unverified · 모두 같으면 verified.
- * 명시한 권한도 대조한다.
+ * 명시한 권한도 대조한다 — 화면이 그리지 않는 권한(undrawn)만 뺀다.
  */
-export function judgeAgentLaunch(request: AgentLaunchRequest, actual: AgentActual | undefined): AgentLaunchVerdict {
+export function judgeAgentLaunch(request: AgentLaunchRequest, actual: AgentActual | undefined, undrawn: readonly string[] = []): AgentLaunchVerdict {
   if (request.mode === MODE_MINE && !request.selection) return { state: "started" };
   if (!actual) return { state: "unverified" };
   const requested: Array<[keyof AgentActual, string | undefined]> = [
-    ["mode", request.mode === MODE_MINE ? undefined : request.mode],
+    ["mode", request.mode === MODE_MINE || undrawn.includes(request.mode) ? undefined : request.mode],
     ["model", request.selection?.model],
     ["effort", request.selection?.effort],
   ];

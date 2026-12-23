@@ -45,7 +45,7 @@ import { MailWake } from "./mailWake";
 import { NotifyDesk } from "./notifyDesk";
 import { newMailServer, withMailTool, type MailLaunchFacts } from "./mailLaunch";
 import { mainCommand, planMainLaunch, type MainFacts, type MainStart, type TermAgentTool, type TermRulesInfo } from "./termRules";
-import { probeAgyNoServer, probeCodexNoDaemon, probeSnapshotOff } from "./snapshotProbe";
+import { probeAgy, probeCodexNoDaemon, probeSnapshotOff } from "./snapshotProbe";
 import { isWebMainTool, webCommand } from "./webLaunch";
 import { WorkerDesk, type DeskContext } from "./workerDesk";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
@@ -1059,7 +1059,7 @@ class Holder {
   private async mailFacts(tool: TermAgentTool, at: { cwd: string; env: Record<string, string> }, context: { deadline: number; signal: AbortSignal }): Promise<MailLaunchFacts> {
     const options = { cwd: at.cwd, env: at.env, remainingMs: context.deadline - Date.now(), signal: context.signal };
     const codex = tool === "codex" ? await probeCodexNoDaemon(options) : undefined;
-    const agy = tool === "agy" ? await probeAgyNoServer(options) : undefined;
+    const agy = tool === "agy" ? await probeAgy(options) : undefined;
     return { server: newMailServer(), command: runningCommand(), ...(codex ? { codex } : {}), ...(agy ? { agy } : {}) };
   }
 

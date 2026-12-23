@@ -22,7 +22,7 @@ const PROJECT = "0a1b2c3d-4e5f-4607-8899-aabbccddeeff";
 const ADVERT = {
   "claude-code": { modes: ["mine"], advanced: false },
   codex: { modes: ["mine", "readOnly", "workspace", "fullAccess"], advanced: true },
-  antigravity: { modes: ["mine", "plan", "acceptEdits"], advanced: true },
+  antigravity: { modes: ["mine", "plan", "acceptEdits", "bypassPermissions"], advanced: true },
 };
 type Data = Record<string, any>;
 type Answer = { outer: Data; sealed: Data };

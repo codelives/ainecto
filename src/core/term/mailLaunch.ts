@@ -30,6 +30,8 @@ export interface CodexSupport {
 export interface AgySupport {
   exe: string;
   noServer: boolean;
+  /** «모두 허용» 옵션을 아는 판인가 — 모르면 작업 세션에 붙이지 않는다(workerDesk). */
+  fullAccess: boolean;
 }
 
 export interface MailLaunchFacts {

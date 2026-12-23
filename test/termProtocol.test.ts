@@ -140,6 +140,10 @@ describe("07 작업자 요청 — 판별 유니온 · 모르는 칸·틀린 UUID
     expect(parse({ ...start, cwd: "/work", after: A, cols: 80, rows: 24, caller })).toMatchObject({ cwd: "/work", after: A, cols: 80, rows: 24, caller });
     expect(parse({ ...start, cwd: "/work", branch: "작업" })).toMatchObject({ cwd: "/work", branch: "작업" });
     expect(() => parse({ ...start, branch: "작업" }), "새 폴더(cwd) 없는 가지").toThrow(TermProtocolError);
+    // 권한 — 그 도구의 방식 이름만.
+    expect(parse({ ...start, permission: "bypassPermissions" })).toMatchObject({ tool: "agy", permission: "bypassPermissions" });
+    expect(parse({ ...start, tool: "codex", permission: "fullAccess" })).toMatchObject({ permission: "fullAccess" });
+    for (const permission of ["fullAccess", "manual", "", "toString", 1]) expect(() => parse({ ...start, permission }), String(permission)).toThrow(TermProtocolError);
   });
 
   it("worker-start — 모르는 칸(check·parts·command·env·role)·도구 밖·대문자 UUID·빈 과제는 거절", () => {
@@ -198,7 +202,7 @@ describe("07 작업자 요청 — 판별 유니온 · 모르는 칸·틀린 UUID
       ["codex", { kind: "resume", id: A }],
       ["codex", { kind: "web", mode: "mine" }],
       ["agy", { kind: "web", mode: "manual" }],
-      ["agy", { kind: "web", mode: "bypassPermissions" }],
+      ["agy", { kind: "web", mode: "fullAccess" }],
       ["claude", { kind: "web" }],
       ["claude", { kind: "web", mode: "mine", effort: "huge" }],
       ["claude", { kind: "web", mode: "mine", model: "" }],

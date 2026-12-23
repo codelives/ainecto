@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MODE_MINE } from "./agentLaunchModel";
 import { mainCaller, workerCaller, type LineageEntry, type RoleFacts } from "./caller";
 import { processAlive } from "../os/launch";
 import { inputCancelled, inputExpired, TermError } from "./errors";
@@ -10,6 +11,7 @@ import { sameOwner, type MailFlowAction, type OwnerProof, type TermWorkerRequest
 import type { InputOrigin, TermSession } from "./session";
 import { assertSessionName } from "./sessionName";
 import { buildWorkerInput, checkWorkerBrief, planWorkerLaunch, type TermAgentTool, type TermRulesInfo } from "./termRules";
+import { fullAccessMode, webModeArgs } from "./webLaunch";
 import { dispatchAttempt, type AttemptStore } from "./workerDispatch";
 import {
   assignTask, canExchange, canReport, continueTask, observeWorkerExit, orphanTask, reduceAttempt, releaseTask, reserveTask,
@@ -150,8 +152,11 @@ export class WorkerDesk {
     this.tasks.set(request.taskId, reserved);
     this.host.claimName(request.name);
     const conversation = request.tool === "claude" ? resume ?? randomUUID() : resume;
-    const plan = withMailTool(planWorkerLaunch(request.tool, conversation === undefined ? undefined : { id: conversation, resume: resume !== undefined }, model),
-      request.tool, mail);
+    // 권한 칸이 없으면(그 칸을 모르는 CLI) 도구의 설정 그대로다. «모두 허용»을 모르는 agy 도 그렇게 열고, 답의 permission 으로 알린다.
+    const permission = request.permission === undefined
+      || (request.tool === "agy" && request.permission === fullAccessMode("agy") && !mail.agy?.fullAccess) ? MODE_MINE : request.permission;
+    const plan = withMailTool(planWorkerLaunch(request.tool, conversation === undefined ? undefined : { id: conversation, resume: resume !== undefined },
+      [...webModeArgs(request.tool, permission), ...model]), request.tool, mail);
     let worker: TermSession;
     let worktree: WorkerFolder | undefined;
     try {
@@ -190,7 +195,7 @@ export class WorkerDesk {
     const { brief: _brief, after: _after, ...launched } = request;
     this.launches.set(worker.instance, { request: launched, ...(conversation !== undefined ? { conversation } : {}) });
     this.host.changed();
-    return this.dispatched(await this.dispatch(attemptId, worker, main, context), worker);
+    return { ...this.dispatched(await this.dispatch(attemptId, worker, main, context), worker), permission };
   }
 
   /**

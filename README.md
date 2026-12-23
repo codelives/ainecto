@@ -287,6 +287,13 @@ ainecto term restore                              # after a reboot: start again 
 - A worker's AI model: `ainecto term new … --parent … --task … --model <id> [--effort <level>] -- codex`. Without them the
   tool uses its own settings. For Codex and Antigravity a value this PC does not offer is refused before anything starts,
   with the list to choose from; Claude Code has no such list, so only the spelling and the level are checked.
+- What a worker may do without asking: a worker starts with full access. The tool does not ask before it runs commands,
+  changes files or uses the network, and Codex runs without its sandbox, so the tool's own prompts no longer stop anything.
+  To use the tool's own settings instead, add `--permission mine`; the other modes have the same names as on the web
+  (`ainecto --help` lists them). A worker that is opened again keeps the mode it started with. An Antigravity that does not
+  know `--dangerously-skip-permissions`, or an older term service that is still running, starts the worker with the tool's
+  own settings and the result says so. The first time, a tool may ask on its screen whether to run this way; nothing is
+  pressed for you, and the task is typed in only after you answer there and the coordinator sends it again.
 - AiNecto notifications in a session: `ainecto term notify on <name> --project <project UUID>` delivers new notifications
   of that project to the session's mailbox as they happen, and wakes a coordinator or worker when its input box is empty.
   Choose what it hears with the same filters as the web inbox: `--project` and `--workspace` (several UUIDs with commas) or
@@ -300,7 +307,8 @@ ainecto term restore                              # after a reboot: start again 
 - Advanced settings for a new session on the web: for Codex and Antigravity you can choose the AI model, the reasoning
   level and the run permission. The choices come from the program installed on this PC. Before the session opens,
   the PC compares what the program shows on its own screen with what you chose; if it differs or can't be read, no
-  session is left behind and the web lets you choose again or start with the default settings. Your settings files
+  session is left behind and the web lets you choose again or start with the default settings. Antigravity does not show
+  full access on its screen, so there only the model and the reasoning level are compared. Your settings files
   are not changed. Claude Code starts with its own settings — change the model inside it with `/model`. If sessions
   started before this version are still open, close all terminal sessions and run `ainecto` again to get these choices.
 - `restore` starts again each session that was running (name, folder, command) with the environment of the

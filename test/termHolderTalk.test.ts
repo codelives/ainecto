@@ -21,7 +21,7 @@ const SAMPLE: Record<string, unknown> = {
   tool: "claude", brief: "b", parentInstance: "00000000-0000-4000-8000-000000000006", taskId: "00000000-0000-4000-8000-000000000007",
   attemptId: "00000000-0000-4000-8000-000000000008", after: "00000000-0000-4000-8000-000000000009", mailId: "00000000-0000-4000-8000-00000000000a",
   query: { kind: "summary" }, outcome: "succeeded",
-  agent: "codex", mode: "mine", createId: "00000000-0000-4000-8000-00000000000d", main: true, keepOpen: true, model: "m", effort: "low", branch: "작업", userAnswer: "응",
+  agent: "codex", mode: "mine", createId: "00000000-0000-4000-8000-00000000000d", main: true, keepOpen: true, model: "m", effort: "low", branch: "작업", userAnswer: "응", permission: "plan",
 };
 
 /** 공통 SAMPLE 로 나타낼 수 없는 칸 — op 별 유효 예시(설계 07 «9.1»). 사람 전용 op 의 owner 는 바깥이 붙이는 소유자 확인 결과다. */
@@ -115,10 +115,10 @@ describe("07 작업자 기능 판정 — 바깥 표지와 실제 holder 말이 �
     expect(supportsWorkerV2({ ...full, ...outerWorkerMarks(holder) })).toBe(true);
   });
 
-  it("worker-start 의 뒤에 더한 칸(keepOpen·model·effort·branch) · keep-open — 모르는 holder·바깥에서도 07 위임은 그대로 켜진다", () => {
+  it("worker-start 의 뒤에 더한 칸(keepOpen·model·effort·branch·permission) · keep-open — 모르는 holder·바깥에서도 07 위임은 그대로 켜진다", () => {
     for (const side of ["talk", "outerTalk"] as const) {
       const { "keep-open": _op, ...rest } = without("worker-start");
-      const old = { ...rest, "worker-start": HOLDER_TALK["worker-start"]!.filter((field) => !["keepOpen", "model", "effort", "branch"].includes(field)) };
+      const old = { ...rest, "worker-start": HOLDER_TALK["worker-start"]!.filter((field) => !["keepOpen", "model", "effort", "branch", "permission"].includes(field)) };
       expect({ side, worker: supportsWorkerV2({ ...full, [side]: old }) }).toEqual({ side, worker: true });
     }
     expect(supportsWorkerV2({ ...full, talk: without("worker-start", "after") })).toBe(false);
