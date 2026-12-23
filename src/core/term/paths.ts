@@ -81,6 +81,11 @@ export function appHome(platform: NodeJS.Platform = process.platform, env: NodeJ
   return posix.join(xdg && isAbsolute(xdg) ? xdg : posix.join(home, ".local", "share"), "ainecto");
 }
 
+/** 그 환경에서 띄운 도구가 `~` 로 보는 폴더 — 도구들이 사용자 설정을 두는 곳(workerTrust). */
+export function userHome(env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): string {
+  return (platform === "win32" ? env.USERPROFILE : env.HOME) || homedir();
+}
+
 /** 정확한 소문자 UUID(8-4-4-4-12) — 서버 {@code UUID_PATTERN} 과 같은 모양. 빈 값·구분자·`..` 는 모양에서 걸린다. 순수 함수. */
 export function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);

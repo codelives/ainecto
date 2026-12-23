@@ -266,11 +266,16 @@ ainecto term restore                              # after a reboot: start again 
   and a branch named after the session, starting from the current commit of the coordinator's folder (or of `--cwd`, or from
   `--base-branch <ref>`). Your own checkout is only read: uncommitted changes stay there and are not in the new folder.
   Gitignored files are not copied unless a `.worktreeinclude` file at the top of the checkout lists them, one path per line.
-  If the folder or branch already exists, or something fails on the way, no worker starts and what was made is undone. The
-  first time a tool opens a folder it may ask whether you trust it; answer it in that session, and the task is typed in only
-  after the coordinator sends it again. Such a worker stays open after it reports, and the folder is never removed on its own.
+  If the folder or branch already exists, or something fails on the way, no worker starts and what was made is undone.
+  So that the tool does not stop to ask whether you trust the new folder, the folder is marked as trusted in that tool's own
+  settings before it starts: `.claude.json` for Claude Code (the folder and its repository, so later Claude Code sessions in
+  that repository do not ask either), `config.toml` for Codex, `~/.gemini/antigravity-cli/settings.json` for Antigravity.
+  The result names the file. Nothing else in it changes, and if it is missing, busy or has an unexpected shape it is left
+  alone; the tool then asks on its screen, and the task is typed in only after you answer there and the coordinator sends it
+  again. Folders you choose yourself with `--cwd` are never marked. Such a worker stays open after it reports, and the folder is never removed on its own.
   `ainecto term worktree rm <folder>` removes the folder and its branch, and refuses, saying what is left, while there are
-  uncommitted changes, commits that are in no other branch, tag or remote, or an open session or running program.
+  uncommitted changes, commits that are in no other branch, tag or remote, or an open session or running program. It also
+  takes back the trust written for Codex and Antigravity; what was written for Claude Code stays.
 - A worker's AI model: `ainecto term new … --parent … --task … --model <id> [--effort <level>] -- codex`. Without them the
   tool uses its own settings. For Codex and Antigravity a value this PC does not offer is refused before anything starts,
   with the list to choose from; Claude Code has no such list, so only the spelling and the level are checked.

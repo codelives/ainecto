@@ -184,7 +184,7 @@ describe("지우기", () => {
     const { made } = await make("done");
     commit(made.folder, "d.txt");
     git(repo, "merge", "-q", "--ff-only", "done");
-    expect(await removeWorktree(made.folder, [])).toEqual({ folder: made.folder, branch: "done", branchDeleted: true });
+    expect(await removeWorktree(made.folder, [])).toEqual({ folder: made.folder, branch: "done", branchDeleted: true, untrusted: [], stillTrusted: [] });
     expect([existsSync(made.folder), git(repo, "branch", "--list", "done")]).toEqual([false, ""]);
 
     git(root, "init", "-q", "--bare", "remote.git");
@@ -222,7 +222,7 @@ describe("지우기", () => {
     const { folder } = (await make("first")).made;
     git(folder, "switch", "-qc", "second");
     commit(folder, "s.txt");
-    expect(await removeWorktree(folder, [])).toEqual({ folder, branch: "first", branchDeleted: true });
+    expect(await removeWorktree(folder, [])).toEqual({ folder, branch: "first", branchDeleted: true, untrusted: [], stillTrusted: [] });
     expect(git(repo, "log", "-1", "--format=%s", "second")).toBe("s.txt");
   });
 

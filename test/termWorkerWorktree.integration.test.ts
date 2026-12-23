@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,15 +28,25 @@ const folderOf = (name: string): string => join(appHome(process.platform, rig.en
 
 describe.runIf(VERIFIED)("작업 세션의 새 작업 폴더", () => {
   it("총괄 폴더의 HEAD 에서 만든 폴더에서 열리고 결과·mail status 에 보인다 — 세션이 열려 있으면 안 지우고, 닫은 뒤에는 지운다", async () => {
+    // 총괄 세션의 환경이 고른 계정 폴더 — 작업자가 읽을 설정이다. 명령을 친 자리의 환경이 아니다.
+    const claude = join(rig.home, "acct", ".claude.json");
+    mkdirSync(join(rig.home, "acct"));
+    writeFileSync(claude, `{"projects": {}}`);
+    writeFileSync(join(rig.home, ".gitignore"), "*\n");
+    rig.env.CLAUDE_CONFIG_DIR = join(rig.home, "acct");
     const lead = await coordinator();
     const task = randomUUID();
     const made = await start(lead, "로그인", task, "--worktree");
     const folder = folderOf("로그인");
+    // 총괄 폴더(저장소)가 홈이라 저장소는 신뢰하지 않고 새 폴더만 적는다.
+    const trusted = { tool: "claude", file: claude, folders: [folder] };
+    expect(made.out.data.worktree.trusted).toEqual(trusted);
+    expect(JSON.parse(readFileSync(claude, "utf8"))).toEqual({ projects: { [folder]: { hasTrustDialogAccepted: true } } });
     expect(made).toMatchObject({ code: 0, out: { data: { name: "로그인", dispatch: { state: "submitted" }, worktree: { folder, branch: "로그인", base: git("rev-parse", "main"), copied: [], skipped: [] } } } });
     expect((await sessions()).find((session) => session.name === "로그인")?.cwd).toBe(folder);
     const { attemptId } = made.out.data as { attemptId: string };
     const status = async (...extra: string[]) => (await inside("lead", ["term", "mail", "status", ...extra])).out.data;
-    expect((await status()).tasks).toMatchObject([{ taskId: task, worktree: { folder, branch: "로그인" }, keepOpen: true }]);
+    expect((await status()).tasks).toMatchObject([{ taskId: task, worktree: { folder, branch: "로그인", trusted }, keepOpen: true }]);
 
     // 결과를 보고하고 후속 일을 받아도 같은 폴더로 보인다.
     expect(await tool("로그인", { action: "send", seq: 1, type: "done", attemptId, outcome: "succeeded", result: "끝", evidence: "근거" })).toMatchObject({ status: "stored" });

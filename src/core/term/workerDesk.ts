@@ -15,6 +15,8 @@ import {
   assignTask, canExchange, canReport, continueTask, observeWorkerExit, orphanTask, reduceAttempt, releaseTask, reserveTask,
   type Attempt, type Refusal, type TaskSlot, type Verdict,
 } from "./workerAttempt";
+import { revokeTrust } from "./workerTrust";
+import { trustWorktree, type WorkerFolder } from "./workerWorktree";
 
 /**
  * holder 의 07 장부(term 우편함 07c · 설계 «5.1»·«7»·«8») — 작업 슬롯(작업당 담당 하나)·시도 원본·작업자 수명·총괄 우편함의 결과 참조.
@@ -151,7 +153,9 @@ export class WorkerDesk {
     const plan = withMailTool(planWorkerLaunch(request.tool, conversation === undefined ? undefined : { id: conversation, resume: resume !== undefined }, model),
       request.tool, mail);
     let worker: TermSession;
+    let worktree: WorkerFolder | undefined;
     try {
+      if (request.branch !== undefined) worktree = await trustWorktree(request.tool, cwd, request.branch, main.spec.env);
       worker = await this.host.spawnWorker(main, { name: request.name, cwd, tool: request.tool, launch: plan.argv, rules: plan.rules, mail: plan.mail,
         ...(project !== undefined ? { project } : {}), ...(request.cols !== undefined ? { cols: request.cols } : {}),
         ...(request.rows !== undefined ? { rows: request.rows } : {}) }, () => {
@@ -162,6 +166,7 @@ export class WorkerDesk {
       });
     } catch (error) {
       this.restore(request.taskId, context.requestId);
+      if (worktree?.trusted) await revokeTrust(worktree.trusted);
       throw error;
     } finally {
       this.host.releaseName(request.name);
@@ -170,7 +175,7 @@ export class WorkerDesk {
     worker.keepOpen = request.keepOpen === true;
     const assigned = assignTask(this.tasks.get(request.taskId), context.requestId, { taskId: request.taskId, attemptId,
       parentInstance: request.parentInstance, workerInstance: worker.instance, tool: request.tool,
-      ...(request.branch !== undefined ? { worktree: { folder: cwd, branch: request.branch } } : {}) }, request.brief);
+      ...(worktree ? { worktree } : {}) }, request.brief);
     if (!assigned.ok) {
       this.host.discard(worker);
       throw refused(assigned);

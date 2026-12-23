@@ -15,7 +15,7 @@ import { listedSessions, type TermRequestBody } from "../../core/term/protocol";
 import { checkWorkerBrief, renderTermRules, TERM_RULES_VERSION } from "../../core/term/termRules";
 import { lookupTarget } from "../../core/term/target";
 import { waitForMatch } from "../../core/term/wait";
-import { createWorktree, removeWorktree } from "../../core/term/workerWorktree";
+import { createWorktree, removeWorktree, type WorkerFolder } from "../../core/term/workerWorktree";
 import { onStopSignals } from "../../core/async/stopSignals";
 import { renderSuccess } from "../../core/output/render";
 import { renderTable } from "../../core/output/table";
@@ -45,8 +45,11 @@ export const TERM_HELP_LINES: readonly string[] = [
   "      --worktree makes a new git worktree and branch, both named after the session, and starts the worker there. It starts from the current commit of --cwd",
   "      (default: the coordinator's folder) or from --base-branch; uncommitted changes stay where they are. Only gitignored paths listed one per line in a",
   "      .worktreeinclude file are copied. The worker stays open after it reports, and the folder is never removed on its own",
+  "      so that the tool does not stop to ask, the folder is marked as trusted in that tool's own settings before it starts: .claude.json (the folder and its",
+  "      repository) for Claude Code, config.toml for Codex, antigravity-cli/settings.json for Antigravity. The result names the file. Nothing else in it changes",
   "  ainecto term worktree rm <folder>                         remove a folder that --worktree made, and its branch. Nothing is removed while it has uncommitted changes,",
-  "      commits that are in no other branch, tag or remote, or an open session or running program; other gitignored files in it are removed with it",
+  "      commits that are in no other branch, tag or remote, or an open session or running program; other gitignored files in it are removed with it.",
+  "      The trust written for the folder is taken back for Codex and Antigravity; what was written for Claude Code stays",
   "  ainecto term keep-open <uuid|name>                        keep a worker that is already running open after it reports",
   "  ainecto term rules show --role main|sub [--json]          the fixed coordinator or worker rules (no daemon needed)",
   "  ainecto term ls [--json]                                  list sessions (name · uuid · kind …)",
@@ -132,7 +135,9 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       if (positionals[0] !== "rm" || !positionals[1] || positionals.length > 2) throw usage("term worktree rm <folder>");
       const listed = await termRequest(paths, { op: "ls" }, { start: false, scope: LOCAL_SCOPE });
       const removed = await removeWorktree(resolve(positionals[1]), listed.daemon ? listedSessions(listed.data) : []);
-      return print(input, removed, `Removed ${removed.folder}${removed.branchDeleted ? ` and its branch ${removed.branch}` : `; the branch ${removed.branch} was not removed`}.`);
+      return print(input, removed, `Removed ${removed.folder}${removed.branchDeleted ? ` and its branch ${removed.branch}` : `; the branch ${removed.branch} was not removed`}.`
+        + removed.untrusted.map((note) => `\nTook the folder out of the trusted folders in ${note.file}.`).join("")
+        + removed.stillTrusted.map((note) => `\nStill marked as trusted in ${note.file}: ${note.folders.join(", ")}`).join(""));
     }
     case "kill-server": {
       // ★끌 holder 의 uuid 를 기능 묻기로 받아 싣는다(설계 3-4) — 옛 구조 데몬(첫 전환 전)은 칸 없이 그대로.
@@ -298,10 +303,13 @@ async function newWorker(paths: TermPaths, request: { name: string; kind: Extrac
     const left = await worktree?.undo();
     throw left && error instanceof TermError ? new TermError(error.code, `${error.message}${left}`) : error;
   }
-  const data = { ...(result.data as { instance?: string; attemptId?: string; version?: number; dispatch?: { state?: string; code?: string } }), ...(worktree ? { worktree: worktree.made } : {}) };
+  const data = { ...(result.data as { instance?: string; attemptId?: string; version?: number; worktree?: WorkerFolder; dispatch?: { state?: string; code?: string } }) };
+  if (worktree) data.worktree = { ...data.worktree, ...worktree.made };
   const state = data.dispatch?.state;
   const folder = worktree ? `\nFolder: ${worktree.made.folder} (new branch ${worktree.made.branch})${worktree.made.skipped.map((item) =>
-    `\nNot copied from .worktreeinclude: ${item.path} (${item.reason})`).join("")}` : "";
+    `\nNot copied from .worktreeinclude: ${item.path} (${item.reason})`).join("")}${data.worktree?.trusted
+    ? `\nMarked as trusted for ${kind.tool} in ${data.worktree.trusted.file}: ${data.worktree.trusted.folders.join(", ")}` : ""}${data.worktree?.untrusted !== undefined
+    ? `\nNot marked as trusted for ${kind.tool} (${data.worktree.untrusted}); it may ask on its screen` : ""}` : "";
   return print(input, data, state === "submitted"
     ? `Started ${request.name} (${data.instance}) for task ${kind.task}; the task was typed in (attempt ${data.attemptId}).${folder}`
     : `Started ${request.name} (${data.instance}) for task ${kind.task}, but the task was not delivered (${state}${data.dispatch?.code ? `: ${data.dispatch.code}` : ""}). `

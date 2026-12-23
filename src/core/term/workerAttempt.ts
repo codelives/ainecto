@@ -1,5 +1,6 @@
 import type { Finding, InsertResult, Notice } from "./mailbox";
 import type { TermAgentTool } from "./termRules";
+import type { WorkerFolder } from "./workerWorktree";
 
 /**
  * 작업 담당과 시도의 전이(term 우편함 07b · 설계 _workspace/design/ainecto-term-mail-07-impl-design.md «7.1~7.4»·«8.2»). ★순수 함수만 —
@@ -25,7 +26,7 @@ export interface Assignment {
   workerInstance: string;
   tool: TermAgentTool;
   /** 이 작업자에게 새로 만든 작업 폴더와 가지(workerWorktree) — 그렇게 열었을 때만. */
-  worktree?: { folder: string; branch: string };
+  worktree?: WorkerFolder;
   version: number;
 }
 

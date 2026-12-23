@@ -7,6 +7,8 @@ import { killTree, processesInFolder, spawnCapture } from "../os/launch";
 import { errorMessage, TermError } from "./errors";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 import type { ListedSession } from "./protocol";
+import type { TermAgentTool } from "./termRules";
+import { grantTrust, revokeTrust, type TrustNote } from "./workerTrust";
 
 /**
  * 작업 세션의 새 작업 폴더(git worktree) — 만들기·되돌리기·지우기 한 곳(설계 _workspace/design/ainecto-term-worker-worktree-design.md · 동작은 오르카 v1.4.312).
@@ -32,6 +34,8 @@ interface Marker {
   /** 가지를 딴 체크아웃 — 복사해 준 파일의 원본이 여기 있다. */
   from: string;
   copied: string[];
+  /** 이 폴더를 위해 도구 설정에 적은 신뢰 — 폴더를 지울 때 여기 적힌 것만 뺀다. */
+  trust?: TrustNote[];
 }
 
 interface GitResult {
@@ -185,16 +189,38 @@ export async function createWorktree(request: { name: string; from: string; base
   }
 }
 
-async function readMarker(folder: string): Promise<{ marker: Marker; common: string } | undefined> {
+async function readMarker(folder: string): Promise<{ marker: Marker; path: string; common: string } | undefined> {
   const found = await git(folder, ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"]);
   const [top, own, common] = found.out.split("\n");
   // 아무 하위 폴더나 바깥 저장소의 폴더가 아니라 그 worktree 의 맨 위 폴더일 때만.
   if (found.code !== 0 || !top || !own || !common || (await realpath(top)) !== folder) return undefined;
-  const text = await readFile(join(own, MARKER), "utf8").catch((error: unknown) => {
+  const path = join(own, MARKER);
+  const text = await readFile(path, "utf8").catch((error: unknown) => {
     if (isNodeError(error, "ENOENT")) return undefined;
     throw error;
   });
-  return text === undefined ? undefined : { marker: JSON.parse(text) as Marker, common: resolve(folder, common) };
+  return text === undefined ? undefined : { marker: JSON.parse(text) as Marker, path, common: resolve(folder, common) };
+}
+
+/** 작업자의 폴더와 신뢰 — `mail status` 와 만들기 결과에 보인다. */
+export interface WorkerFolder {
+  folder: string;
+  branch: string;
+  trusted?: TrustNote;
+  /** 신뢰를 적지 못한 까닭 — 도구가 화면에서 물을 수 있다. */
+  untrusted?: string;
+}
+
+/** 도구를 띄우기 직전에 그 폴더의 신뢰를 적고 표시 파일에 남긴다(holder 가 부른다 — env 는 작업자가 받을 환경). 우리가 만든 폴더일 때만. 던지지 않는다. */
+export async function trustWorktree(tool: TermAgentTool, folder: string, branch: string, env: Record<string, string>): Promise<WorkerFolder> {
+  const ours = await readMarker(folder).catch(() => undefined);
+  if (!ours) return { folder, branch, untrusted: "the folder could not be checked" };
+  const { note, skipped } = await grantTrust(tool, folder, ours.common, env);
+  if (note) {
+    // 못 남기면 지울 때 뺄 것을 모를 뿐이다 — 작업자는 연다.
+    await writeFile(ours.path, `${JSON.stringify({ ...ours.marker, trust: [...(ours.marker.trust ?? []), note] })}\n`).catch(() => undefined);
+  }
+  return { folder, branch, ...(note ? { trusted: note } : {}), ...(skipped !== undefined ? { untrusted: skipped } : {}) };
 }
 
 /** 폴더와 함께 사라질 것 — 한 줄씩. 없으면 빈 배열. */
@@ -226,7 +252,9 @@ async function whatRemains(folder: string, { marker, common }: { marker: Marker;
 }
 
 /** 다 쓴 폴더와 그 가지를 지운다 — 우리가 만든 것만. 남은 것이 하나라도 있으면 아무것도 지우지 않고 모두 알린다. */
-export async function removeWorktree(path: string, sessions: readonly ListedSession[]): Promise<{ folder: string; branch: string; branchDeleted: boolean }> {
+export async function removeWorktree(path: string, sessions: readonly ListedSession[]): Promise<{ folder: string; branch: string; branchDeleted: boolean;
+  /** 도구 설정에서 뺀 신뢰와, 빼지 못한 신뢰. */
+  untrusted: TrustNote[]; stillTrusted: TrustNote[] }> {
   const refuse = (why: string): TermError => new TermError("TERM_WORKTREE_KEPT", `${why} Nothing was removed.`);
   const folder = await realpath(path).catch(() => {
     throw refuse(`There is no folder ${path}.`);
@@ -241,6 +269,11 @@ export async function removeWorktree(path: string, sessions: readonly ListedSess
   // 강제하지 않는다 — 그 사이 생긴 변경·잠긴 worktree·하위 모듈은 git 이 거절한다.
   const removed = await git(ours.common, ["worktree", "remove", folder]);
   if (removed.code !== 0) throw new TermError("TERM_WORKTREE_KEPT", `git did not remove ${folder}: ${ends(removed.err)}`);
-  const { branch } = ours.marker;
-  return { folder, branch, branchDeleted: (await git(ours.common, ["branch", "-D", "--", branch])).code === 0 };
+  const { branch, trust = [] } = ours.marker;
+  const branchDeleted = (await git(ours.common, ["branch", "-D", "--", branch])).code === 0;
+  // 폴더가 사라진 뒤에만 뺀다. 같은 경로에 나중에 생긴 폴더가 저절로 신뢰되지 않게 한다.
+  const untrusted: TrustNote[] = [];
+  const stillTrusted: TrustNote[] = [];
+  for (const note of trust) ((await revokeTrust(note)) ? untrusted : stillTrusted).push(note);
+  return { folder, branch, branchDeleted, untrusted, stillTrusted };
 }
