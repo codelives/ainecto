@@ -16,10 +16,11 @@ function rig(dispatch: Errand["attempt"]["dispatch"] = { state: "submitted" }) {
   const mailbox: Mailbox = new Mailbox(randomUUID(), true, () => stops.look(real(main)));
   const main: { instance: string; role: string; mailbox: Mailbox } = { instance: mailbox.address, role: "main", mailbox };
   const notes: string[] = [];
-  const state = { sight: "rest" as TurnSight, background: false, due: false, screen: [] as string[], probe: () => undefined as void };
+  const state = { sight: "rest" as TurnSight, background: false, due: false, enters: 0, screen: [] as string[], probe: () => undefined as void };
   const worker = {
     instance: randomUUID(), name: "audit", role: "sub",
     turnSight: () => state.sight,
+    enterCount: () => state.enters,
     busyBehind: async () => {
       state.probe();
       return state.background;
@@ -135,6 +136,31 @@ describe("보고 없이 차례를 끝낸 작업자", () => {
       await after(WORKER_DONE_QUIET_MS);
       expect(r.inbox(), why).toEqual(["finished"]);
     }
+  });
+
+  it("쉬는 작업자에 새 입력을 냈으면 그때부터 다시 기다린다 — «일하는 중» 보고가 조금 늦어도 막 시작하는 작업자를 멈췄다고 하지 않고, 끝내 시작하지 않으면 알린다", async () => {
+    // 기다림이 끝나기 직전에 총괄의 답을 알리는 안내가 제출됐다 — 안내는 이미 끝나 «곧 들어갈 우편»은 없다.
+    const r = rig();
+    r.to("working", "rest");
+    await after(WORKER_DONE_QUIET_MS - 1);
+    r.state.enters += 1;
+    await after(WORKER_DONE_QUIET_MS - 1);
+    expect(r.notes, "아직 시작하는 중").toEqual([]);
+    r.to("working", "rest");
+    await after(WORKER_DONE_QUIET_MS);
+    expect(r.notes).toEqual(["told finished"]);
+
+    // 뒤에서 도는 일을 보는 사이에 제출돼도 같다. 그 입력으로 아무것도 시작하지 않으면 한 번 알린다.
+    const late = rig();
+    late.state.probe = () => {
+      late.state.enters += 1;
+      late.state.probe = () => undefined;
+    };
+    late.to("working", "rest");
+    await after(WORKER_DONE_QUIET_MS * 2 - 1);
+    expect(late.notes).toEqual([]);
+    await after(1);
+    expect(late.notes).toEqual(["told finished"]);
   });
 
   it("뒤에서 돌던 일이 아무 변화 없이 끝나도 알린다 — 보류한 동안만 다시 보고, 다시 일하거나 시도가 끝나면 그만둔다", async () => {

@@ -62,6 +62,8 @@ interface Watch {
    */
   reported: number;
   timer?: NodeJS.Timeout;
+  /** 기다리기 시작한 때까지 작업자에 쓴 Enter 의 누계 — 그 뒤 늘었으면 새 입력을 냈다({@link WorkerStops.entered}). */
+  enters: number;
   /** 뒤에서 도는 일로 보류했다 — 그 일이 아무 변화 없이 끝날 수 있어 다시 볼 때. */
   recheck?: NodeJS.Timeout;
   /** 확인하는 중 · 그 사이 변화가 더 있었다. */
@@ -135,7 +137,7 @@ export class WorkerStops {
     const { attemptId, version, dispatch } = errand.attempt;
     const seen = worker.turnSight();
     if (!watch) {
-      watch = { attemptId, main: errand.main, version, seen, turn: 0, round: 0, worked: seen === "working", reported: -1, checking: false, again: false };
+      watch = { attemptId, main: errand.main, version, seen, turn: 0, round: 0, worked: seen === "working", reported: -1, enters: 0, checking: false, again: false };
       this.watches.set(worker, watch);
     } else if (version !== watch.version) {
       this.delivered(worker, watch, version);
@@ -203,6 +205,7 @@ export class WorkerStops {
     if (!next) return;
     clearTimeout(watch.recheck);
     if (next.wait === 0) return this.tell(worker, watch, errand, next.stop);
+    watch.enters = worker.enterCount();
     watch.timer = setTimeout(() => {
       delete watch.timer;
       watch.checking = true;
@@ -224,17 +227,27 @@ export class WorkerStops {
       return errand && next && { errand, stop: next.stop };
     };
     const first = now();
-    if (!first) return;
+    if (!first || this.entered(worker, watch)) return;
     const early = this.holding(worker, watch, first.errand, first.stop);
     if (early) return this.hold(worker, watch, first.stop, early);
     const background = first.stop === "finished" && await worker.busyBehind();
     const limited = (first.stop === "finished" || first.stop === "errored") && limitShown(await worker.read({ scrollback: false }));
     const last = now();
-    if (!last) return;
+    if (!last || this.entered(worker, watch)) return;
     const why = background ? "background" : this.holding(worker, watch, last.errand, last.stop);
     if (background) watch.recheck = setTimeout(() => this.inspect(worker), WORKER_START_WAIT_MS).unref();
     if (why) return this.hold(worker, watch, last.stop, why);
     this.tell(worker, watch, last.errand, limited ? "usage-limit" : last.stop);
+  }
+
+  /**
+   * 기다리는 사이 새 입력을 냈나(답·지시의 안내 · 사람) — 그 차례가 시작되기까지 처음부터 다시 기다린다(확인이 끝나면 새 타이머를 건다). 앱은 입력칸을 비운 뒤
+   * 조금 늦게 «일하는 중»을 알릴 수 있다. 오르카는 차례가 끝난 순간에만 판정해 이 틈이 없고, 우리는 쉬는 동안의 변화에서도 판정한다.
+   */
+  private entered(worker: TermSession, watch: Watch): boolean {
+    if (worker.enterCount() === watch.enters) return false;
+    watch.again = true;
+    return true;
   }
 
   /**
