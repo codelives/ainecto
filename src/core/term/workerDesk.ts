@@ -17,6 +17,7 @@ import {
   assignTask, canExchange, canReport, continueTask, observeWorkerExit, orphanTask, reduceAttempt, releaseTask, reserveTask,
   type Attempt, type Refusal, type TaskSlot, type Verdict,
 } from "./workerAttempt";
+import type { Errand } from "./workerStops";
 import { revokeTrust } from "./workerTrust";
 import { trustWorktree, type WorkerFolder } from "./workerWorktree";
 
@@ -289,8 +290,13 @@ export class WorkerDesk {
     const { attemptId, ...letter } = mail;
     const attempt = this.attempts.get(attemptId);
     const worker = this.host.live(mail.to);
-    const receipt = sender.mailbox.send(worker?.mailbox, { ...letter, attempt: { taskId: attempt?.taskId ?? "", attemptId } },
-      () => this.assertExchange(sender, attempt, mail));
+    let fresh = false;
+    const receipt = sender.mailbox.send(worker?.mailbox, { ...letter, attempt: { taskId: attempt?.taskId ?? "", attemptId } }, () => {
+      this.assertExchange(sender, attempt, mail);
+      fresh = true;
+    });
+    if (fresh && sender.role === "main") this.answered(attemptId, mail.replyTo);
+    if (fresh && sender.role === "sub" && mail.type === "question") this.asks(attemptId, receipt.mailId);
     if (!mail.interrupt) return receipt;
     // ★저장부터 여기까지 양보가 없다 — 자동 안내가 도는 차례에 먼저 들어가지 않는다.
     const known = this.interrupts.get(receipt);
@@ -308,8 +314,35 @@ export class WorkerDesk {
   private sendDecision(sender: TermSession, request: Omit<AttemptMail, "type" | "replyTo">): unknown {
     const attempt = this.attempts.get(request.attemptId);
     const recipient = this.host.live(request.to);
-    return sender.mailbox.send(recipient?.mailbox, { to: request.to, seq: request.seq, type: "question", needsUser: true, taskId: attempt?.taskId ?? "",
-      attemptId: request.attemptId, body: request.body }, () => this.assertReporter(sender, attempt, request.to));
+    let fresh = false;
+    const receipt = sender.mailbox.send(recipient?.mailbox, { to: request.to, seq: request.seq, type: "question", needsUser: true, taskId: attempt?.taskId ?? "",
+      attemptId: request.attemptId, body: request.body }, () => {
+      this.assertReporter(sender, attempt, request.to);
+      fresh = true;
+    });
+    if (fresh) this.asks(request.attemptId, receipt.mailId);
+    return receipt;
+  }
+
+  /** 작업자가 질문했다 — 그 시도는 이 질문의 답을 기다린다(workerStops). */
+  private asks(attemptId: string, mailId: string): void {
+    const attempt = this.attempts.get(attemptId);
+    if (attempt) this.attempts.set(attemptId, { ...attempt, asked: mailId });
+  }
+
+  /** 그 질문에 답했거나 답 없이 닫았다 — 기다리던 질문이면 풀린다. */
+  private answered(attemptId: string, mailId: string | undefined): void {
+    const attempt = this.attempts.get(attemptId);
+    if (attempt?.asked === undefined || attempt.asked !== mailId) return;
+    const { asked: _asked, ...rest } = attempt;
+    this.attempts.set(attemptId, rest);
+  }
+
+  /** 멈췄는지 지켜볼 작업자의 지금 일(workerStops) — 살아 있는 총괄이 맡긴 실행 중인 시도가 있을 때만. */
+  errand(worker: TermSession): Errand | undefined {
+    const attempt = worker.role === "sub" && this.host.live(worker.instance) ? this.currentOf(worker.instance) : undefined;
+    const main = attempt && this.host.live(attempt.parentInstance);
+    return attempt?.stage === "running" && main ? { attempt, main, heard: worker.mailbox.heard(attempt.attemptId) } : undefined;
   }
 
   /** 작업자 결과(done) — 시도 확정(running → settled)과 결과 참조 배정을 같은 동기 구간에서(설계 «8.1» 4). */
@@ -479,7 +512,9 @@ export class WorkerDesk {
         throw new TermError("TERM_ATTEMPT_STALE", "That attempt has ended; the user can only close the question now (term mail decide --dismiss).");
       }
     }
-    return main.mailbox.resolveDecision(mailId, action, this.host.live(question.from)?.mailbox, attemptId ?? question.attemptId, source);
+    const decided = main.mailbox.resolveDecision(mailId, action, this.host.live(question.from)?.mailbox, attemptId ?? question.attemptId, source);
+    this.answered(question.attemptId, mailId);
+    return decided;
   }
 
   /** 그 시도의 열린 사람 판단 수 — 있으면 후속(재개·대체)만 기다린다. */

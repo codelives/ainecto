@@ -3,6 +3,7 @@ import { TermError } from "./errors";
 import { MAIL_MAX_BYTES, MAILBOX_MAX_ITEMS } from "./limits";
 import { sameOwner, type SessionOwner } from "./protocol";
 import type { WebPointer } from "./webNotify";
+import type { WorkerStop } from "./workerStops";
 
 /**
  * 세션 우편함(term 우편함 04 · 설계 _workspace/design/ainecto-term-session-mailbox-design.md «2·3»). ★받은 우편과 읽음 상태의 유일한 원본.
@@ -222,6 +223,8 @@ export type DecisionSource = "owner" | "relayed-user-answer";
 interface MailExtras {
   source?: "holder" | DecisionSource;
   reason?: "missing-result";
+  /** 멈춘 작업자 알림의 종류(source=holder · workerStops). */
+  stop?: WorkerStop;
   needsUser?: true;
   decision?: "closed";
   taskId?: string;
@@ -280,6 +283,8 @@ interface Mail extends Omit<MailExtras, "decision">, Marks {
   blocked?: true;
   /** check 로 먼저 읽었다 — 자동 안내에서 뺀다(수동 처리). */
   manual?: true;
+  /** 본문이 이 세션에 닿았다({@link Mailbox.give}) — 안내에 실린 것만으로는 아니다. */
+  given?: true;
   /** 미확인 — ack 가 끈다. 열린 결정 질문은 읽어도 남는다. */
   unread: boolean;
   /** 항목 판본 — 결정이 닫혀 수령표를 바꿀 때 오른다. */
@@ -330,6 +335,8 @@ export class Mailbox {
   private readonly notices = new Map<string, { refs: MailRef[]; state: NoticeState; last?: string; recalled?: true }>();
   /** 마지막으로 다 처리한 안내 — 뒤따르는 take 에 done 으로 답한다. */
   private finishedNotice: string | undefined;
+  /** 시도 → 그 시도의 글 중 이 세션에 본문이 닿은 수({@link give}). */
+  private readonly heardCounts = new Map<string, number>();
   /** 아직 보류(deferred)인 결과의 처리 표시 — 승격 때 항목으로 옮긴다. */
   private readonly early = new Map<string, Marks>();
 
@@ -425,6 +432,23 @@ export class Mailbox {
   deliverCheck(ref: Pick<ResultRef, "from" | "taskId" | "attemptId">): boolean {
     if (this.closed || this.items.length >= MAILBOX_MAX_ITEMS) return false;
     this.deliver({ kind: "question", source: "holder", ...ref, body: NOTICE_UNCONFIRMED });
+    return true;
+  }
+
+  /** 멈춘 작업자 알림 한 건(workerStops) — 넣은 우편의 ID. 자리가 없거나 닫혔으면 넣지 않고 undefined. */
+  deliverStop(ref: Pick<ResultRef, "from" | "taskId" | "attemptId">, stop: WorkerStop, body: string): string | undefined {
+    if (this.closed || this.items.length >= MAILBOX_MAX_ITEMS) return undefined;
+    return this.deliver({ kind: stop === "prompt-closed" ? "report" : "question", source: "holder", stop, ...ref, body });
+  }
+
+  /** 까닭이 사라진 멈춤 알림을 거둔다 — 본문이 아직 닿지 않았을 때만. 안내에 이미 실렸으면 그 안내에서도 뺀다({@link recall}). 거뒀으면 참. */
+  withdraw(mailId: string): boolean {
+    const mail = this.items.find((item) => item.mailId === mailId && item.stop !== undefined && !item.given);
+    if (!mail) return false;
+    this.recall(mail);
+    this.items = this.items.filter((item) => item !== mail);
+    this.changed();
+    this.freed();
     return true;
   }
 
@@ -533,7 +557,7 @@ export class Mailbox {
     this.changed();
   }
 
-  /** 자동 안내가 고정한 알림을 도로 거둔다 — 아직 받아 가지 않은 건은 그 안내에서 빠지고, Enter 전이면 그 안내에 적는다. */
+  /** 자동 안내가 고정한 알림(웹 알림·멈춘 작업자)을 도로 거둔다 — 아직 받아 가지 않은 건은 그 안내에서 빠지고, Enter 전이면 그 안내에 적는다. */
   private recall(item: Mail): void {
     const notice = item.insert && this.notices.get(item.insert.opId);
     if (!notice || item.taken || item.manual) return;
@@ -582,6 +606,18 @@ export class Mailbox {
     }
   }
 
+  /** 본문을 이 세션에 준다(check · take · 웹의 넣기) — 그 뒤로는 거둘 수 없고, 한 건을 한 번만 센다({@link heard}). */
+  private give(mail: Mail): void {
+    if (mail.given) return;
+    mail.given = true;
+    if (mail.attemptId !== undefined) this.heardCounts.set(mail.attemptId, this.heard(mail.attemptId) + 1);
+  }
+
+  /** 그 시도의 글을 이 세션이 몇 건 받아 보았나(workerStops) — 저장했거나 안내만 들어간 글은 세지 않는다. */
+  heard(attemptId: string): number {
+    return this.heardCounts.get(attemptId) ?? 0;
+  }
+
   /** 가장 오래된 한 건 — 소비하지 않는다. 먼저 본 건은 자동 안내에서 빼고(수동), 자동 안내가 아직 넣는 중이면 상태만 준다. */
   check(): CheckResult {
     const mail = this.peekPending();
@@ -590,6 +626,7 @@ export class Mailbox {
     const notice = mail.insert && this.notices.get(mail.insert.opId);
     if (mail.insert && notice && unsent(notice.state)) return { notice: { noticeId: mail.insert.opId, state: notice.state }, remaining };
     mail.manual = true;
+    this.give(mail);
     return { ...checkedOf(mail), remaining };
   }
 
@@ -669,6 +706,8 @@ export class Mailbox {
     const marks = mail && this.marksOf(mail.mailId);
     if (!mail || !marks) return { status: "done", noticeId };
     marks.taken = true;
+    const item = this.items.find(({ mailId }) => mailId === mail.mailId);
+    if (item) this.give(item);
     notice.last = mail.mailId;
     // 도구가 받았다 — 입력칸에서 확인하지 못했어도 제출된 것이다.
     notice.state = "submitted";
@@ -745,7 +784,9 @@ export class Mailbox {
   /** 쓰기에 들어선다 — 이 순간부터 그 판본은 결과와 상관없이 다시 넣지 않는다. */
   markWritten(mailId: string, opId: string): void {
     const mail = this.items.find((item) => item.mailId === mailId && item.insert?.opId === opId);
-    if (mail?.insert) mail.insert.written = true;
+    if (!mail?.insert) return;
+    mail.insert.written = true;
+    this.give(mail);
   }
 
   /** 그 요청의 결과 — 쓰기 전에 끝났으면(not-sent) 실행권을 놓고, 아니면 결과를 남긴다(다시 넣지 않음 유지). 이미 사라진 건이면 아무것도 안 한다. */
@@ -805,6 +846,7 @@ export class Mailbox {
     this.closedDecisions = [];
     this.notices.clear();
     this.early.clear();
+    this.heardCounts.clear();
     this.finishedNotice = undefined;
   }
 }
@@ -848,8 +890,8 @@ function dataOf(mail: Pick<Mail, "data" | "body" | "pointer">): MailData {
 }
 
 function extrasOf(mail: Omit<Mail, "unread" | "version" | "receipt">): MailExtras {
-  const { source, reason, needsUser, taskId, attemptId, outcome, answeredBy } = mail;
-  return { ...(source ? { source } : {}), ...(reason ? { reason } : {}), ...(needsUser ? { needsUser } : {}),
+  const { source, reason, stop, needsUser, taskId, attemptId, outcome, answeredBy } = mail;
+  return { ...(source ? { source } : {}), ...(reason ? { reason } : {}), ...(stop ? { stop } : {}), ...(needsUser ? { needsUser } : {}),
     ...(mail.decision === "closed" ? { decision: "closed" as const } : {}), ...(taskId ? { taskId } : {}), ...(attemptId ? { attemptId } : {}),
     ...(outcome ? { outcome } : {}), ...(answeredBy ? { answeredBy } : {}) };
 }

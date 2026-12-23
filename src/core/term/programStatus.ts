@@ -23,6 +23,12 @@ export function isAgentState(value: unknown): value is AgentState {
   return typeof value === "string" && (AGENT_STATES as readonly string[]).includes(value);
 }
 
+/**
+ * 지금 차례의 모양(멈춘 작업자 알리기 — workerStops) — sign-in: 차단이 모두 로그인 확인(kind=auth)이다. agy 는 만료된 로그인을 갱신하는 동안 이 상태를 잠깐 스친다.
+ * rest: 루트가 쉬고 하위에 일하는 것이 없다.
+ */
+export type TurnSight = "working" | "blocked" | "sign-in" | "error" | "rest" | "unknown";
+
 /** 앱이 보내는 지원 질의의 OSC 본문 — 세션 경계에서 holder 가 한 번 답하고, 어느 화면에도 보내지 않는다(queryFilter.ts). */
 export const PROGRAM_STATUS_QUERY = "7501;?";
 
@@ -33,6 +39,8 @@ const REPORTED_STATES: readonly string[] = ["idle", "working", "done", "blocked"
  * 권한·폴더 신뢰는 `kind=permission` 으로 왔다 — 이 값 하나만 웹 답의 후보다(나머지 종류는 모두 지금처럼 닫는다).
  */
 const QUESTION_KIND = "question";
+/** 차단 종류 중 «로그인 확인» — {@link TurnSight} 의 sign-in 만 본다. */
+const SIGN_IN_KIND = "auth";
 
 /** 명세의 상한(«Limits») — 우리가 정한 값이 아니라 명세 문법이다. 시퀀스 4096 바이트에서 머리(ESC ])·끝(ESC \)을 뺀 것이 본문 상한. */
 const SPEC_LIMITS = {
@@ -51,14 +59,16 @@ const VALUE = /^[A-Za-z0-9_.,+/=-]*$/;
 const ID_SEGMENT = /^[A-Za-z0-9_.+-]{1,32}$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
-/** question = state=blocked 이고 kind=question 이 정확히 한 번(누락·중복·다른 종류면 false). */
-type Report = { action: "set"; id: string; state: ReportedState; question: boolean } | { action: "clear"; id: string | undefined };
+/** kind = state=blocked 에 정확히 한 번 온 차단 종류 중 아는 것(누락·중복·다른 종류면 없음). */
+type Report = { action: "set"; id: string; state: ReportedState; kind?: typeof QUESTION_KIND | typeof SIGN_IN_KIND } | { action: "clear"; id: string | undefined };
 
 export class ProgramStatus {
   /** id → 상태. 루트는 "". */
   private readonly records = new Map<string, ReportedState>();
   /** 지금 «선택 질문»으로 차단 중인 id — 매 보고로 바꾸고 기록이 지워질 때 같이 지운다(msg·title 은 보관하지 않는다). */
   private readonly questions = new Set<string>();
+  /** 지금 «로그인 확인»으로 차단 중인 id — {@link questions} 와 같은 수명. */
+  private readonly signIns = new Set<string>();
   /** 상태 판본 — 기록이 실제로 바뀔 때마다 오른다(사용자 제출이 본문과 Enter 사이의 변화를 본다 — term 우편함 03). */
   private changes = 0;
   /** 보고하던 앱의 증거를 리셋·잘림·해석 불가로 잃었다(상태 모름이 «처음부터 보고 없는 셸»이 아니다). 셸 프롬프트·새 보고가 풀어 준다. */
@@ -99,16 +109,21 @@ export class ProgramStatus {
     return true;
   }
 
-  /** 질문 여부도 판본에 든다 — 같은 blocked 안의 질문 → 권한 → 질문 전환도 판본을 올린다. */
+  /** 차단 종류도 판본에 든다 — 같은 blocked 안의 질문 → 권한 → 질문 전환도 판본을 올린다. */
   private snapshot(): string {
-    return `${this.evidenceLost}|${[...this.records].map(([id, state]) => `${id}=${state}${this.questions.has(id) ? "?" : ""}`).join(",")}`;
+    return `${this.evidenceLost}|${[...this.records].map(([id, state]) => `${id}=${state}${this.questions.has(id) ? "?" : ""}${this.signIns.has(id) ? "@" : ""}`).join(",")}`;
   }
 
   /** 증거를 버린다 — 보고하던 앱이 있었으면 «상태 상실». */
   private discard(): void {
     if (this.records.size > 0) this.evidenceLost = this.unaccounted = true;
+    this.forget();
+  }
+
+  private forget(): void {
     this.records.clear();
     this.questions.clear();
+    this.signIns.clear();
   }
 
   private take(event: BoundaryEvent): string | undefined {
@@ -128,8 +143,7 @@ export class ProgramStatus {
         }
         if (/^133;A(;|$)/.test(event.payload)) {
           // 새 셸 프롬프트 — 앱이 끝나고 셸로 돌아왔다(상태 없는 셸 — 상실이 아니다).
-          this.records.clear();
-          this.questions.clear();
+          this.forget();
           this.evidenceLost = this.unaccounted = false;
         } else if (event.payload.startsWith(REPORT_PREFIX)) {
           this.apply(parseReport(event.payload.slice(REPORT_PREFIX.length)));
@@ -153,6 +167,15 @@ export class ProgramStatus {
     return !this.evidenceLost && !this.unaccounted && this.records.has("") && [...this.records.values()].every((state) => state === "idle" || state === "done");
   }
 
+  /** 지금 차례의 모양 — 보고만 본다. {@link atRest} 와 달리 잃은 하위가 있을 수 있어도 쉰다고 본다: 멈춤을 숨기느니 한 번 더 알린다(오르카와 같다). */
+  turnSight(): TurnSight {
+    const blocked = [...this.records].filter(([, state]) => state === "blocked");
+    if (blocked.length > 0) return blocked.every(([id]) => this.signIns.has(id)) ? "sign-in" : "blocked";
+    const root = this.rootState();
+    if (root === "unknown" || root === "error") return root;
+    return [...this.records.values()].includes("working") ? "working" : "rest";
+  }
+
   /** 루트(id 없음)의 상태만 — 하위 id 는 보지 않는다. */
   rootState(): AgentState {
     return this.records.get("") ?? "unknown";
@@ -167,8 +190,7 @@ export class ProgramStatus {
     }
     if (report.action === "clear") {
       if (report.id === undefined) {
-        this.records.clear();
-        this.questions.clear();
+        this.forget();
         this.unaccounted = false;
         return;
       }
@@ -176,13 +198,15 @@ export class ProgramStatus {
         if (id === report.id || id.startsWith(`${report.id}/`)) {
           this.records.delete(id);
           this.questions.delete(id);
+          this.signIns.delete(id);
         }
       }
       return;
     }
     this.records.set(report.id, report.state);
-    if (report.question) this.questions.add(report.id);
-    else this.questions.delete(report.id);
+    this.questions.delete(report.id);
+    this.signIns.delete(report.id);
+    if (report.kind) (report.kind === QUESTION_KIND ? this.questions : this.signIns).add(report.id);
     this.evidenceLost = false;
     if (this.records.size > SPEC_LIMITS.records) {
       this.discard();
@@ -196,7 +220,7 @@ function parseReport(body: string): Report | undefined {
     return undefined;
   }
   const pairs = new Map<string, string>();
-  /** kind 가 몇 번 왔나 — 같은 열쇠는 마지막 값이 이기지만, 질문 판정은 한 번만 온 kind 만 믿는다(모호하면 질문 아님). */
+  /** kind 가 몇 번 왔나 — 같은 열쇠는 마지막 값이 이기지만, 종류 판정은 한 번만 온 kind 만 믿는다(모호하면 모르는 종류). */
   let kinds = 0;
   for (const pair of body.split(":")) {
     const equals = pair.indexOf("=");
@@ -221,7 +245,8 @@ function parseReport(body: string): Report | undefined {
   if (state === undefined || !REPORTED_STATES.includes(state)) {
     return undefined;
   }
-  return { action: "set", id: rawId ?? "", state: state as ReportedState, question: state === "blocked" && kinds === 1 && pairs.get("kind") === QUESTION_KIND };
+  const kind = state === "blocked" && kinds === 1 ? pairs.get("kind") : undefined;
+  return { action: "set", id: rawId ?? "", state: state as ReportedState, ...(kind === QUESTION_KIND || kind === SIGN_IN_KIND ? { kind } : {}) };
 }
 
 function validId(id: string): boolean {

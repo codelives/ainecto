@@ -239,4 +239,30 @@ describe("term program status — 상한을 넘어 잘린 보고", () => {
     expect(wire.status.revision()).toBe(first + 2);
     expect(wire.status.rootQuestion()).toBe(true);
   });
+
+  it("차례의 모양(멈춘 작업자) — 하위가 일하면 일하는 중 · 어느 id 든 차단이면 창 · 차단이 모두 로그인 확인이면 sign-in · 잃은 하위가 있을 수 있어도 쉰다", () => {
+    const sight = (...reports: string[]): string => {
+      const wire = boundary();
+      for (const text of reports) wire.push(text);
+      return wire.status.turnSight();
+    };
+    expect(sight()).toBe("unknown");
+    expect(sight(report("state=done"))).toBe("rest");
+    expect(sight(report("state=done"), report("state=working:id=a"))).toBe("working");
+    expect(sight(report("state=done"), report("state=error:id=a"))).toBe("rest");
+    expect(sight(report("state=error"), report("state=working:id=a"))).toBe("error");
+    expect(sight(report("state=working"), report("state=blocked:kind=permission:id=a"))).toBe("blocked");
+    expect(sight(report("state=blocked:kind=auth"))).toBe("sign-in");
+    expect(sight(report("state=blocked:kind=auth"), report("state=blocked:kind=permission:id=a"))).toBe("blocked");
+    for (const body of ["state=blocked:kind=permission", "state=blocked", "state=blocked:kind=auth:kind=auth"]) expect(sight(report(body)), body).toBe("blocked");
+    expect(sight(report("state=blocked:kind=auth"), report("state=blocked:kind=permission"))).toBe("blocked");
+    expect(sight(report("state=blocked:kind=auth"), report("state=idle"))).toBe("rest");
+    expect(sight(report("state=working"), "\x1bc")).toBe("unknown");
+    expect(sight(report("state=working"), "\x1bc", report("state=done"))).toBe("rest");
+    const wire = boundary();
+    wire.push(report("state=blocked:kind=auth"));
+    const first = wire.status.revision();
+    wire.push(report("state=blocked:kind=permission"));
+    expect(wire.status.revision(), "로그인 확인 → 권한도 판본이 오른다").toBe(first + 1);
+  });
 });

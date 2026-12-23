@@ -4,6 +4,7 @@ import { DAEMON_LOG_MAX_BYTES } from "./limits";
 import type { AgentLaunchLogRecord } from "./agentLaunchRun";
 import type { NoticeOutcome } from "./mailPointer";
 import type { InterruptReceipt } from "./mailWake";
+import type { StopHold, WorkerStop } from "./workerStops";
 
 /**
  * 데몬 로그 `daemon.log` — JSON 한 줄씩(설계 2-7). 판정 기준 «로그만 보고 5분 안에 원인».
@@ -68,6 +69,9 @@ export type DaemonLogRecord =
   /** 끝난 작업자를 저절로 닫았다(autoClose) · 그 확인이 던졌다. */
   | { event: "worker_closed"; name: string; instance: string }
   | { event: "worker_close_error"; name: string; message: string }
+  /** 멈춘 작업자를 총괄에게 알림·거둠·보류(workerStops — why = 알리지 않은 까닭) · 그 확인이 던졌다. */
+  | { event: "worker_stop"; name: string; stop: WorkerStop; state: "told" | "withdrawn" | "held"; why?: StopHold }
+  | { event: "worker_stop_error"; name: string; message: string }
   | { event: "agy_rules_error"; name: string; message: string }
   | { event: "session_exit"; name: string; pid: number; exitCode: number; signal: number; kept: boolean }
   /** 웹 목록 아이콘용 전경 읽기 실패(그 줄은 tool null — 목록은 그대로). */

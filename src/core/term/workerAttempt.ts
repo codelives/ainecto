@@ -32,7 +32,8 @@ export interface Assignment {
 
 export type DispatchRecord = { state: Dispatch["state"]; code?: string };
 
-export type Attempt = Assignment & (
+/** asked = 작업자의 마지막 질문 중 아직 답이 없는 것(멈춘 작업자 알리기 — workerStops). 판본에는 들지 않는다. */
+export type Attempt = Assignment & { asked?: string } & (
   | { stage: "running"; dispatch: Dispatch }
   | { stage: "settled"; dispatch: DispatchRecord; finding: Finding; notice: Notice }
 );

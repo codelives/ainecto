@@ -48,6 +48,7 @@ import { mainCommand, planMainLaunch, type MainFacts, type MainStart, type TermA
 import { probeAgy, probeCodexNoDaemon, probeSnapshotOff } from "./snapshotProbe";
 import { isWebMainTool, webCommand } from "./webLaunch";
 import { WorkerDesk, type DeskContext } from "./workerDesk";
+import { WorkerStops } from "./workerStops";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 
 /** 종류 칸 전 CLI 가 PC 연결을 만들려 할 때 — 그 CLI 가 이 문장을 그대로 보인다. */
@@ -273,6 +274,7 @@ class Holder {
     changed: () => {
       this.notifySessions();
       this.wake.all();
+      this.stops.all();
     },
   });
   /** 고른 세션의 웹 알림 구독(06) — 세션과 함께 사라진다. */
@@ -293,6 +295,13 @@ class Holder {
     missed: (session, items) => this.log.write({ event: "mail_notice_missed", name: session.name,
       told: this.desk.noticeMissed(session, items.find((item) => item.attemptId !== undefined)?.attemptId) }),
     failed: (session, message) => this.log.write({ event: "mail_notice_error", name: session.name, message }),
+  });
+  /** 멈춘 작업자를 총괄에게 알리기 — 세션의 변화(session.onWake)와 장부의 변화(all)에서만 본다. */
+  private readonly stops: WorkerStops = new WorkerStops({
+    errand: (worker) => (this.shuttingDown ? undefined : this.desk.errand(worker)),
+    due: (worker) => this.wake.due(worker),
+    noted: (worker, note) => this.log.write({ event: "worker_stop", name: worker.name, ...note }),
+    failed: (worker, message) => this.log.write({ event: "worker_stop_error", name: worker.name, message }),
   });
   /** 끝난 작업자를 저절로 닫기 — 세션의 변화(session.onWake)에서만 본다. 닫는 길은 kill 과 같다(시도·결과는 장부에 남는다). */
   private readonly autoClose = new AutoClose({
@@ -1383,6 +1392,7 @@ class Holder {
     session.onWake = () => {
       this.wake.look(session);
       this.autoClose.look(session);
+      this.stops.look(session);
     };
     this.sessions.set(entry.name, session);
     this.published.add(session);

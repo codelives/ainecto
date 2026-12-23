@@ -1,14 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { WORKER_DONE_QUIET_MS } from "../src/core/term/limits";
 import { Mailbox } from "../src/core/term/mailbox";
 import type { NoticeHold, NoticeOutcome, Pointer, PointerSight } from "../src/core/term/mailPointer";
 import { readMailFlow } from "../src/core/term/mailView";
 import { TermError } from "../src/core/term/errors";
 import { MailWake } from "../src/core/term/mailWake";
+import type { TurnSight } from "../src/core/term/programStatus";
 import type { SessionOwner } from "../src/core/term/protocol";
 import type { TermSession } from "../src/core/term/session";
 import { WorkerDesk, type AttemptMail, type DeskContext } from "../src/core/term/workerDesk";
+import { WorkerStops } from "../src/core/term/workerStops";
 
 /**
  * 우편 자동 깨우기(총괄 자동 수신 설계 «2») — 진짜 장부(WorkerDesk)·우편함(Mailbox)·깨우기(MailWake). 가짜는 PTY 쪽(입력칸)뿐이고 붙인 줄과 Enter 를 센다.
@@ -138,6 +141,18 @@ class FakeSession {
   }
   inputReturned = (): boolean => this.returned && !this.turn;
 
+  // 멈춘 작업자 알리기 — 시험이 상태를 보고하기 전에는 모름이라 아무것도 알리지 않는다.
+  sight: TurnSight = "unknown";
+  turnSight = (): TurnSight => this.sight;
+  to(...sights: TurnSight[]): void {
+    for (const sight of sights) {
+      this.sight = sight;
+      this.onWake();
+    }
+  }
+  busyBehind = async (): Promise<boolean> => false;
+  read = async (): Promise<string[]> => [];
+
   // 첫 과제(07) — 준비·제출이 바로 끝난다.
   awaitAgentReady = async () => ({ mark: 0 });
   submitWorkerInput = async (): Promise<void> => undefined;
@@ -164,7 +179,10 @@ async function rig(options: { mail?: { cli: true } | { skip: "agy" }; tool?: "cl
       return real(worker);
     },
     mailFacts: async () => ({ server: SERVER, command: ["node", "x"] }),
-    linked: () => linked, hears: () => hears, discard: () => undefined, owner: async () => undefined, modelArgs: async () => [], changed: () => wake.all(),
+    linked: () => linked, hears: () => hears, discard: () => undefined, owner: async () => undefined, modelArgs: async () => [], changed: () => {
+      wake.all();
+      stops.all();
+    },
     interrupt: (worker, mailId, deadline) => wake.interrupt(worker, mailId, deadline),
   });
   const wake: MailWake = new MailWake({
@@ -178,10 +196,17 @@ async function rig(options: { mail?: { cli: true } | { skip: "agy" }; tool?: "cl
       throw new Error(message);
     },
   });
+  const stops: WorkerStops = new WorkerStops({ errand: (worker) => desk.errand(worker), due: (worker) => wake.due(worker), noted: () => undefined,
+    failed: (_session, message) => {
+      throw new Error(message);
+    } });
   const context: DeskContext = { requestId: "", caller: [{ pid: process.pid, started: "T" }], deadline: Date.now() + 60_000, signal: new AbortController().signal,
     origin: () => ({ source: {}, valid: () => true }) } as unknown as DeskContext;
   function add(session: FakeSession): FakeSession {
-    session.onWake = () => wake.look(real(session));
+    session.onWake = () => {
+      wake.look(real(session));
+      stops.look(real(session));
+    };
     sessions.set(session.instance, session);
     desk.adoptMain(real(session));
     return session;
@@ -706,6 +731,84 @@ describe("우편 자동 깨우기 — 경합과 누락", () => {
     expect(a.worker.mailbox.noticeViews()).toMatchObject([{ state: "unknown" }]);
     expect(r.missed).toEqual([a.worker.instance]);
     expect(a.worker.pasted).toHaveLength(2);
+  });
+});
+
+describe("멈춘 작업자 알림 — 진짜 장부·우편함·깨우기와", () => {
+  afterEach(() => void vi.useRealTimers());
+  const after = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms);
+  const start = async () => {
+    const r = await rig();
+    const a = await r.hire("a");
+    vi.useFakeTimers();
+    /** 총괄이 지금까지 온 안내를 모두 따라 읽은 글. */
+    const readAll = (): string[] => r.main.pasted.flatMap((line) => r.drain(r.main, line));
+    return { r, a, readAll };
+  };
+
+  it("총괄이 읽기 전에 풀리면 거둔다 — 안내가 선점했든, 붙었든, Enter 까지 나갔든 · 풀렸음도 따로 알리지 않는다 · 다음 멈춤은 바로 안내된다", async () => {
+    for (const stop of ["needs-input", "finished"] as const) {
+      for (const stage of ["claimed", "held", "submitted"] as const) {
+        for (const how of ["다시 일함", "결과"] as const) {
+          const at = `${stop} ${stage} ${how}`;
+          const { r, a, readAll } = await start();
+          if (stage === "held") {
+            r.main.mode = "held";
+            r.main.afterType = () => void (r.main.open = false);   // 붙인 바로 뒤에 창이 막는다
+          }
+          a.worker.to("working", stop === "finished" ? "rest" : "blocked");
+          if (stop === "finished") {
+            await vi.advanceTimersByTimeAsync(WORKER_DONE_QUIET_MS - 1);
+            vi.advanceTimersByTime(1);
+          }
+          for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+          if (stage !== "claimed") await after(10);
+          expect(r.main.mailbox.noticeViews(), at).toMatchObject([{ state: stage, mails: [{ taken: false }] }]);
+
+          if (how === "결과") await r.done(a.worker, a.attemptId);
+          else a.worker.to("working");
+          await after(10);
+          r.main.mode = "";
+          r.main.afterType = () => undefined;
+          r.main.open = true;
+          r.main.onWake();
+          await after(10);
+          expect(readAll(), at).toEqual(how === "결과" ? ["RESULT-표지"] : []);
+          if (how === "다시 일함") {
+            expect(r.main.enters, at).toBe(stage === "submitted" ? 1 : 0);
+            a.worker.to("blocked");
+            await after(10);
+            expect(readAll(), at).toEqual([expect.stringContaining("is waiting on its own screen for a person")]);
+          }
+          vi.useRealTimers();
+        }
+      }
+    }
+  });
+
+  it("작업자가 받아 본 글로 센다 — 저장했거나 안내만 들어간 지시로는 다시 알리지 않고, 그 지시를 읽은 차례가 말없이 끝나면 알린다", async () => {
+    const { r, a, readAll } = await start();
+    const finished = [expect.stringContaining("ended its turn without sending a result")];
+    a.worker.to("working", "rest");
+    await after(WORKER_DONE_QUIET_MS + 10);
+    expect(readAll()).toEqual(finished);
+
+    a.worker.to("working");
+    await r.letter(r.main, a.worker, a.attemptId, "report", "다음 지시");
+    await after(10);
+    expect(a.worker.mailbox.noticeViews()).toMatchObject([{ state: "submitted", mails: [{ taken: false }] }]);
+    a.worker.to("rest");
+    await after(WORKER_DONE_QUIET_MS * 2);
+    expect(readAll(), "아직 안 읽었다").toEqual([]);
+
+    a.worker.to("working");
+    expect(r.drain(a.worker, a.worker.pasted[0]!)).toEqual(["다음 지시"]);
+    a.worker.to("rest");
+    await after(WORKER_DONE_QUIET_MS + 10);
+    expect(readAll(), "읽은 차례가 끝났다").toEqual(finished);
+    a.worker.to("working", "rest");
+    await after(WORKER_DONE_QUIET_MS + 10);
+    expect(readAll(), "새로 읽은 것이 없다").toEqual([]);
   });
 });
 

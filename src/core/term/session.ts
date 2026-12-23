@@ -18,7 +18,7 @@ import { Mailbox, type InsertResult } from "./mailbox";
 import type { MailSetup } from "./mailLaunch";
 import { pointerSight, type NoticeHold, type NoticeOutcome, type Pointer, type PointerSight } from "./mailPointer";
 import { mailView, type MailView } from "./mailView";
-import { ProgramStatus, type AgentState } from "./programStatus";
+import { ProgramStatus, type AgentState, type TurnSight } from "./programStatus";
 import { backgroundShown, isAskSight, type AskSight } from "./promptBox";
 import type { SessionRole } from "./caller";
 import type { SessionKind, SessionOwner, TermEvent } from "./protocol";
@@ -751,6 +751,25 @@ export class TermSession {
   turnEnded(): boolean {
     const state = this.status.agentState();
     return !this.exited && (state === "idle" || state === "done") && !this.status.lost();
+  }
+
+  /** 지금 차례의 모양(workerStops) — 끝난 세션이면 상태 모름. */
+  turnSight(): TurnSight {
+    return this.exited ? "unknown" : this.status.turnSight();
+  }
+
+  /**
+   * 차례를 끝냈지만 뒤에서 도는 일이 보이나(workerStops) — 앱은 명령을 남긴 채 done 을 보고할 수 있다(Codex). ★{@link quietMark}·{@link commandsDone} 과 반대로 모르면 거짓이다:
+   * 잘못 닫는 것은 해롭지만, 멈춤을 숨기느니 한 번 더 알리는 편이 낫다. 화면은 agy 의 작업 목록만 본다 — Claude 는 도는 동안 스스로 working 이고(실측 2.1.356),
+   * Codex 의 하위 에이전트 흔적은 끝난 뒤에도 남아 도는 증거가 아니다.
+   */
+  async busyBehind(): Promise<boolean> {
+    await this.settled();
+    if (this.exited) return false;
+    const below: unknown = this.compute().inspectPrompt?.(this.view(), "status");
+    if (isStatusSight(below) && below.tool === "agy" && backgroundShown(below)) return true;
+    const probe = await this.foreground(this.pty.pid);
+    return probe.ok && commandsRunning(probe, this.pty.pid);
   }
 
   /**

@@ -109,7 +109,7 @@ const CREDIT_LOW = [
   "You're out of usage credits.",
 ] as const;
 /** 사용 한도 — 기다리면 풀린다(뒤에 « · resets …» 가 붙는다). */
-const USAGE_LIMIT = ["You've hit your limit", "You've hit your usage limit", "You're out of extra usage"] as const;
+export const USAGE_LIMIT = ["You've hit your limit", "You've hit your usage limit", "You're out of extra usage"] as const;
 /**
  * 로그인 — 다시 로그인하면 풀린다고 claude 가 스스로 말한 문장만(리뷰 r2 P0-4). «Invalid API key · Please run /login» 은 실행 파일 속 예시 글.
  * ★로그인이 아닌 것 — 외부 키(«Invalid API key · Fix external API key» · «Invalid auth token · Fix external auth token» — 환경 키가 그대로 쓰여

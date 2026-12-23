@@ -56,6 +56,15 @@ export const MAILBOX_MAX_ITEMS = 128;
 export const MAIL_MAX_BYTES = 8 * 1024;
 
 /**
+ * 멈춘 작업자 알리기(workerStops.ts) — 오르카 v1.4.312 의 값 그대로. 차례를 끝냈거나 오류가 난 뒤(AGENT_DONE_QUIET_MS — 중간 done 뒤 곧바로 이어 일하는 앱을 넘긴다) ·
+ * 로그인 확인 차단이 이어질 때(AGENT_AUTH_BLOCK_QUIET_MS) · 과제를 넣고 Enter 를 누른 뒤 차례가 시작되기까지(AGENT_PROMPT_EFFECT_TIMEOUT_MS —
+ * 뒤에서 도는 일이 끝났는지 다시 보는 간격으로도 쓴다. 오르카가 그 뒤 스스로 깨기를 기다리는 SELF_WAKE_FALLBACK_MS 도 같은 값이다).
+ */
+export const WORKER_DONE_QUIET_MS = 1_500;
+export const WORKER_SIGN_IN_QUIET_MS = 3_000;
+export const WORKER_START_WAIT_MS = 30_000;
+
+/**
  * 웹 알림 구독(webNotify.ts) — 한 번에 읽는 수 · 신호 없이도 다시 보는 간격 · 일시 실패 뒤 다시 하기(두 배씩)
  * (Ryan 승인 2026-12-17 · 설계 _workspace/design/ainecto-term-session-mailbox-design.md «12 상수» 증분·수신 회복).
  */

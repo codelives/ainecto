@@ -69,6 +69,16 @@ export class MailWake {
     });
   }
 
+  /**
+   * 이 세션을 깨우는 일을 우편이 맡고 있나(workerStops) — 안내를 쓰는 중이거나 보류했거나, 알릴 우편이 남아 있다(쓰던 글·붙은 터미널이 막고 있으면 사람이 거기 있다).
+   * 제출을 확인하지 못한 안내도 참이다 — 그 일은 이미 따로 알렸다({@link WakeHost.missed}).
+   */
+  due(session: TermSession): boolean {
+    const slot = this.slot(session);
+    return slot.busy || slot.held !== undefined || session.mailbox.noticeViews().some(({ state }) => state === "leftover" || state === "unknown")
+      || (this.host.receives(session) && this.host.batch(session).length > 0);
+  }
+
   /** 임대·연결·관계·계산 모듈이 바뀌었다 — 거절 기억을 버리고 모두 다시 본다. */
   all(): void {
     for (const session of this.host.sessions()) {
@@ -216,12 +226,12 @@ export class MailWake {
     return session.pressNotice(pointer, origin, this.hold(session, pointer, items, true)).then((outcome) => this.settle(session, slot, held, outcome, mark));
   }
 
-  /** 거둔 웹 알림뿐인 안내(연결 주체가 바뀌었거나 껐다)인가 — 누르지 않는다. 알릴 다른 우편이 있으면 누른다: 읽을 것이 없는 줄이 그 우편을 막지 않게. */
+  /** 거둔 알림뿐인 안내(웹 알림의 주체가 바뀌었거나 껐다 · 멈췄던 작업자가 풀렸다)인가 — 누르지 않는다. 알릴 다른 우편이 있으면 누른다: 읽을 것이 없는 줄이 그 우편을 막지 않게. */
   private idle(session: TermSession, pointer: Pointer): boolean {
     return session.mailbox.recalled(pointer.noticeId) && this.host.batch(session).length === 0;
   }
 
-  /** 두 쓰기 직전의 관계 재확인과 시도 기록. 붙인 뒤에는 사유가 사라졌어도 그 줄의 Enter 는 이어 간다(take 는 유효한 것만 준다) — 거둔 웹 알림뿐이면({@link idle}) 아니다. */
+  /** 두 쓰기 직전의 관계 재확인과 시도 기록. 붙인 뒤에는 사유가 사라졌어도 그 줄의 Enter 는 이어 간다(take 는 유효한 것만 준다) — 거둔 알림뿐이면({@link idle}) 아니다. */
   private hold(session: TermSession, pointer: Pointer, items: readonly WakeCandidate[], typed = false): NoticeHold {
     const { mailbox } = session;
     return {
@@ -231,7 +241,7 @@ export class MailWake {
         if (!typed && !this.host.wakes(session, valid(items, mailbox.noticeRefs(pointer.noticeId)))) {
           throw new TermError("TERM_MAIL_GONE", "the mail was handled before the notice was typed");
         }
-        if (typed && this.idle(session, pointer)) throw new TermError("TERM_MAIL_GONE", "the notifications of this notice were turned off or belong to another account");
+        if (typed && this.idle(session, pointer)) throw new TermError("TERM_MAIL_GONE", "everything in this notice was taken back before it was read");
       },
       typed: () => {
         typed = true;
@@ -246,15 +256,17 @@ export class MailWake {
     const { mailbox } = session;
     const { noticeId } = held.pointer;
     this.host.settled(session, noticeId, outcome);
+    // 실을 우편이 사라져 물러난 것은 입력 조건 탓이 아니다 — 다음 우편까지 막지 않는다.
+    const refused = outcome.code === "TERM_MAIL_GONE" ? undefined : mark;
     if (outcome.state === "held") {
       // 이미 보류 중이던 안내의 Enter 가 거절됐다 — 같은 조건에서 되풀이하지 않는다.
-      if (slot.held) slot.refused = mark;
+      if (slot.held && refused !== undefined) slot.refused = refused;
       slot.held = held;
       return;
     }
     delete slot.held;
     if (outcome.state === "not-sent") {
-      if (mark !== undefined) slot.refused = mark;
+      if (refused !== undefined) slot.refused = refused;
       mailbox.releaseNotice(noticeId);
       return;
     }
