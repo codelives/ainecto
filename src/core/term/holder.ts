@@ -787,6 +787,8 @@ class Holder {
         // 등록한 다리 세션(그 객체·인스턴스)도 함께 — 웹 총괄 요청은 지금도 이 다리가 낸 것일 때만 받는다(총괄 웹·resume «3.2» 3).
         this.remoteLink = { owner: request.owner, token, bridge };
         connection.scope = { token };
+        // 앞 주체의 웹 알림은 여기서 막는다 — 이미 붙인 안내로도, CLI 로도 읽히지 않게(깨우기를 다시 보기 전에).
+        for (const session of this.sessions.values()) session.mailbox.relink(request.owner);
         this.log.write({ event: "remote_link", conn: connection.id, linkId: request.linkId, subject: request.owner.subject === "person" ? "person" : "agent" });
         this.notifySessions();
         this.wake.all();

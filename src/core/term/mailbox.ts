@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { TermError } from "./errors";
 import { MAIL_MAX_BYTES, MAILBOX_MAX_ITEMS } from "./limits";
+import { sameOwner, type SessionOwner } from "./protocol";
 import type { WebPointer } from "./webNotify";
 import type { WorkerStop } from "./workerStops";
 
@@ -23,6 +24,7 @@ import type { WorkerStop } from "./workerStops";
  *   자동 안내(총괄 자동 수신 설계 «2»): 시도 관계의 글만 claimNotice 로 ID·항목 판을 묶어 선점한다 — 웹 넣기와 같은 insert 표시라 둘이 같은 건을 쓰지 못한다.
  *         본문·수령표는 take 가 제출된 묶음에서 한 건씩 준다(수령 기록). check 가 먼저 본 건은 수동으로 넘긴다. 보류 결과의 수령은 승격 뒤에도 같은 표로 잇는다.
  *         수신함에 넣는 곳은 deliver 한 곳이다. 시도 상태는 holder(workerAttempt)가 갖고, 여기는 guard·results 로만 묻는다.
+ *   웹 알림(06): 알림마다 받을 때의 PC 연결 주체(owner)를 붙인다. 연결이 다른 주체로 바뀐 동안은 막힌다(relink) — 이미 붙인 안내로도 못 읽고 세지도 않는다.
  */
 export type MailType = "report" | "question";
 /** 수신함 항목의 종류 — 04 일반 둘 + 작업자 결과 + 웹 알림(06 — PC 다리가 넣는다. 세션이 보낼 수 없다). */
@@ -274,8 +276,11 @@ interface Mail extends Omit<MailExtras, "decision">, Marks {
   /** 일반 글·질문의 글(결과는 data). */
   body: string;
   data?: ResultData;
-  /** 웹 알림이면 가리키는 값(body 는 빈 글). */
+  /** 웹 알림이면 가리키는 값(body 는 빈 글)과 그 알림을 받은 PC 연결의 주체. */
   pointer?: WebPointer;
+  owner?: SessionOwner;
+  /** PC 가 지금 다른 주체로 연결돼 있다 — 읽히지도 안내되지도 세어지지도 않는다({@link Mailbox.relink}). */
+  blocked?: true;
   /** check 로 먼저 읽었다 — 자동 안내에서 뺀다(수동 처리). */
   manual?: true;
   /** 미확인 — ack 가 끈다. 열린 결정 질문은 읽어도 남는다. */
@@ -290,6 +295,9 @@ const newReceipt = (): string => randomBytes(18).toString("base64url");
 /** 아직 Enter 를 누르지 않은 안내인가 — 그 건은 상태만 보여 주고 본문을 주지 않는다. */
 const unsent = (state: NoticeState): boolean => state === "claimed" || state === "held";
 
+/** 읽을 수 있는 미확인 — 다른 주체의 웹 알림은 없는 것과 같다. */
+const waiting = (mail: Mail): boolean => mail.unread && !mail.blocked;
+
 /** 결과 참조(작업자 done·보고 없는 종료) — 시도의 근거라 버리지 않는다. */
 function isResult(mail: Mail): boolean {
   return mail.kind === "done" || mail.source === "holder";
@@ -297,7 +305,7 @@ function isResult(mail: Mail): boolean {
 
 /** 폐기가 지우는 글 — 미확인 일반 글 중 넣는 중이 아닌 것. 결과 참조·열린 결정 질문은 지우지 않는다. */
 function isDroppable(mail: Mail): boolean {
-  return mail.unread && !isResult(mail) && mail.decision !== "open" && (mail.insert === undefined || mail.insert.result !== undefined);
+  return waiting(mail) && !isResult(mail) && mail.decision !== "open" && (mail.insert === undefined || mail.insert.result !== undefined);
 }
 
 /** 안내의 Enter 뒤 제출이 확인되지 않았을 때의 고정 안내(holder 출처 question). */
@@ -322,7 +330,7 @@ export class Mailbox {
   /** 총괄 우편함이면 holder 의 시도 기록(07c 가 단다) — 빈자리 승격·읽음 알림. */
   results: ResultSource | undefined;
   /** 자동 안내 번호 → 고정한 건·진행·직전 수령. 유효한 건이 없어지면 지운다. */
-  private readonly notices = new Map<string, { refs: MailRef[]; state: NoticeState; last?: string }>();
+  private readonly notices = new Map<string, { refs: MailRef[]; state: NoticeState; last?: string; recalled?: true }>();
   /** 마지막으로 다 처리한 안내 — 뒤따르는 take 에 done 으로 답한다. */
   private finishedNotice: string | undefined;
   /** 아직 보류(deferred)인 결과의 처리 표시 — 승격 때 항목으로 옮긴다. */
@@ -441,7 +449,7 @@ export class Mailbox {
 
   /** 봉인 화면의 우편 진행(본문 없음) — 저장·알림·수령·진행·결과·사람 확인 대기의 수와 입력칸에 걸린 안내. */
   flow(): MailCounts {
-    const open = this.items.filter((item) => item.unread);
+    const open = this.items.filter(waiting);
     const deferred = this.deferredMails();
     const marks = [...open, ...deferred.map(({ mail }) => this.early.get(mail.mailId))];
     const results = open.filter((item) => item.kind === "done" || item.reason !== undefined).length + deferred.length;
@@ -506,24 +514,55 @@ export class Mailbox {
     return Math.max(0, MAILBOX_MAX_ITEMS - this.items.length);
   }
 
-  /** 웹 알림 한 쪽(06) — 부르는 쪽이 자리({@link room})를 먼저 본다. 안 읽은 같은 알림은 새 판으로 바꿔 맨 뒤로(옛 수령표·실행권은 무효). */
-  arrive(pointers: readonly WebPointer[]): void {
+  /** 웹 알림 한 쪽(06) — 부르는 쪽이 자리({@link room})를 먼저 본다. owner = 받은 PC 연결의 주체. 안 읽은 같은 알림은 새 판으로 바꿔 맨 뒤로(옛 수령표·실행권은 무효). */
+  arrive(pointers: readonly WebPointer[], owner: SessionOwner): void {
     for (const pointer of pointers) {
       const old = this.items.find((item) => item.pointer?.id === pointer.id);
-      this.items = [...this.items.filter((item) => item !== old), { kind: "notification", from: "web", body: "", pointer, mailId: old?.mailId ?? randomUUID(),
+      this.items = [...this.items.filter((item) => item !== old), { kind: "notification", from: "web", body: "", pointer, owner, mailId: old?.mailId ?? randomUUID(),
         receipt: newReceipt(), unread: true, version: (old?.version ?? 0) + 1 }];
     }
     if (pointers.length > 0) this.changed();
   }
 
-  /** 구독을 끄거나 바꿨다 — 넣는 중이 아닌 알림 우편을 버리고 그 수를 준다. */
-  dropNotifications(): number {
-    const dropped = this.items.filter((item) => item.kind === "notification" && isDroppable(item));
+  /** 구독을 껐거나(모두) 다른 주체로 바꿨다(keep 의 것만 남긴다) — 알림 우편을 이미 안내에 붙인 것까지 버리고 그 수를 준다. */
+  dropNotifications(keep?: SessionOwner): number {
+    const dropped = this.items.filter((item) => item.owner && !(keep && sameOwner(item.owner, keep)));
     if (dropped.length === 0) return 0;
+    for (const item of dropped) this.recall(item);
     this.items = this.items.filter((item) => !dropped.includes(item));
     this.changed();
     this.freed();
     return dropped.length;
+  }
+
+  /**
+   * PC 연결의 주체가 정해졌다 — 다른 주체의 알림은 막고, 그 주체의 것은 다시 연다(새로 안내된다). 이미 받아 간 알림은 표시를 남겨 처리했다고(ack) 할 수 있고
+   * 돌아와도 다시 안내하지 않는다.
+   */
+  relink(owner: SessionOwner): void {
+    const turned = this.items.filter((item) => item.owner && sameOwner(item.owner, owner) === (item.blocked === true));
+    if (turned.length === 0) return;
+    for (const item of turned) {
+      if (item.blocked) delete item.blocked;
+      else {
+        item.blocked = true;
+        this.recall(item);
+      }
+    }
+    this.changed();
+  }
+
+  /** 자동 안내가 고정한 알림을 도로 거둔다 — 아직 받아 가지 않은 건은 그 안내에서 빠지고, Enter 전이면 그 안내에 적는다. */
+  private recall(item: Mail): void {
+    const notice = item.insert && this.notices.get(item.insert.opId);
+    if (!notice || item.taken || item.manual) return;
+    delete item.insert;
+    if (unsent(notice.state)) notice.recalled = true;
+  }
+
+  /** 거둔 뒤 읽을 것이 남지 않은 안내인가 — 붙어 있어도 Enter 를 누를 까닭이 없다. */
+  recalled(noticeId: string): boolean {
+    return this.notices.get(noticeId)?.recalled === true && this.noticeRefs(noticeId).length === 0;
   }
 
   /** 다음 결과 참조 — 바꾸지 않고 계산만(배정은 {@link placeResult}). */
@@ -575,9 +614,9 @@ export class Mailbox {
 
   /** 자동 안내의 후보 — 시도 관계의 미확인과 웹 알림 중 아무도 선점·수동 처리하지 않은 것. 수신 순서 그대로, 보류 결과는 그 뒤에 배정 순서로. */
   candidates(): WakeCandidate[] {
-    const waiting = this.items.filter((item) => item.unread && !item.insert && !item.manual).map((item) => ({ mail: item, version: item.version }));
+    const open = this.items.filter((item) => waiting(item) && !item.insert && !item.manual).map((item) => ({ mail: item, version: item.version }));
     const deferred = this.deferredMails().filter(({ mail }) => !this.early.has(mail.mailId));
-    return [...waiting, ...deferred].flatMap(({ mail, version }) => {
+    return [...open, ...deferred].flatMap(({ mail, version }) => {
       const { taskId: _task, attemptId, ...extras } = extrasOf(mail);
       return attemptId === undefined && mail.kind !== "notification" ? [] : [{ mailId: mail.mailId, version, kind: mail.kind, from: mail.from,
         ...(attemptId !== undefined ? { attemptId } : {}),
@@ -717,9 +756,9 @@ export class Mailbox {
     return { ok: true, mailId: mail.mailId, value: { kind: mail.kind, trusted: false, data: dataOf(mail) } };
   }
 
-  /** 그 요청이 아직 그 건의 실행권을 쥐었나(쓰기 직전) — ack·폐기로 사라졌으면 false. */
+  /** 그 요청이 아직 그 건의 실행권을 쥐었나(쓰기 직전) — ack·폐기로 사라졌거나 막혔으면 false. */
   holds(mailId: string, opId: string): boolean {
-    return this.items.some((item) => item.mailId === mailId && item.insert?.opId === opId);
+    return this.items.some((item) => item.mailId === mailId && item.insert?.opId === opId && !item.blocked);
   }
 
   /** 쓰기에 들어선다 — 이 순간부터 그 판본은 결과와 상관없이 다시 넣지 않는다. */
@@ -757,12 +796,12 @@ export class Mailbox {
 
   /** check·claim 이 같이 보는 맨 앞 미확인 건. */
   private peekPending(): Mail | undefined {
-    return this.items.find((item) => item.unread);
+    return this.items.find(waiting);
   }
 
   /** 미확인 수(pending·remaining) — 읽은 열린 질문은 세지 않는다. */
   private unread(): number {
-    return this.items.filter((item) => item.unread).length;
+    return this.items.filter(waiting).length;
   }
 
   /** 보이는 상태가 바뀌었다 — 판을 올리고 알린다(한 곳). */

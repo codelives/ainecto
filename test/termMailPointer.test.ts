@@ -45,6 +45,7 @@ describe("자동 안내 한 줄", () => {
     const seen = { ...pointer, shown: true };
     expect(heldStep("absent", seen, 5, false)).toBe("release");
     expect(heldStep("absent", seen, 6, false)).toBe("unknown");
+    expect(heldStep("absent", pointer, 6, true), "온전히 그려지기 전에 사람 글과 Enter 가 함께 지나갔다 — 기다리면 영영 끝나지 않는다").toBe("unknown");
     for (const sight of ["changed", "unreadable"] as const) expect(heldStep(sight, seen, 6, false)).toBe("wait");
   });
 

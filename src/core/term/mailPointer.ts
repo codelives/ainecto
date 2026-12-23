@@ -10,7 +10,7 @@ export interface Pointer {
   noticeId: string;
   /** 붙인 순간까지 이 세션에 쓴 Enter 수 — 그대로면 아직 아무도 제출하지 않았다. */
   enters: number;
-  /** 붙인 줄이 입력칸에 온전히 보인 적이 있다 — 그 전에는 «안 보임»을 지워짐으로 보지 않는다(앱이 늦게 그릴 수 있다). */
+  /** 붙인 줄이 입력칸에 보인 적이 있다(다른 글과 섞였어도) — 그 전에는 «안 보임»을 지워짐으로 보지 않는다(앱이 늦게 그릴 수 있다). */
   shown: boolean;
   /** 붙인 순간까지 이 세션이 받은 다른 입력(자동 안내 밖)의 누계 — 늘었으면 사람이 손댔다. 그 안내에는 다시는 Enter 를 누르지 않는다. */
   others: number;
@@ -62,6 +62,8 @@ function wrapped(rows: readonly string[], line: string, at: number): boolean {
  */
 export function heldStep(seen: PointerSight, pointer: Pointer, enters: number, touched: boolean): "press" | "release" | "unknown" | "wait" {
   if (seen === "alone") return touched ? "wait" : "press";
-  if (seen !== "absent" || !pointer.shown) return "wait";
-  return enters === pointer.enters ? "release" : "unknown";
+  if (seen !== "absent") return "wait";
+  // 본 적이 없어도 그 뒤 Enter 가 나갔으면 더 기다리지 않는다 — 도구가 늦게 그려 사람 글·Enter 와 한꺼번에 지나갔으면 다시는 보이지 않는다(그 세션의 안내가 모두 막힌다).
+  if (enters !== pointer.enters) return "unknown";
+  return pointer.shown ? "release" : "wait";
 }

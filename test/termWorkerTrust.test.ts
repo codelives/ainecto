@@ -1,13 +1,15 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { SHORT_WRITE_LOCK } from "../src/core/fs/fileLock";
 import { grantTrust, revokeTrust, trustInAgy, trustInClaude, trustInCodex, untrustInAgy, untrustInCodex } from "../src/core/term/workerTrust";
 import { WorkerDesk, type DeskContext, type DeskHost } from "../src/core/term/workerDesk";
 import { createWorktree, removeWorktree, trustWorktree } from "../src/core/term/workerWorktree";
+import { TSX } from "./termRig";
 
 /** 새 작업 폴더의 신뢰를 도구 설정에 적고 빼기 — 진짜 파일(임시 홈)로. 신뢰 항목 말고는 한 글자도 바뀌지 않는지를 글 그대로 견준다. */
 const F = "/w/앱 \"1\"";
@@ -152,6 +154,51 @@ describe("파일", () => {
     expect(await grantTrust("claude", folder, join(repo, ".git"), env)).toEqual({ skipped: "its settings file is in use" });
     expect([existsSync(`${file}.lock`), text.includes(folder), readFileSync(file, "utf8")]).toEqual([true, true, `{"projects": {}}`]);
   }, 20_000);
+
+  it("여러 프로세스가 한꺼번에 더하고 빼도 하나도 잃지 않는다 — codex·agy(링크로 이어진 같은 파일도) · 사용자의 것은 그대로", async () => {
+    const [olds, news] = [Array.from({ length: 12 }, (_, at) => `/old/${at}`), Array.from({ length: 12 }, (_, at) => `/new/${at}`)];
+    const files = { codex: put(join(home, "dotfiles/config.toml"), olds.reduce(trustInCodex, "# 내 설정\nmodel = \"x\"\n")),
+      agy: put(join(home, ".gemini/antigravity-cli/settings.json"), JSON.stringify({ mine: 1, trustedWorkspaces: ["/mine", ...olds] })) };
+    // 계정 폴더 둘이 같은 설정 파일을 가리킨다 — 잠그는 것은 진짜 파일이다.
+    for (const account of ["a", "b"]) {
+      mkdirSync(join(home, account));
+      symlinkSync(files.codex, join(home, account, "config.toml"));
+    }
+    const run = async (tool: "codex" | "agy", action: "grant" | "revoke", at: number): Promise<unknown[]> => {
+      const file = tool === "codex" ? join(home, at % 2 ? "a" : "b", "config.toml") : files.agy;
+      const folders = (action === "grant" ? news : olds).filter((_, index) => index % 2 === at);
+      const child = spawn(process.execPath, ["--import", TSX, fileURLToPath(new URL("fixtures/trustEdit.ts", import.meta.url)), action, tool, file, ...folders],
+        { env: { ...process.env, ...env, CODEX_HOME: join(file, "..") }, stdio: ["pipe", "pipe", "inherit"] });
+      const lines: string[] = [];
+      child.stdout.setEncoding("utf8").on("data", (text: string) => lines.push(text));
+      await vi.waitFor(() => expect(lines.join("")).toContain("ready"), { timeout: 30_000 });
+      return await new Promise((done) => {
+        go.push(() => child.stdin.end("go"));
+        child.once("close", () => done(JSON.parse(lines.join("").split("\n")[1]!) as unknown[]));
+        if (go.length === 8) for (const start of go) start();
+      });
+    };
+    const go: (() => void)[] = [];
+    const answers = await Promise.all((["codex", "agy"] as const).flatMap((tool) => (["grant", "revoke"] as const).flatMap((action) => [0, 1].map((at) => run(tool, action, at)))));
+    expect(answers.flat()).toEqual(Array.from({ length: 48 }, () => true));
+    const agy = JSON.parse(readFileSync(files.agy, "utf8")) as { mine: number; trustedWorkspaces: string[] };
+    expect({ ...agy, trustedWorkspaces: agy.trustedWorkspaces.sort() }).toEqual({ mine: 1, trustedWorkspaces: ["/mine", ...news].sort() });
+    const codex = readFileSync(files.codex, "utf8");
+    expect(codex.startsWith("# 내 설정\nmodel = \"x\"\n")).toBe(true);
+    expect([...codex.matchAll(/^\[projects\."(.+)"\]$/gm)].map((match) => match[1]).sort()).toEqual([...news].sort());
+    expect([readdirSync(join(home, "dotfiles")), readdirSync(join(home, ".gemini/antigravity-cli"))]).toEqual([["config.toml"], ["settings.json"]]);
+  }, 60_000);
+
+  it("codex·agy 도 잠금을 못 얻으면 고치지 않는다 — 더하기는 까닭만(창이 뜬다), 빼기는 «남음»", async () => {
+    const files = { codex: put(join(home, ".codex/config.toml"), trustInCodex("a = 1\n", "/old")), agy: put(join(home, ".gemini/antigravity-cli/settings.json"), `{"trustedWorkspaces": ["/old"]}`) };
+    for (const tool of ["codex", "agy"] as const) {
+      const before = readFileSync(files[tool], "utf8");
+      mkdirSync(`${files[tool]}.ainecto.lock`);
+      expect(await Promise.all([grantTrust(tool, folder, join(repo, ".git"), env), revokeTrust({ tool, file: files[tool], folders: ["/old"] })]))
+        .toEqual([{ skipped: "its settings file is in use" }, false]);
+      expect([readFileSync(files[tool], "utf8"), existsSync(`${files[tool]}.ainecto.lock`)]).toEqual([before, true]);
+    }
+  }, 30_000);
 
   it("작업자를 띄우기 직전에 적고, 띄우지 못하면 되돌린다 — --cwd 로 고른 폴더(가지 칸 없음)에는 적지 않는다", async () => {
     const file = put(join(home, ".codex/config.toml"), "a = 1\n");

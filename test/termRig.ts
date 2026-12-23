@@ -337,6 +337,20 @@ export async function noticed(session: string, nth = 1): Promise<string> {
   return ids().at(-1)!;
 }
 
+/**
+ * 총괄(lead)이 온 우편을 모두 읽고 확인한다. 자동 안내를 붙이는 중(Enter 전)이면 check 는 수령표 없이 그 상태만 준다(mailbox.check 의 계약) — 제출된 뒤 다시 본다.
+ * 결과를 보고한 직후에 부르면 PC 의 빠르기에 따라 그 순간에 걸린다.
+ */
+export async function handleAll(): Promise<void> {
+  await until(async () => {
+    const mail = await call("lead", { op: "mail-check" });
+    expect(mail).toMatchObject({ ok: true });
+    if (!mail.ok || mail.data.empty) return true;
+    if (mail.data.notice === undefined) expect(await call("lead", { op: "mail-ack", receipt: mail.data.receipt })).toMatchObject({ ok: true });
+    return false;
+  }, "lead handled its mail");
+}
+
 /** 그 세션의 도구가 자기 우편 도구(실행 인자의 MCP 자식)를 한 번 부른다 — 결과 JSON 또는 오류 글. own = 세션에 치지 않고 도구가 스스로(사람의 입력으로 세지 않는다). */
 export async function tool(session: string, args: object, own = false): Promise<any> {
   counter += 1;

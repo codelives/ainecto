@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appHome } from "../src/core/term/paths";
-import { agentFile, call, cli, coordinator, inside, LONG, ok, rig, ROOT, runs, sessions, sleep, tool, TSX, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
+import { agentFile, cli, coordinator, handleAll, inside, LONG, ok, rig, ROOT, runs, sessions, sleep, tool, TSX, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
 
 /**
  * 작업 세션마다 새 작업 폴더(`term new … --worktree` · `term worktree rm`) — 진짜 CLI·바깥·holder·PTY·git. 총괄의 폴더(시험 HOME)가 저장소다.
@@ -77,13 +77,6 @@ describe.runIf(VERIFIED)("작업 세션의 새 작업 폴더", () => {
       const result = { result: "끝", evidence: "근거" };
       if (agent === "agy") expect(await runs(name, { op: "worker-done", to: lead, seq: 1, attemptId, outcome: "succeeded", body: JSON.stringify(result) }), name).toMatchObject({ ok: true });
       else expect(await tool(name, { action: "send", seq: 1, type: "done", attemptId, outcome: "succeeded", ...result }, true), name).toMatchObject({ status: "stored" });
-    };
-    const handleAll = async (): Promise<void> => {
-      for (;;) {
-        const mail = await call("lead", { op: "mail-check" });
-        if (!mail.ok || mail.data.empty) return;
-        await call("lead", { op: "mail-ack", receipt: mail.data.receipt });
-      }
     };
     const names = async (): Promise<string[]> => (await sessions()).map((row) => row.name).sort();
     const settled = async (gone: string[], stay: string[]): Promise<void> => {

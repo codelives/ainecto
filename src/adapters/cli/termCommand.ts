@@ -5,7 +5,7 @@ import { installedComputeFile, runDaemon } from "../../core/term/daemon";
 import { runHolder, type DaemonReadiness } from "../../core/term/holder";
 import { DETACH_HINT, DetachKeyScanner } from "../../core/term/detachKey";
 import { FULL_TERMINAL_RESET } from "../../core/term/screen";
-import { noSession, TermError } from "../../core/term/errors";
+import { errorCode, errorMessage, noSession, TermError } from "../../core/term/errors";
 import { KEY_NAMES } from "../../core/term/keys";
 import { appHome, isUuid, termPaths, type TermPaths } from "../../core/term/paths";
 import {
@@ -135,7 +135,7 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       if (positionals[0] !== "rm" || !positionals[1] || positionals.length > 2) throw usage("term worktree rm <folder>");
       const listed = await termRequest(paths, { op: "ls" }, { start: false, scope: LOCAL_SCOPE });
       const removed = await removeWorktree(resolve(positionals[1]), listed.daemon ? listedSessions(listed.data) : []);
-      return print(input, removed, `Removed ${removed.folder}${removed.branchDeleted ? ` and its branch ${removed.branch}` : `; the branch ${removed.branch} was not removed`}.`
+      return print(input, removed, `Removed ${removed.folder}${removed.branchDeleted ? ` and its branch ${removed.branch}` : `; no branch was deleted (${removed.branch} is gone, changed, in use, or not the one made for this folder)`}.`
         + removed.untrusted.map((note) => `\nTook the folder out of the trusted folders in ${note.file}.`).join("")
         + removed.stillTrusted.map((note) => `\nStill marked as trusted in ${note.file}: ${note.folders.join(", ")}`).join(""));
     }
@@ -299,9 +299,10 @@ async function newWorker(paths: TermPaths, request: { name: string; kind: Extrac
       throw new TermError(error.code, `${error.message} The worker may or may not have started — do not run this again; check \`ainecto term mail status\` for task ${kind.task}.`
         + (worktree ? ` Its new folder ${worktree.made.folder} was kept.` : ""));
     }
-    // 작업자가 만들어지지 않았다 — 방금 만든 폴더와 가지를 되돌린다.
+    // 작업자가 만들어지지 않았다 — 방금 만든 폴더와 가지를 되돌린다. 못 되돌렸으면 어떤 오류였든 남은 경로를 함께 알린다.
     const left = await worktree?.undo();
-    throw left && error instanceof TermError ? new TermError(error.code, `${error.message}${left}`) : error;
+    if (!left) throw error;
+    throw new TermError(errorCode(error), `${errorMessage(error)}${left}`);
   }
   const data = { ...(result.data as { instance?: string; attemptId?: string; version?: number; worktree?: WorkerFolder; dispatch?: { state?: string; code?: string } }) };
   if (worktree) data.worktree = { ...data.worktree, ...worktree.made };
