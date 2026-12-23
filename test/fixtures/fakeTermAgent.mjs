@@ -72,7 +72,7 @@ if (server) {
  * lag: 받은 입력을 2초 늦게 그린다(그 순간의 칸 그대로 — 화면 반영이 늦은 앱) · quiet: 칸이 바뀌지 않는 키에는 아무것도 출력하지 않는다.
  * turn: 제출 뒤 이 낱말이 지워질 때까지 working · child: 제출 뒤 루트는 idle 이지만 하위 하나가 이 낱말이 지워질 때까지 working.
  * prompt: 제출 뒤 이 낱말이 지워질 때까지 승인 창에서 기다리고(blocked), 지워지면 이어 일한다 · gate: 켜자마자 이 낱말이 지워질 때까지 승인 창이다.
- * shell: 제출 뒤 루트는 done 이지만 이 낱말이 지워질 때까지 뒤에서 명령 하나가 돈다(실측 Codex 0.178.0 — 새 세션으로 띄우고, 상태 보고 없이, 끝나면 화면만 다시 그린다).
+ * shell: 제출 뒤 루트는 done 이지만 이 낱말이 지워질 때까지 뒤에서 명령 하나가 돈다(실측 Codex 0.178.0 — 새 세션으로 띄우고, 상태 보고 없이, 끝나면 화면만 다시 그린다) · hush: 그 끝에 화면도 다시 그리지 않는다.
  * 도는 차례(turn)에 Esc 하나가 오면 idle 로 끝낸다 · deaf: 그 Esc 를 무시 · returns: 끝내면서 방금 낸 글을 칸에 도로 넣는다(Claude 가 답을 내기 전에 멈췄을 때).
  * full: 대체 화면에 경고 0개 Codex 처럼 그린다(상태 줄 · 마지막 줄은 빈칸이면 단축키 안내, 글이 들면 빈 줄) · list: full 에서 글이 들면 위 선 바로 위에 완성 목록을 그린다.
  * 칸 속 줄바꿈은 다음 줄로(두 칸 들여) 그린다.
@@ -190,7 +190,8 @@ process.stdin.on("data", (chunk) => {
   if (paste) {
     report("working");
     if (has("shell")) {
-      spawn("/bin/sh", ["-c", `while grep -qw shell '${file("mode")}'; do sleep 0.05; done`], { detached: true, stdio: "ignore" }).on("exit", draw);
+      spawn("/bin/sh", ["-c", `while grep -qw shell '${file("mode")}'; do sleep 0.05; done`], { detached: true, stdio: "ignore" })
+        .on("exit", () => has("hush") || draw());
       report("done");
       return;
     }

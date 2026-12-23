@@ -111,6 +111,17 @@ describe.runIf(VERIFIED)("멈춘 작업자 — 보고 없이 끝낸 차례", () 
   }, LONG * 2);
 });
 
+describe.runIf(VERIFIED)("멈춘 작업자 — 조용히 끝난 명령", () => {
+  it("Codex 가 남긴 명령이 화면도 상태도 바꾸지 않고 끝나도, 다시 볼 때 한 번 알린다", async () => {
+    const lead = await coordinator();
+    await hire(lead, "hush", "codex", "shell hush");
+    await logged("hush", "held finished background");
+    mode("hush", "hush");
+    for (let waited = 0; waited < 40 && log("hush").length === 1; waited += 1) await sleep(1000);
+    expect(log("hush")).toEqual(["held finished background", "told finished"]);
+  }, LONG * 2);
+});
+
 describe.runIf(VERIFIED)("멈춘 작업자 — 승인 창", () => {
   it("세 도구 모두 창이 뜨면 알리고, 닫히면 풀렸음을 알린다 — 창에는 아무 키도 가지 않는다", async () => {
     const lead = await coordinator();

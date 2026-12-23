@@ -135,6 +135,33 @@ describe("보고 없이 차례를 끝낸 작업자", () => {
     }
   });
 
+  it("뒤에서 돌던 일이 아무 변화 없이 끝나도 알린다 — 보류한 동안만 다시 보고, 다시 일하거나 시도가 끝나면 그만둔다", async () => {
+    const r = rig();
+    let probes = 0;
+    r.state.probe = () => void (probes += 1);
+    r.state.background = true;
+    r.to("working", "rest");
+    await after(WORKER_DONE_QUIET_MS + 2 * (WORKER_START_WAIT_MS + WORKER_DONE_QUIET_MS));
+    expect([r.inbox(), r.notes, probes]).toEqual([[], ["held finished background"], 3]);
+    r.state.background = false;
+    await after(WORKER_START_WAIT_MS + WORKER_DONE_QUIET_MS);
+    expect(r.inbox()).toEqual(["finished"]);
+    expect(vi.getTimerCount(), "알린 뒤에는 더 보지 않는다").toBe(0);
+
+    for (const stop of [(q: ReturnType<typeof rig>) => q.to("working"), (q: ReturnType<typeof rig>) => {
+      q.box.errand = undefined;
+      q.look();
+    }, (q: ReturnType<typeof rig>) => q.to("unknown")]) {
+      const quit = rig();
+      quit.state.background = true;
+      quit.to("working", "rest");
+      await after(WORKER_DONE_QUIET_MS);
+      expect(vi.getTimerCount()).toBe(1);
+      stop(quit);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
   it("기다리는 사이 상태를 잃으면 알리지 않고, 다시 보고하면 거기서부터 새로 기다린다 — 뒤를 확인하던 중이어도 · 이미 알린 것은 그대로", async () => {
     for (const [shape, stop, quiet] of [["rest", "finished", WORKER_DONE_QUIET_MS], ["error", "errored", WORKER_DONE_QUIET_MS],
       ["sign-in", "needs-input", WORKER_SIGN_IN_QUIET_MS]] as const) {

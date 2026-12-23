@@ -9,7 +9,8 @@ import type { Attempt } from "./workerAttempt";
  * 멈춘 작업자를 총괄에게 알리기(오르카 v1.4.312 `workers/turn-stops`·`workers/approvals` 의 동작을 따른다) — 결과 없이 차례를 끝냈거나, 오류로 멈췄거나, 사람의 승인을
  * 기다리거나, 과제를 넣었는데 시작하지 않는 작업자. 무엇이 지켜볼 작업자인지는 WorkerDesk 가, 지금 모양은 도구 자신의 상태 보고(TermSession.turnSight)가 정한다.
  * 여기는 «언제 한 번 알리고 언제 풀리나»만 안다.
- * ★주기 조회가 없다 — 세션과 장부가 변화를 알릴 때({@link look}·{@link all})만 본다. 타이머는 모양이 그대로인지 한 번 더 볼 때까지의 기다림뿐이다.
+ * ★세션과 장부가 변화를 알릴 때({@link look}·{@link all})만 본다. 타이머는 모양이 그대로인지 한 번 더 볼 때까지의 기다림과, 뒤에서 도는 일 때문에
+ *   보류한 동안의 다시 보기뿐이다 — Codex 가 남긴 명령은 끝나도 상태도 화면도 바뀌지 않을 수 있다.
  * ★창의 내용·화면 글은 싣지 않는다(명령에 비밀값이 있을 수 있다). 승인·거절을 대신하는 길도 없다.
  */
 
@@ -57,6 +58,8 @@ interface Watch {
   /** 차례 끝을 마지막으로 알렸을 때까지 총괄이 보낸 글의 수 — 그 뒤 새로 보낸 것이 없으면 다시 알리지 않는다. */
   reported: number;
   timer?: NodeJS.Timeout;
+  /** 뒤에서 도는 일로 보류했다 — 그 일이 아무 변화 없이 끝날 수 있어 다시 볼 때. */
+  recheck?: NodeJS.Timeout;
   /** 확인하는 중 · 그 사이 변화가 더 있었다. */
   checking: boolean;
   again: boolean;
@@ -152,6 +155,7 @@ export class WorkerStops {
     watch.round += 1;
     clearTimeout(watch.timer);
     delete watch.timer;
+    clearTimeout(watch.recheck);
   }
 
   /** 과제 전달이 나아갔다 — 못 넣었던 과제를 다시 넣는 것이면 준비 알림은 풀리고, 시작했는지는 새 제출부터 본다(그 앞의 차례는 이 과제의 것이 아니다). */
@@ -193,6 +197,7 @@ export class WorkerStops {
     if (watch.told || watch.timer) return;
     const next = stopOf(watch, errand.attempt.dispatch.state);
     if (!next) return;
+    clearTimeout(watch.recheck);
     if (next.wait === 0) return this.tell(worker, watch, errand, next.stop);
     watch.timer = setTimeout(() => {
       delete watch.timer;
@@ -223,6 +228,7 @@ export class WorkerStops {
     const last = now();
     if (!last) return;
     const why = background ? "background" : this.holding(worker, watch, last.errand, last.stop);
+    if (background) watch.recheck = setTimeout(() => this.inspect(worker), WORKER_START_WAIT_MS).unref();
     if (why) return this.hold(worker, watch, last.stop, why);
     this.tell(worker, watch, last.errand, limited ? "usage-limit" : last.stop);
   }

@@ -52,7 +52,8 @@ export const MAIL_MAX_BYTES = 8 * 1024;
 
 /**
  * 멈춘 작업자 알리기(workerStops.ts) — 오르카 v1.4.312 의 값 그대로. 차례를 끝냈거나 오류가 난 뒤(AGENT_DONE_QUIET_MS — 중간 done 뒤 곧바로 이어 일하는 앱을 넘긴다) ·
- * 로그인 확인 차단이 이어질 때(AGENT_AUTH_BLOCK_QUIET_MS) · 과제를 넣고 Enter 를 누른 뒤 차례가 시작되기까지(AGENT_PROMPT_EFFECT_TIMEOUT_MS).
+ * 로그인 확인 차단이 이어질 때(AGENT_AUTH_BLOCK_QUIET_MS) · 과제를 넣고 Enter 를 누른 뒤 차례가 시작되기까지(AGENT_PROMPT_EFFECT_TIMEOUT_MS —
+ * 뒤에서 도는 일이 끝났는지 다시 보는 간격으로도 쓴다. 오르카가 그 뒤 스스로 깨기를 기다리는 SELF_WAKE_FALLBACK_MS 도 같은 값이다).
  */
 export const WORKER_DONE_QUIET_MS = 1_500;
 export const WORKER_SIGN_IN_QUIET_MS = 3_000;
