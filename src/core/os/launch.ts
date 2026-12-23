@@ -436,6 +436,22 @@ export async function foregroundProcesses(ptyPid: number, timeoutMs: number, pla
   return listed.ok ? { ok: true, rows: [...parseDarwinProcesses(listed.text).values()] } : listed;
 }
 
+/**
+ * 그 프로세스가 지금 열어 둔 파일의 경로들(이름만) — macOS 는 lsof, Linux 는 `/proc/<pid>/fd`. 다른 OS 이거나 못 보면 undefined.
+ */
+export async function openFiles(pid: number, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string[] | undefined> {
+  if (platform === "linux") {
+    const names = await readdir(`/proc/${pid}/fd`).catch(() => undefined);
+    return names && await Promise.all(names.map((name) => readlink(`/proc/${pid}/fd/${name}`).catch(() => "")));
+  }
+  if (platform !== "darwin") return undefined;
+  return await new Promise((resolve) => {
+    execFile("/usr/sbin/lsof", ["-nPw", "-a", "-p", String(pid), "-Fn"], { timeout: timeoutMs }, (error, stdout) => {
+      resolve(error ? undefined : String(stdout).split("\n").filter((line) => line.startsWith("n")).map((line) => line.slice(1)));
+    });
+  });
+}
+
 /** macOS ps 줄(pid ppid pgid tpgid lstart 다섯 칸 실행 이름) → pid 별 줄. 모양이 틀린 줄은 뺀다. 순수 함수. */
 export function parseDarwinProcesses(text: string): Map<number, TtyProcess> {
   const table = new Map<number, TtyProcess>();

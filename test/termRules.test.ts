@@ -147,6 +147,7 @@ describe("termRules — 역할별 실행 계획(07c · 설계 «6.1»)", () => {
     expect(planWorkerLaunch("claude", { id: "ID", resume: false }).argv).toEqual(["claude", "--session-id", "ID"]);
     expect(planWorkerLaunch("claude", { id: "ID", resume: true }).argv).toEqual(["claude", "--resume", "ID"]);
     expect(planWorkerLaunch("claude", { id: "ID", resume: true }, ["--model", "opus"]).argv).toEqual(["claude", "--resume", "ID", "--model", "opus"]);
+    expect(planWorkerLaunch("agy", { id: "ID", resume: true }, ["--model", "m-low"]).argv).toEqual(["agy", "--conversation", "ID", "--model", "m-low"]);
     expect(planWorkerLaunch("codex", undefined, ["-m", "m"]).argv).toEqual(["codex", "-m", "m"]);
   });
 });

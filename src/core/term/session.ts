@@ -5,7 +5,8 @@ import headless from "@xterm/headless";
 import type { SerializeAddon } from "@xterm/addon-serialize";
 import type { Terminal } from "@xterm/headless";
 import type { IPty } from "node-pty";
-import { defaultShellCommand, foregroundProcesses, planLaunch, type ForegroundProbe } from "../os/launch";
+import { defaultShellCommand, foregroundProcesses, openFiles, planLaunch, type ForegroundProbe } from "../os/launch";
+import { conversationOf } from "./agyConversation";
 import { agentInputResult, commandsRunning, evaluateAgentInput, foregroundOf, encodeAgentData, reporterInFront, type ReporterIdentity, type Sight } from "./agentPaste";
 import { answerProblem, answerStep, type AnswerExpect, type AnswerStep } from "./askAnswer";
 import { compute as builtInCompute, type ComputeModule, type ComputeView, type ScreenModes } from "./compute";
@@ -685,6 +686,11 @@ export class TermSession {
     const { command, mail } = this.spec;
     if (command?.[0] !== "claude" && !(mail && !("skip" in mail))) return false;
     return !commandsRunning(await this.foreground(this.pty.pid), this.pty.pid, command?.[0] === "agy");
+  }
+
+  /** 이 세션의 agy 가 지금 앞에 띄운 대화의 번호 — 못 보거나 하나로 정해지지 않으면 undefined(던지지 않는다). */
+  async agyConversation(): Promise<string | undefined> {
+    return conversationOf(await openFiles(this.pty.pid, DAEMON_RESPONSE_TIMEOUT_MS) ?? []);
   }
 
   /** 자동 안내를 지금 붙여도 될 만한가 — {@link noticeOpen} 에 더해 이 도구의 빈 입력칸이 확인된다. */

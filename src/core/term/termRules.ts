@@ -212,7 +212,7 @@ export function helpDeclaresSnapshotOff(help: string): boolean {
   return declared("system-prompt-snapshot").some((match) => match[1]!.split("|").includes("off")) && declared("append-system-prompt").length > 0;
 }
 
-/** Claude 작업자의 대화 — holder 가 정한 UUID. 닫힌 뒤 후속 일(mail continue)이 오면 그 대화를 이어 연다(resume). */
+/** 작업자의 대화 — Claude 는 holder 가 정한 UUID, agy 는 결과를 보고할 때 읽은 번호(이어 열 때만). 닫힌 뒤 후속 일(mail continue)이 오면 그 대화를 이어 연다(resume). */
 export interface WorkerConversation {
   id: string;
   resume: boolean;
@@ -223,7 +223,8 @@ export interface WorkerConversation {
  * 시작문은 첫 입력으로 간다. 순수 함수.
  */
 export function planWorkerLaunch(tool: TermAgentTool, conversation?: WorkerConversation, model: readonly string[] = []): TermLaunch {
-  const argv = [tool, ...(conversation ? [conversation.resume ? "--resume" : "--session-id", conversation.id] : []), ...model];
+  const option = tool === "agy" ? "--conversation" : conversation?.resume ? "--resume" : "--session-id";
+  const argv = [tool, ...(conversation ? [option, conversation.id] : []), ...model];
   return { argv, rules: { role: "sub", channel: "first-input", version: TERM_RULES_VERSION } };
 }
 

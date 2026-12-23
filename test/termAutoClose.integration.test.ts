@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -86,6 +86,33 @@ describe.runIf(VERIFIED)("끝난 작업자 저절로 닫기 — 닫힘과 후속
     await until(() => pastes("audit").length === 2, "follow-up typed");
     expect(pastes("audit")[1]).toBe(input);
     await report(again);
+    await handleAll();
+    await closed("audit");
+  }, LONG * 2);
+
+  it("agy — 닫힌 뒤 후속 일이 오면 결과를 보고한 그 대화로 다시 연다 · 대화 번호를 못 읽었으면 새로 열라고 거절한다", async () => {
+    const lead = await coordinator();
+    writeFileSync(agentFile("blind", "nolock"), "");
+    const [w, blind] = [await hire(lead, "audit", { tool: "agy" }), await hire(lead, "blind", { tool: "agy" })];
+    expect(firstArgs("audit")).toEqual(["--no-server"]);
+    for (const worker of [w, blind]) await reportByCli(lead, worker);
+    const locks = readdirSync(join(rig.home, ".gemini", "antigravity-cli", "presence"));
+    expect(locks).toHaveLength(1);
+    await handleAll();
+    await closed("audit");
+    await closed("blind");
+    let next: Awaited<ReturnType<typeof call>> | undefined;
+    await until(async () => (next = await call("lead", { op: "worker-continue", taskId: w.taskId, attemptId: w.attemptId, brief: "이어서" })).ok, "reopened");
+    if (!next?.ok) return;
+    expect(next.data).toMatchObject({ name: "audit", previousAttemptId: w.attemptId, dispatch: { state: "submitted" } });
+    const runsOf = readFileSync(agentFile("audit", "args"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
+    expect(runsOf).toEqual([["--no-server"], ["--no-server", "--conversation", locks[0]!.replace(".lock", "")]]);
+    const refused = await call("lead", { op: "worker-continue", taskId: blind.taskId, attemptId: blind.attemptId, brief: "이어서" });
+    expect(refused).toMatchObject({ ok: false, code: "TERM_ATTEMPT_STALE", message: expect.stringContaining("open a new one") });
+
+    // 다시 연 것도 끝나면 닫히고 같은 대화를 기억한다.
+    const again = { ...w, instance: next.data.instance as string, attemptId: next.data.attemptId as string };
+    await reportByCli(lead, again);
     await handleAll();
     await closed("audit");
   }, LONG * 2);

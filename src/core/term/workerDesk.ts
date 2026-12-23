@@ -94,7 +94,7 @@ export class WorkerDesk {
   /** 작업자 → 지금 시도를 시작할 때까지 사람이 넣은 입력의 누계 — 그 뒤 하나라도 늘었으면(보고 앞이든 뒤든) 사람이 쓰는 세션이라 저절로 닫지 않는다({@link finished}). */
   private readonly begun = new Map<string, number>();
   /** 이어 열 수 있는 작업자(Claude) → 띄운 요청(과제 원문 없음)과 대화 번호 — 닫힌 뒤 후속 일이 오면 같은 대화로 다시 연다({@link continueTask}). */
-  private readonly launches = new Map<string, { request: Omit<Worker, "brief" | "after">; conversation: string }>();
+  private readonly launches = new Map<string, { request: Omit<Worker, "brief" | "after">; conversation?: string }>();
   /** 세션 인스턴스 → 등록된 우편 도구 자식(pid·생성 시각). 도구 호출은 이 자식에서만 받는다. */
   private readonly tools = new Map<string, Set<string>>();
 
@@ -139,7 +139,7 @@ export class WorkerDesk {
     { nameTaken: this.host.nameTaken(request.name), ...(previous ? { previous, previousExited: !this.workers.has(previous.workerInstance), openDecisions } : {}) }));
     this.tasks.set(request.taskId, reserved);
     this.host.claimName(request.name);
-    const conversation = request.tool === "claude" ? resume ?? randomUUID() : undefined;
+    const conversation = request.tool === "claude" ? resume ?? randomUUID() : resume;
     const plan = withMailTool(planWorkerLaunch(request.tool, conversation === undefined ? undefined : { id: conversation, resume: resume !== undefined }, model),
       request.tool, mail);
     let worker: TermSession;
@@ -173,16 +173,14 @@ export class WorkerDesk {
       this.launches.delete(previous.workerInstance);
       this.forgetReplaced(previous.attemptId);
     }
-    if (conversation !== undefined) {
-      const { brief: _brief, after: _after, ...launched } = request;
-      this.launches.set(worker.instance, { request: launched, conversation });
-    }
+    const { brief: _brief, after: _after, ...launched } = request;
+    this.launches.set(worker.instance, { request: launched, ...(conversation !== undefined ? { conversation } : {}) });
     this.host.changed();
     return this.dispatched(await this.dispatch(attemptId, worker, main, context), worker);
   }
 
   /**
-   * 같은 담당자에게 재개(설계 «3.3») — 종결한 현재 시도에서 같은 작업자로 새 시도 하나와 첫 제출 한 건. 결과를 보고하고 닫힌 작업자면 이어 열 수 있을 때(Claude)
+   * 같은 담당자에게 재개(설계 «3.3») — 종결한 현재 시도에서 같은 작업자로 새 시도 하나와 첫 제출 한 건. 결과를 보고하고 닫힌 작업자면 이어 열 수 있을 때(Claude · 대화 번호를 읽은 agy)
    * 같은 이름·폴더·대화로 다시 열고(대체 --after 와 같은 길), 아니면 새 작업자를 열라고 거절한다.
    */
   async continueTask(request: Extract<TermWorkerRequestBody, { op: "worker-continue" }>, context: DeskContext): Promise<Record<string, unknown>> {
@@ -196,7 +194,7 @@ export class WorkerDesk {
     if (!worker && this.workers.has(previous.workerInstance)) throw new TermError("TERM_TASK_BUSY", "That worker session is still closing; nothing was sent. Run this again.");
     const reported = previous.stage === "settled" && previous.finding.kind === "done";
     const closed = worker || !reported ? undefined : this.launches.get(previous.workerInstance);
-    if (closed) {
+    if (closed?.conversation !== undefined) {
       const reopened = await this.start({ ...closed.request, after: previous.attemptId, brief: request.brief }, context, closed.conversation);
       return { ...reopened, previousAttemptId: previous.attemptId };
     }
@@ -295,13 +293,21 @@ export class WorkerDesk {
   private sendResult(sender: TermSession, request: Omit<AttemptMail, "type" | "replyTo"> & { outcome: Outcome }): unknown {
     const attempt = this.attempts.get(request.attemptId);
     const recipient = this.host.live(request.to);
-    return sender.mailbox.send(recipient?.mailbox, { to: request.to, seq: request.seq, type: "done", taskId: attempt?.taskId ?? "",
+    const receipt = sender.mailbox.send(recipient?.mailbox, { to: request.to, seq: request.seq, type: "done", taskId: attempt?.taskId ?? "",
       attemptId: request.attemptId, outcome: request.outcome, body: request.body }, (notice) => {
       const current = this.assertReporter(sender, attempt, request.to);
       if (!notice) throw new TermError("TERM_INTERNAL", "The result was not prepared; nothing was stored.");
       const finding = { kind: "done" as const, outcome: request.outcome, data: parseResultBody(request.body) };
       this.attempts.set(current.attemptId, take(reduceAttempt(current, { kind: "result", finding, notice })));
     });
+    // agy 는 번호를 미리 정해 줄 수 없다 — 결과를 보고한 그 대화를 살아 있을 때 읽어 둔다. 못 읽으면 닫힌 뒤 이어 열지 않을 뿐이다.
+    const launched = this.launches.get(sender.instance);
+    if (launched?.request.tool === "agy") {
+      void sender.agyConversation().then((id) => {
+        if (id !== undefined) launched.conversation = id;
+      });
+    }
+    return receipt;
   }
 
   /**

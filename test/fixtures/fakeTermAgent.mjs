@@ -6,7 +6,8 @@
 // 친 줄이 `@mcp <결과 파일> <인자 파일>` 이면 그 서버의 mail_exchange 를 한 번 불러 결과를 파일에 쓴다. `--help` 에는 --no-daemon(표준 출력)과 agy 의 --no-server(표준 오류)를 선언한다.
 // 실행 인자에 `--no-server` 가 있으면 agy 다 — 우편 도구 없이 agy 모양의 입력칸을 그린다.
 import { execFileSync, spawn } from "node:child_process";
-import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -21,6 +22,12 @@ const name = process.env.AINECTO_TERM_SESSION ?? "unknown";
 const file = (suffix) => join(homedir(), `agent-${name}.${suffix}`);
 appendFileSync(file("args"), `${JSON.stringify(args)}\n`);
 const agy = args.includes("--no-server");
+// 진짜 agy 처럼 앞에 띄운 대화의 잠금 파일을 열어 둔다(nolock 이면 열지 않는다).
+if (agy && !existsSync(file("nolock"))) {
+  const presence = join(homedir(), ".gemini", "antigravity-cli", "presence");
+  mkdirSync(presence, { recursive: true });
+  openSync(join(presence, `${args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : randomUUID()}.lock`), "a");
+}
 let busy = false;
 const report = (state) => {
   process.stdout.write(`\x1b]7501;state=${state}\x07`);

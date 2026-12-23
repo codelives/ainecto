@@ -246,14 +246,17 @@ ainecto term restore                              # after a reboot: start again 
   nothing blocks it, one line saying how many messages wait is typed and submitted; progress alone wakes nobody. What
   you are typing is never replaced. A result closes that task without a review step (`mail review` is gone), and
   only a question marked `--needs-user` waits for you — answer it with `ainecto term mail decide` in your own terminal.
-  Sign-in, trust and permission prompts are left to you. Works with Claude Code and with Codex versions that have
-  `--no-daemon`; Antigravity is not woken automatically yet. Sessions started before this version keep running, but
+  Sign-in, trust and permission prompts are left to you. Works with Claude Code, with Codex versions that have
+  `--no-daemon` and with Antigravity versions that have `--no-server` (1.6.0 or later; it is woken only between turns
+  and reads its mail with `ainecto term mail check`). Sessions started before this version keep running, but
   new workers cannot be started until you close all terminal sessions and run `ainecto` again.
 - Finished workers close on their own: after a worker reports its result, the coordinator has handled it and finished
   its turn, and the worker is idle. Its result stays in `ainecto term mail status`. A worker stays open while it is still
   working, someone is watching it or has typed into it since the report, or mail is unread. To keep one open, start it
-  with `--keep-open` or run `ainecto term keep-open <name>`. Follow-up work for a closed Claude Code worker reopens the
-  same conversation; for Codex and Antigravity the coordinator starts a new worker.
+  with `--keep-open` or run `ainecto term keep-open <name>`. An Antigravity worker also stays open while any other
+  process runs in its session. Follow-up work for a closed Claude Code or Antigravity worker reopens the same
+  conversation; for Codex, or when the Antigravity conversation could not be identified, the coordinator starts a new
+  worker.
 - A worker's AI model: `ainecto term new … --parent … --task … --model <id> [--effort <level>] -- codex`. Without them the
   tool uses its own settings. For Codex and Antigravity a value this PC does not offer is refused before anything starts,
   with the list to choose from; Claude Code has no such list, so only the spelling and the level are checked.
