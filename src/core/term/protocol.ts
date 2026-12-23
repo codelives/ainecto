@@ -7,7 +7,7 @@ import { isAgentState, type AgentState } from "./programStatus";
 import type { CellStyle, ScreenCursor } from "./screen";
 import { OUTER_TALK } from "./holderTalk";
 import { TERM_AGENT_TOOLS, type TermAgentTool } from "./termRules";
-import { notifyFilter, notifyView, webPointer, type NotifyChange, type NotifyFilter, type NotifyView, type WebPointer } from "./webNotify";
+import { notifyFilter, notifyNames, notifyView, webPointer, type NotifyChange, type NotifyFilter, type NotifyView, type WebPointer } from "./webNotify";
 import { isWebMainTool, WEB_EFFORTS, webOptionsProblem, type WebEffort } from "./webLaunch";
 
 /**
@@ -152,10 +152,10 @@ export type TermRequestBody =
   | { op: "label"; name: string; label: string; instance?: string }
   /** 끝난 작업자를 저절로 닫지 않는다 — 작업자 세션에만. */
   | { op: "keep-open"; name: string; instance?: string }
-  /** 이 세션이 웹 알림을 우편으로 받는다(term 우편함 06) — filter 가 없으면 끈다. 답 = {name, instance, dropped, notify?: NotifyView}. */
-  | { op: "notify-set"; name: string; instance?: string; filter?: NotifyFilter }
-  /** 다리가 구독에 적는다 — 우편과 새 위치, 또는 못 듣는 까닭. 답 = {notify?: NotifyView}(칸이 없으면 그 구독이 없다). */
-  | { op: "notify-put"; name: string; instance: string; subscription: string; change: NotifyChange }
+  /** 이 세션이 웹 알림을 우편으로 받는다(term 우편함 06) — filter 가 없으면 끈다. ownAgent = 이 세션이 쓰는 에이전트 이름. 답 = {name, instance, dropped, notify?: NotifyView}. */
+  | { op: "notify-set"; name: string; instance?: string; filter?: NotifyFilter; ownAgent?: string }
+  /** 다리가 구독에 적는다 — 우편과 새 위치(시작이면 조건의 이름도), 또는 못 듣는 까닭. 답 = {notify?: NotifyView}(칸이 없으면 그 구독이 없다). */
+  | { op: "notify-put"; name: string; instance: string; subscription: string; change: NotifyChange; names?: Record<string, string> }
   /** 이 연결에 세션 목록 변화(생김·끝·label)를 {@code sessions} 이벤트로 알린다 — 원격 다리가 목록을 올릴 때를 안다. */
   | { op: "watch-sessions" }
   /**
@@ -451,12 +451,17 @@ export function parseClientMessage(line: string): TermClientMessage {
       return { id, op, name: stringField(record, "name"), ...optionalInstance(record) };
     case "notify-set": {
       const filter = record.filter === undefined ? undefined : notifyFilter(record.filter);
-      if (record.filter !== undefined && !filter) throw new TermProtocolError(`"filter" needs "projects" (uuids) and takes "kinds" and "directOnly".`);
-      return { id, op, name: stringField(record, "name"), ...optionalInstance(record), ...(filter ? { filter } : {}) };
+      if (record.filter !== undefined && !filter) {
+        throw new TermProtocolError(`"filter" takes only "workspaces", "projects" (uuids), "agent", "kinds", "directOnly" and "includeBacklog".`);
+      }
+      return { id, op, name: stringField(record, "name"), ...optionalInstance(record), ...(filter ? { filter } : {}),
+        ...(record.ownAgent !== undefined ? { ownAgent: nonEmptyField(record, "ownAgent") } : {}) };
     }
-    case "notify-put":
+    case "notify-put": {
+      const names = notifyNames(record.names);
       return { id, op, name: stringField(record, "name"), instance: nonEmptyField(record, "instance"), subscription: uuidField(record, "subscription"),
-        change: changeField(record.change) };
+        change: changeField(record.change), ...(names ? { names } : {}) };
+    }
     case "send":
       return { id, op, name: stringField(record, "name"), text: stringField(record, "text"), paste: record.paste === true, ...optionalInstance(record),
         ...optionalDeadline(record), ...optionalCheck(record) };

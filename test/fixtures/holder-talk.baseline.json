@@ -265,13 +265,15 @@
     "notify-set": [
       "name",
       "instance",
-      "filter"
+      "filter",
+      "ownAgent"
     ],
     "notify-put": [
       "name",
       "instance",
       "subscription",
-      "change"
+      "change",
+      "names"
     ]
   }
 }

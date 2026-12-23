@@ -259,6 +259,9 @@ ainecto term restore                              # after a reboot: start again 
   with the list to choose from; Claude Code has no such list, so only the spelling and the level are checked.
 - AiNecto notifications in a session: `ainecto term notify on <name> --project <project UUID>` delivers new notifications
   of that project to the session's mailbox as they happen, and wakes a coordinator or worker when its input box is empty.
+  Choose what it hears with the same filters as the web inbox: `--project` and `--workspace` (several UUIDs with commas) or
+  `--all`, `--agent me|person|all|<agent UUID>`, `--kinds`, `--direct-only`, `--include-backlog`. All of them must match.
+  Run the command again to change the filters; it continues where it was.
   The mail carries only the kind, ids, count and link; the agent reads the rest with the AiNecto tools, and nothing is
   marked read on the web. It is off until you turn it on, needs this PC to be connected (`ainecto`), and ends with the
   session. `ainecto term notify ls` shows who listens to what, `ainecto term notify off <name>` stops it.

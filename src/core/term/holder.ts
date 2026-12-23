@@ -250,7 +250,7 @@ class Holder {
   /** 책을 못 읽은 동안 ack 한 instance — 다시 읽은 파일에서 되살리지 않는다. */
   private readonly endedAcked = new Set<string>();
   /** 07 장부 — 작업 슬롯·시도·작업자 수명·총괄 결과 참조(메모리만). */
-  private readonly desk = new WorkerDesk({
+  private readonly desk: WorkerDesk = new WorkerDesk({
     live: (instance) => [...this.sessions.values()].find((session) => session.instance === instance),
     caller: (lineage) => this.mailCaller(lineage),
     nameTaken: (name) => this.sessions.has(name) || this.starting.has(name) || this.manifest.some((entry) => entry.name === name),
@@ -271,8 +271,9 @@ class Holder {
     },
   });
   /** 고른 세션의 웹 알림 구독(06) — 세션과 함께 사라진다. */
-  private readonly notify = new NotifyDesk({
+  private readonly notify: NotifyDesk = new NotifyDesk({
     linkOwner: () => (this.remoteLink?.bridge.alive ? this.remoteLink.owner : undefined),
+    wakes: (session) => this.desk.mailTool(session).state !== "manual",
     changed: () => this.notifySessions(),
   });
   /** 우편 자동 깨우기 — 세션의 변화(session.onWake)와 임대·연결·관계·계산 모듈의 변화(all)에서만 본다. */
@@ -729,13 +730,13 @@ class Holder {
       }
       case "notify-set": {
         const session = this.session(connection, request.name, request.instance);
-        const { notify, dropped } = await this.notify.set(session, request.filter);
-        return { data: { name: request.name, instance: session.instance, dropped, ...(notify ? { notify, mailTool: this.desk.mailTool(session) } : {}) } };
+        const { notify, dropped } = await this.notify.set(session, request.filter, request.ownAgent);
+        return { data: { name: request.name, instance: session.instance, dropped, ...(notify ? { notify } : {}) } };
       }
       case "notify-put": {
         const session = this.session(connection, request.name, request.instance);
         const viewer = this.viewer(connection);
-        const notify = this.notify.put(session, viewer === "all" ? undefined : viewer, request.subscription, request.change);
+        const notify = this.notify.put(session, viewer === "all" ? undefined : viewer, request.subscription, request.change, request.names);
         return { data: notify ? { notify } : {} };
       }
       case "set-size": {

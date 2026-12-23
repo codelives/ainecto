@@ -7,7 +7,7 @@ import { NotifyDesk } from "../src/core/term/notifyDesk";
 import type { SessionOwner } from "../src/core/term/protocol";
 import { uploadSessions, listing } from "../src/core/term/remoteSessions";
 import type { TermSession } from "../src/core/term/session";
-import { NotifyPump, notifyFilter, webPointer, type NotifyChange, type NotifyView, type WebPointer } from "../src/core/term/webNotify";
+import { NotifyPump, notifyFilter, notifyNames, webPointer, type NotifyChange, type NotifyFilter, type NotifyView, type WebPointer } from "../src/core/term/webNotify";
 
 /** 고른 세션의 웹 알림(term 우편함 06) — 모양·우편함·구독의 원본(진짜 Mailbox)·다리의 펌프(가짜 서버 호출과 시계). 한 바퀴는 termNotify.integration.test.ts. */
 const PROJECT = "00000000-0000-4000-8000-000000000001";
@@ -16,10 +16,18 @@ const pointer = (seq: number, id: string = randomUUID()): WebPointer => ({ id, s
   target: { type: "KANBAN_CARD", commentId: 7 }, url: "https://ainecto.test/x" });
 
 describe("모양", () => {
-  it("조건은 정렬·중복 제거, 프로젝트는 하나 이상 · 가리키는 값은 아는 칸만 남긴다", () => {
+  it("조건은 정렬·중복 제거, 모르는 칸은 거절 · 가리키는 값은 아는 칸만 남긴다", () => {
     const other = "00000000-0000-4000-8000-000000000000";
     expect(notifyFilter({ projects: [PROJECT, other, PROJECT], kinds: ["B", "A"] })).toEqual({ projects: [other, PROJECT], kinds: ["A", "B"] });
-    for (const bad of [{}, { projects: [] }, { projects: ["x"] }, { projects: [PROJECT], kinds: [] }, { projects: [PROJECT], directOnly: false }]) expect(notifyFilter(bad)).toBeUndefined();
+    expect(notifyFilter({}), "둘 다 없으면 전부").toEqual({});
+    const full = { workspaces: [other], projects: [PROJECT], agent: "all", kinds: ["A"], directOnly: true, includeBacklog: true };
+    expect(notifyFilter(full)).toEqual(full);
+    expect(notifyFilter({ agent: PROJECT })).toEqual({ agent: PROJECT });
+    for (const bad of [undefined, [], { projects: [] }, { projects: ["x"] }, { workspaces: ["x"] }, { projects: [PROJECT], kinds: [] }, { projects: [PROJECT], directOnly: false },
+      { agent: "me" }, { agent: "tester" }, { projects: [PROJECT], includeBacklog: 1 }, { projects: [PROJECT], actor: "x" }]) {
+      expect(notifyFilter(bad), JSON.stringify(bad)).toBeUndefined();
+    }
+    expect(notifyNames({ [PROJECT]: " 이름\u001b[2J\u202e ", x: "y", [other]: 3 })).toEqual({ [PROJECT]: "이름 [2J" });
 
     const good = pointer(3);
     expect(webPointer({ ...good, title: "남의 글", target: { ...good.target, title: "남의 글" } })).toEqual(good);
@@ -67,12 +75,12 @@ describe("우편함", () => {
 describe("구독의 원본(holder)", () => {
   const session = (owner?: SessionOwner): TermSession => ({ name: "s", owner, mailbox: new Mailbox(randomUUID(), true) }) as unknown as TermSession;
   const page = (expected: string | null, cursor: string, items: WebPointer[] = []): NotifyChange => ({ kind: "page", expected, cursor, items });
-  const desk = (state: { owner?: SessionOwner }) => new NotifyDesk({ linkOwner: () => state.owner, changed: () => undefined });
+  const desk = (state: { owner?: SessionOwner; manual?: boolean }) => new NotifyDesk({ linkOwner: () => state.owner, wakes: () => !state.manual, changed: () => undefined });
   /** 켜기 — 다리가 시작 위치를 적어야 답이 온다. */
   const turnOn = async (at: NotifyDesk, on: TermSession, projects = [PROJECT]) => {
     const answer = at.set(on, { projects });
     const id = at.listing(on, OWNER).notify!.id;
-    at.put(on, OWNER, id, page(null, "c0"));
+    at.put(on, OWNER, id, page(null, "now"));
     return { id, answer: await answer };
   };
 
@@ -81,8 +89,8 @@ describe("구독의 원본(holder)", () => {
     const on = session();
     const { id, answer } = await turnOn(at, on);
     expect(answer).toMatchObject({ dropped: 0, notify: { state: "on" } });
-    expect(at.put(on, OWNER, id, page("c0", "c1", [pointer(1)]))).toMatchObject({ cursor: "c1" });
-    expect(at.put(on, OWNER, id, page("c0", "c1", [pointer(1)])), "답을 잃고 다시 보낸 쪽 — 두 번 넣지 않는다").toMatchObject({ cursor: "c1" });
+    expect(at.put(on, OWNER, id, page("now", "c1", [pointer(1)]))).toMatchObject({ cursor: "c1" });
+    expect(at.put(on, OWNER, id, page("now", "c1", [pointer(1)])), "답을 잃고 다시 보낸 쪽 — 두 번 넣지 않는다").toMatchObject({ cursor: "c1" });
     expect(on.mailbox.status().pending).toBe(1);
     on.mailbox.arrive(Array.from({ length: MAILBOX_MAX_ITEMS - 2 }, (_, index) => pointer(index + 10)));
     expect(at.put(on, OWNER, id, page("c1", "c3", [pointer(200), pointer(201)]))).toMatchObject({ cursor: "c1", room: 1 });
@@ -98,7 +106,7 @@ describe("구독의 원본(holder)", () => {
     link.owner = other;
     expect(at.hears(on)).toBe(false);
     expect(at.listing(on, other)).toEqual({});
-    expect(at.put(on, other, id, page("c0", "c1", [pointer(1)]))).toBeUndefined();
+    expect(at.put(on, other, id, page("now", "c1", [pointer(1)]))).toBeUndefined();
     expect(on.mailbox.status().pending).toBe(0);
     expect(at.listing(on, "all").notify).not.toHaveProperty("cursor");
     link.owner = OWNER;
@@ -108,20 +116,114 @@ describe("구독의 원본(holder)", () => {
     await expect(at.set(session(), { projects: [PROJECT] })).rejects.toMatchObject({ code: "TERM_NOTIFY_NOT_CONNECTED" });
   });
 
-  it("같은 조건이면 그대로 · 다른 조건이면 새 구독(앞 것의 안 읽은 우편은 버리고, 앞 구독에 적는 것은 받지 않는다) · 멈춘 구독은 다시 켜진다", async () => {
+  const OTHER = "00000000-0000-4000-8000-000000000002";
+
+  it("같은 조건이면 그대로 · 바꾸면 앞 위치를 물려받고 안 읽은 우편도 남는다(앞 조건으로 읽던 쪽은 받지 않는다) · 위치가 거절됐으면 지금부터 · 끄면 버린다", async () => {
     const at = desk({ owner: OWNER });
     const on = session();
     const { id } = await turnOn(at, on);
-    at.put(on, OWNER, id, page("c0", "c1", [pointer(1)]));
+    at.put(on, OWNER, id, page("now", "c1", [pointer(1)]));
     expect(await at.set(on, { projects: [PROJECT] })).toMatchObject({ dropped: 0, notify: { id } });
-    const changed = await turnOn(at, on, ["00000000-0000-4000-8000-000000000002"]);
-    expect(changed.answer.dropped).toBe(1);
+    const changed = await turnOn(at, on, [OTHER]);
+    expect(changed.answer).toMatchObject({ dropped: 0, notify: { state: "on", filter: { projects: [OTHER] } } });
+    expect(at.listing(on, OWNER).notify, "서버의 «지금»이 아니라 읽던 위치").toMatchObject({ cursor: "c1" });
+    expect(on.mailbox.status().pending).toBe(1);
     expect(at.put(on, OWNER, id, page("c1", "c2", [pointer(2)]))).toBeUndefined();
-    at.put(on, OWNER, changed.id, { kind: "problem", code: "CURSOR_INVALID", stop: true });
+
+    at.put(on, OWNER, changed.id, { kind: "problem", code: "PROJECT_NOT_FOUND", stop: true });
+    const again = await turnOn(at, on, [OTHER]);
+    expect(at.listing(on, OWNER).notify, "권한 때문에 멈췄던 구독도 그 위치부터").toMatchObject({ cursor: "c1" });
+    at.put(on, OWNER, again.id, { kind: "problem", code: "CURSOR_INVALID", stop: true });
     expect(at.listing(on, "all").notify).toMatchObject({ state: "stopped", problem: "CURSOR_INVALID" });
-    expect((await turnOn(at, on, ["00000000-0000-4000-8000-000000000002"])).id).not.toBe(changed.id);
-    expect(await at.set(on, undefined)).toEqual({ dropped: 0 });
+    await turnOn(at, on, [OTHER]);
+    expect(at.listing(on, OWNER).notify).toMatchObject({ cursor: "now" });
+    expect(await at.set(on, undefined)).toEqual({ dropped: 1 });
     expect(at.has(on)).toBe(false);
+  });
+
+  it("서버가 거절한 조건은 켜지지 않는다 — 앞 구독이 그대로 이어진다 · 없었으면 아무것도 남지 않는다", async () => {
+    const at = desk({ owner: OWNER });
+    const on = session();
+    const refuse = async (code: string) => {
+      const answer = at.set(on, { projects: [OTHER] });
+      at.put(on, OWNER, at.listing(on, OWNER).notify!.id, { kind: "problem", code, stop: true });
+      await expect(answer).rejects.toMatchObject({ code: "TERM_NOTIFY_REFUSED", message: expect.stringMatching(/^Nothing was changed: /) });
+    };
+    await refuse("PROJECT_NOT_FOUND");
+    expect(at.has(on)).toBe(false);
+    const { id } = await turnOn(at, on);
+    await refuse("AGENT_NOT_FOUND");
+    expect(at.listing(on, OWNER).notify).toMatchObject({ id, state: "on", cursor: "now", filter: { projects: [PROJECT] } });
+    expect(at.put(on, OWNER, id, page("now", "c1", [pointer(1)]))).toMatchObject({ cursor: "c1" });
+  });
+
+  it("다른 계정의 연결로 다시 켜면 앞 계정의 안 읽은 알림은 버리고 지금부터 · 조건의 이름과 «저절로 깨지 않음»이 보인다", async () => {
+    const link = { owner: OWNER, manual: true };
+    const at = desk(link);
+    const on = session();
+    const { id } = await turnOn(at, on);
+    at.put(on, OWNER, id, page("now", "c1", [pointer(1)]), { [PROJECT]: "로어" });
+    expect(at.listing(on, "all").notify).toMatchObject({ names: { [PROJECT]: "로어" }, manual: true });
+    link.manual = false;
+    expect(at.listing(on, "all").notify, "깨우는 길이 생기면 그대로 따라온다").not.toHaveProperty("manual");
+    link.owner = { ...OWNER, userId: "other" };
+    const answer = at.set(on, { projects: [PROJECT] });
+    at.put(on, link.owner, at.listing(on, link.owner).notify!.id, page(null, "c9"));
+    expect(await answer).toMatchObject({ dropped: 1 });
+    expect(at.listing(on, link.owner).notify).toMatchObject({ cursor: "c9" });
+  });
+
+  it("켠 채로 바꾸는 사이 온 알림 — 앞 조건으로 읽던 답은 버리고 같은 위치부터 새 조건으로 읽어, 놓치지도 두 번 받지도 않는다", async () => {
+    const inbox: WebPointer[] = [];
+    const calls: Array<Record<string, unknown>> = [];
+    let gate: Promise<void> | undefined;
+    const at: NotifyDesk = new NotifyDesk({ linkOwner: () => OWNER, wakes: () => true, changed: () => queueMicrotask(() => list()) });
+    const on = session();
+    const pump = new NotifyPump({
+      epoch: () => OWNER, blocked: () => undefined, log: () => undefined, put: async (_session, id, change, names) => at.put(on, OWNER, id, change, names),
+      call: async (body) => {
+        calls.push(body);
+        if (body.kind === "snapshot") return { nextCursor: String(inbox.length), names: { [PROJECT]: "로어" } };
+        const [found, end] = [inbox.slice(Number(body.cursor)).filter((item) => !body.kinds || (body.kinds as string[]).includes(item.event)), String(inbox.length)];
+        await gate;
+        return { items: found.map(({ event, ...item }) => ({ ...item, kind: event })), nextCursor: end, hasMore: false };
+      },
+    });
+    const list = (): void => {
+      const { notify } = at.listing(on, OWNER);
+      pump.sync(notify ? [{ name: "s", instance: "i", notify }] : []);
+    };
+    const settled = (): Promise<unknown> => new Promise((resolve) => setTimeout(resolve, 5));
+    const add = (seq: number, event: string): void => void inbox.push({ ...pointer(seq), event });
+    const narrow: NotifyFilter = { projects: [PROJECT], kinds: ["A"] };
+    try {
+      expect(await at.set(on, narrow, "tester")).toMatchObject({ notify: { state: "on", names: { [PROJECT]: "로어" }, ownAgent: "tester" } });
+      add(1, "A");
+      pump.wake();
+      await settled();
+      let open = (): void => undefined;
+      gate = new Promise((resolve) => { open = resolve; });
+      add(2, "A");
+      add(3, "B");
+      pump.wake();   // 앞 조건으로 읽는 중
+      await settled();
+      gate = undefined;
+      await at.set(on, { agent: "all", includeBacklog: true }, "tester");
+      add(4, "B");
+      open();
+      pump.wake();
+      await settled();
+      const seqs: string[] = [];
+      for (let mail = on.mailbox.check(); "receipt" in mail; mail = on.mailbox.check()) {
+        seqs.push((mail.data as WebPointer).seq);
+        on.mailbox.ack(mail.receipt);
+      }
+      expect(seqs).toEqual(["1", "2", "3", "4"]);
+      expect(calls.at(-1)).toMatchObject({ kind: "delta", targetAgent: "all", includeBacklog: true, selfAgent: "tester" });
+      expect(calls.at(-1)).not.toHaveProperty("projectUuids");
+    } finally {
+      pump.stop();
+    }
   });
 });
 

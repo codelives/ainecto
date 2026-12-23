@@ -74,6 +74,8 @@ export class FakeRemoteServer {
   readonly inbox: Array<Record<string, unknown> & { seq: string }> = [];
   /** 있으면 /mail 을 이 오류로 거절한다. */
   mailError: { status: number; code: string } | undefined;
+  /** 시작 답에 싣는 이름(uuid → 이름). */
+  names: Record<string, string> = {};
   private listens = false;
   private inboxChanged = false;
   /** poll 답을 만든 뒤 이만큼 늦게 보낸다(전송 지연 흉내 — 답 기한은 만든 때의 값 그대로). */
@@ -264,12 +266,14 @@ export class FakeRemoteServer {
         }
         this.listens = true;
         if (body.kind === "snapshot") {
-          reply(200, { nextCursor: String(this.inbox.length) });
+          reply(200, { nextCursor: String(this.inbox.length), names: this.names });
           return;
         }
-        const after = this.inbox.slice(Number(body.cursor));
+        const kinds = body.kinds as string[] | undefined;
+        const after = this.inbox.slice(Number(body.cursor)).filter((item) => !kinds || kinds.includes(String(item.kind)));
         const items = after.slice(0, Number(body.limit));
-        reply(200, { items, nextCursor: items.at(-1)?.seq ?? String(body.cursor), hasMore: after.length > items.length });
+        const hasMore = after.length > items.length;
+        reply(200, { items, nextCursor: hasMore ? items.at(-1)!.seq : String(this.inbox.length), hasMore });
         return;
       }
       case "frame":

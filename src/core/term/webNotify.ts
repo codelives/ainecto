@@ -9,10 +9,14 @@ import { isUuid } from "./paths";
  * ★우편에는 종류·ID·건수·링크만 간다 — 서버 답에서 {@link webPage} 가 아는 칸만 고른다(모르는 칸은 holder 에 넘기지 않는다).
  */
 export interface NotifyFilter {
-  /** 프로젝트 UUID — 정렬·중복 없음, 하나 이상. */
-  projects: string[];
+  /** 워크스페이스·프로젝트 UUID — 정렬·중복 없음. 둘 다 없으면 읽을 수 있는 곳 전부, 둘 다 있으면 모두 맞을 때만. */
+  workspaces?: string[];
+  projects?: string[];
+  /** 받는 에이전트(웹 알림함의 targetAgent) — person · all · 내 에이전트 UUID. 없으면 me(PC 연결의 몫). */
+  agent?: string;
   kinds?: string[];
   directOnly?: true;
+  includeBacklog?: true;
 }
 
 /** 웹 알림 하나를 가리키는 값 — 남이 쓴 글(제목·본문·이름)이 없다. */
@@ -40,6 +44,12 @@ export interface NotifyView {
   room: number;
   /** 다음에 읽을 위치 — ★소유자의 다리에만 준다(로컬 명령·로그에는 없다). */
   cursor?: string;
+  /** 이 세션이 쓰는 에이전트 이름(폴더의 agent.local) — 조건이 아니다. 서버가 그 에이전트가 한 일을 뺀다(자기 일로 깨지 않게). */
+  ownAgent?: string;
+  /** 조건의 UUID → 이름 — 켤 때 서버가 준 것. 보이는 데만 쓴다. */
+  names?: Record<string, string>;
+  /** 우편이 와도 저절로 깨지 않는 세션이다 — 사람이나 에이전트가 직접 읽는다. */
+  manual?: true;
 }
 
 /** 다리가 holder 에 적는 한 가지 — page: 우편과 새 위치를 함께(expected = 읽기 시작한 위치 · 시작이면 null) · problem: 못 듣는 까닭(stop 이면 구독을 멈춘다). */
@@ -48,7 +58,23 @@ export type NotifyChange =
   | { kind: "problem"; code: string; stop?: true };
 
 /** 다시 켜야 풀리는 거절 — 그 밖의 거절은 일시로 보고 다시 시도한다(새 위치로 조용히 건너뛰지 않는다). */
-const STOPS: ReadonlySet<string> = new Set(["PROJECT_NOT_FOUND", "CURSOR_INVALID", "INVALID"]);
+const STOPS: ReadonlySet<string> = new Set(["PROJECT_NOT_FOUND", "WORKSPACE_NOT_FOUND", "AGENT_NOT_FOUND", "CURSOR_INVALID", "INVALID"]);
+
+/** 못 듣는 까닭(코드) → 사람이 할 일. */
+const PROBLEMS: Readonly<Record<string, string>> = {
+  SERVER_TOO_OLD: "the AiNecto server does not support this yet; it starts by itself once the server does",
+  REMOTE_OFF: "the remote terminal is off for this PC; it continues once you turn it on (ainecto remote on)",
+  PROJECT_NOT_FOUND: "a project does not exist or you cannot read it now; turn it on again with projects you can read",
+  WORKSPACE_NOT_FOUND: "a workspace does not exist or you cannot read it now; turn it on again with workspaces you can read",
+  AGENT_NOT_FOUND: "that agent does not exist or is not yours; turn it on again with one of your agents",
+  CURSOR_INVALID: "the reading position is no longer valid; turn it on again (it starts from now)",
+  INVALID: "the server refused these options or does not know them yet; check them, then turn it on again",
+};
+
+/** 까닭 한 줄 — 모르는 코드는 코드 그대로. */
+export function notifyProblem(code: string): string {
+  return PROBLEMS[code] ?? code;
+}
 
 const CODE = /^[A-Z][A-Z0-9_]*$/;
 const LINK = /^https?:\/\/[\x21-\x7e]+$/;
@@ -57,14 +83,34 @@ const record = (value: unknown): Record<string, unknown> => (typeof value === "o
 const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const code = (value: unknown): value is string => typeof value === "string" && CODE.test(value);
 
-/** 조건 하나 — 프로젝트 UUID 하나 이상·종류 이름. 정렬·중복 제거(같은 조건은 같은 모양). 모양이 틀리면 undefined. 순수 함수. */
+const uuid = (value: unknown): value is string => typeof value === "string" && isUuid(value);
+
+/**
+ * 조건 하나 — 정렬·중복 제거(같은 조건은 같은 모양). 모양이 틀리면 undefined. ★모르는 칸도 틀린 것이다 — 버리고 받으면 고른 것보다 넓게 듣는다. 순수 함수.
+ */
 export function notifyFilter(value: unknown): NotifyFilter | undefined {
-  const { projects, kinds, directOnly } = record(value);
-  if (!Array.isArray(projects) || projects.length === 0 || !projects.every((item) => typeof item === "string" && isUuid(item))) return undefined;
-  if (kinds !== undefined && (!Array.isArray(kinds) || kinds.length === 0 || !kinds.every(code))) return undefined;
-  if (directOnly !== undefined && directOnly !== true) return undefined;
-  const sorted = (items: string[]): string[] => [...new Set(items)].sort();
-  return { projects: sorted(projects as string[]), ...(kinds ? { kinds: sorted(kinds as string[]) } : {}), ...(directOnly ? { directOnly } : {}) };
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { workspaces, projects, agent, kinds, directOnly, includeBacklog, ...unknown } = value as Record<string, unknown>;
+  const list = (items: unknown, item: (one: unknown) => boolean): boolean => items === undefined || (Array.isArray(items) && items.length > 0 && items.every(item));
+  if (Object.keys(unknown).length > 0 || !list(workspaces, uuid) || !list(projects, uuid) || !list(kinds, code)) return undefined;
+  if (agent !== undefined && agent !== "person" && agent !== "all" && !uuid(agent)) return undefined;
+  if (![directOnly, includeBacklog].every((flag) => flag === undefined || flag === true)) return undefined;
+  const sorted = (items: unknown): string[] => [...new Set(items as string[])].sort();
+  return { ...(workspaces ? { workspaces: sorted(workspaces) } : {}), ...(projects ? { projects: sorted(projects) } : {}), ...(agent !== undefined ? { agent } : {}),
+    ...(kinds ? { kinds: sorted(kinds) } : {}), ...(directOnly ? { directOnly: true } : {}), ...(includeBacklog ? { includeBacklog: true } : {}) };
+}
+
+/** 조건 → 서버 인자(/mail) — 웹 알림함의 같은 이름. */
+function wireFilter({ workspaces, projects, agent, kinds, directOnly, includeBacklog }: NotifyFilter): Record<string, unknown> {
+  return { ...(workspaces ? { workspaceUuids: workspaces } : {}), ...(projects ? { projectUuids: projects } : {}), ...(agent !== undefined ? { targetAgent: agent } : {}),
+    ...(kinds ? { kinds } : {}), ...(directOnly ? { directOnly } : {}), ...(includeBacklog ? { includeBacklog } : {}) };
+}
+
+/** UUID → 이름 — 이름은 남이 쓴 글이라 제어 글자를 지운다. 모양이 틀린 줄은 뺀다(보이는 데만 쓴다). 순수 함수. */
+export function notifyNames(value: unknown): Record<string, string> | undefined {
+  const names = Object.entries(record(value)).flatMap(([id, name]) => (isUuid(id) && typeof name === "string"
+    ? [[id, name.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ").trim()] as const] : []));
+  return names.length > 0 ? Object.fromEntries(names) : undefined;
 }
 
 /** 가리키는 값 하나 — 아는 칸만 새로 담는다. 모양이 틀리면 undefined. 순수 함수. */
@@ -84,12 +130,13 @@ export function webPointer(value: unknown, event: "event" | "kind" = "event"): W
 }
 
 /** 서버 답(snapshot·delta) → 한 쪽. 한 건이라도 모양이 틀리면 던진다 — 빼고 넘어가면 그 알림을 조용히 잃는다. */
-function webPage(answer: Record<string, unknown>): { cursor: string; items: WebPointer[]; more: boolean } {
+function webPage(answer: Record<string, unknown>): { cursor: string; items: WebPointer[]; more: boolean; names?: Record<string, string> } {
   const items = answer.items === undefined ? [] : Array.isArray(answer.items) ? answer.items.map((item) => webPointer(item, "kind")) : [undefined];
   if (typeof answer.nextCursor !== "string" || answer.nextCursor === "" || items.includes(undefined)) {
     throw new TermError("BAD_RESPONSE", "AiNecto answered the notification request in a shape this version does not know.");
   }
-  return { cursor: answer.nextCursor, items: items as WebPointer[], more: answer.hasMore === true };
+  const names = notifyNames(answer.names);
+  return { cursor: answer.nextCursor, items: items as WebPointer[], more: answer.hasMore === true, ...(names ? { names } : {}) };
 }
 
 /** `ls` 줄의 notify 칸 — 모양이 틀리면 undefined(구독을 모르는 것과 같다). 순수 함수. */
@@ -97,8 +144,10 @@ export function notifyView(value: unknown): NotifyView | undefined {
   const view = record(value);
   const filter = notifyFilter(view.filter);
   if (!filter || typeof view.id !== "string" || !count(view.room) || (view.state !== "starting" && view.state !== "on" && view.state !== "stopped")) return undefined;
+  const names = notifyNames(view.names);
   return { id: view.id, filter, state: view.state, room: view.room, ...(typeof view.problem === "string" ? { problem: view.problem } : {}),
-    ...(typeof view.cursor === "string" ? { cursor: view.cursor } : {}) };
+    ...(typeof view.cursor === "string" ? { cursor: view.cursor } : {}), ...(typeof view.ownAgent === "string" ? { ownAgent: view.ownAgent } : {}),
+    ...(names ? { names } : {}), ...(view.manual === true ? { manual: true } : {}) };
 }
 
 export interface NotifyRow {
@@ -114,7 +163,7 @@ export interface NotifyPumpDeps {
   blocked(): string | undefined;
   call(body: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** holder 에 적는다 — 답은 적은 뒤의 구독(앞 위치가 달라 적지 않았으면 지금 것) · 구독이 없으면 undefined. */
-  put(session: Pick<NotifyRow, "name" | "instance">, id: string, change: NotifyChange): Promise<NotifyView | undefined>;
+  put(session: Pick<NotifyRow, "name" | "instance">, id: string, change: NotifyChange, names?: Record<string, string>): Promise<NotifyView | undefined>;
   log(line: { id: string; items?: number; code?: string; message?: string; stopped?: true; retryMs?: number }): void;
 }
 
@@ -194,21 +243,20 @@ export class NotifyPump {
   private async step(line: Line, epoch: object): Promise<void> {
     const blocked = this.deps.blocked();
     if (blocked !== undefined) return await this.problem(line, { kind: "problem", code: blocked });
-    const { filter, cursor, room } = line.notify;
-    const answer = webPage(await this.deps.call({ kind: cursor === undefined ? "snapshot" : "delta", projectUuids: filter.projects,
-      ...(filter.kinds ? { kinds: filter.kinds } : {}), ...(filter.directOnly ? { directOnly: true } : {}),
-      ...(cursor !== undefined ? { cursor, limit: Math.min(NOTIFY_PAGE_MAX, room) } : {}) }));
+    const { filter, cursor, room, ownAgent } = line.notify;
+    const answer = webPage(await this.deps.call({ kind: cursor === undefined ? "snapshot" : "delta", ...wireFilter(filter),
+      ...(ownAgent !== undefined ? { selfAgent: ownAgent } : {}), ...(cursor !== undefined ? { cursor, limit: Math.min(NOTIFY_PAGE_MAX, room) } : {}) }));
     if (this.deps.epoch() !== epoch) {
       line.due = true;
       return;
     }
     if (answer.more && answer.cursor === cursor) throw new TermError("NO_PROGRESS", "AiNecto returned the same position with more to read.");
     if (answer.cursor !== cursor || line.notify.problem !== undefined) {
-      const next = await this.deps.put(line, line.notify.id, { kind: "page", expected: cursor ?? null, cursor: answer.cursor, items: answer.items });
+      const next = await this.deps.put(line, line.notify.id, { kind: "page", expected: cursor ?? null, cursor: answer.cursor, items: answer.items }, answer.names);
       if (!next) return this.forget(line);
       line.notify = next;
       if (answer.items.length > 0 || cursor === undefined) this.deps.log({ id: next.id, items: answer.items.length });
-      // 시작 위치를 정하는 사이 온 것 · 남은 쪽 · 앞 위치가 달라 적지 않은 것 — 바로 이어 읽는다.
+      // 시작 위치를 정하는 사이 온 것 · 남은 쪽 · 앞 위치가 달라 적지 않은 것 · 바꾸기 전 구독의 위치를 물려받은 것 — 바로 이어 읽는다.
       if (cursor === undefined || answer.more || next.cursor !== answer.cursor) line.due = true;
     }
     line.failures = 0;

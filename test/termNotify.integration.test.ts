@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
 import { coordinator, json, LONG, noticed, ok, pastes, pcBridgeSession, rig, ROOT, screen, sleep, tool, TSX, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
@@ -47,6 +47,7 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
     await coordinator();
     await bridge();
     await until(() => fake.ops().includes("poll"), "bridge polls");
+    fake.names = { [PROJECT]: "WEBMARK-이름" };   // 이름은 notify ls 에만 — 안내·로그에 없다
     fake.notifyWeb();   // 켜기 전
     expect(await notify("ls")).toEqual({ subscriptions: [] });
     expect(await notify("on", "lead", "--project", PROJECT)).toMatchObject({ dropped: 0, notify: { state: "on", filter: { projects: [PROJECT] } } });
@@ -85,11 +86,46 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
     expect(fake.calls.filter((call) => call.op === "sessions").map((call) => call.raw).join("\n"), "목록에는 구독이 없다").not.toContain("notify");
   }, LONG * 3);
 
+  it("필터 — 이름으로 보이고 서버에 웹과 같은 인자로 간다 · 켠 채로 바꾸면 이어진다 · 거절된 조건은 앞 필터를 건드리지 않는다 · 폴더의 에이전트 이름도 간다 · 저절로 깨지 않는 세션은 그렇다고 보인다", async () => {
+    const [WORKSPACE, AGENT] = ["00000000-0000-4000-8000-0000000000aa", "00000000-0000-4000-8000-0000000000bb"];
+    mkdirSync(join(rig.home, ".ainecto"), { recursive: true });
+    writeFileSync(join(rig.home, ".ainecto/agent.local"), "tester\n");
+    fake.names = { [PROJECT]: "로어", [WORKSPACE]: "코드라이브", [AGENT]: "tester" };
+    await coordinator();
+    await bridge();
+    await until(() => fake.ops().includes("poll"), "bridge polls");
+    const lastMail = (): Record<string, unknown> => fake.calls.filter((call) => call.op === "mail").at(-1)!.body;
+
+    await notify("on", "lead", "--project", PROJECT.toUpperCase(), "--workspace", WORKSPACE, "--agent", AGENT, "--kinds", "CARD_COMMENTED", "--direct-only", "--include-backlog");
+    expect(await ok("term", "notify", "ls")).toMatch(/listening +workspaces 코드라이브; projects 로어; for agent tester; kinds CARD_COMMENTED; direct only; with backlog/);
+    await until(() => lastMail().kind === "delta", "reads from the start position");
+    expect(lastMail()).toMatchObject({ workspaceUuids: [WORKSPACE], projectUuids: [PROJECT], targetAgent: AGENT, kinds: ["CARD_COMMENTED"], directOnly: true, includeBacklog: true, selfAgent: "tester" });
+    const first = fake.notifyWeb();
+    const firstNotice = await noticed("lead");
+
+    fake.mailError = { status: 404, code: "WORKSPACE_NOT_FOUND" };
+    expect(await json("term", "notify", "on", "lead", "--workspace", PROJECT)).toMatchObject({ error: { code: "TERM_NOTIFY_REFUSED", message: expect.stringContaining("Nothing was changed") } });
+    fake.mailError = undefined;
+    expect(await notify("ls")).toMatchObject({ subscriptions: [{ notify: { state: "on", filter: { agent: AGENT } } }] });
+
+    // 읽지 않은 우편은 바꿔도 남고, 앞에서 받은 것은 다시 오지 않는다.
+    expect(await notify("on", "lead", "--all", "--agent", "all")).toMatchObject({ dropped: 0, notify: { state: "on", filter: { agent: "all" } } });
+    expect(await ok("term", "notify", "ls")).toContain("everything you can read; for you and all your agents");
+    const second = fake.notifyWeb("DOCUMENT_UPDATED");
+    expect((await drain(firstNotice)).map((mail) => mail.data.id)).toEqual([first]);
+    expect((await drain(await noticed("lead", 2))).map((mail) => mail.data.id)).toEqual([second]);
+    expect(lastMail()).not.toHaveProperty("projectUuids");
+
+    expect(await notify("on", "keep", "--all")).toMatchObject({ notify: { state: "on", manual: true } });
+    expect(await ok("term", "notify", "ls")).toMatch(/keep .*listening, not woken/);
+  }, LONG * 3);
+
   it("켤 수 없는 까닭을 그 자리에서 — PC 연결 없음 · 옛 서버 · 못 보는 프로젝트 · 틀린 사용법", async () => {
     await coordinator();
     const refused = async (...args: string[]) => json("term", "notify", ...args);
     expect(await refused("on", "lead", "--project", PROJECT)).toMatchObject({ error: { code: "TERM_NOTIFY_NOT_CONNECTED" } });
-    for (const args of [["on", "lead"], ["on", "lead", "--project", "x"], ["off"], ["ls", "lead"], ["off", "lead", "--kinds", "A"]]) {
+    for (const args of [["on", "lead"], ["on", "lead", "--project", "x"], ["off"], ["ls", "lead"], ["off", "lead", "--kinds", "A"],
+      ["on", "lead", "--agent", "all"], ["on", "lead", "--all", "--project", PROJECT], ["on", "lead", "--all", "--agent", "tester"], ["on", "lead", "--project", ","]]) {
       expect(await refused(...args), args.join(" ")).toMatchObject({ error: { code: "TERM_USAGE" } });
     }
     fake.features = ["submitV1", "mailV1"];

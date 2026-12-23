@@ -364,8 +364,8 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
       epoch: () => access.scope,
       blocked: () => (!link.notifyV1 ? "SERVER_TOO_OLD" : remote !== "on" ? "REMOTE_OFF" : undefined),
       call: (body) => deps.http.call("mail", { linkId: link.linkId, ...body }, { signal: stopper.signal }),
-      put: async ({ name, instance }, subscription, change) => {
-        const result = await termRequest(deps.paths, { op: "notify-put", name, instance, subscription, change }, access.connect());
+      put: async ({ name, instance }, subscription, change, names) => {
+        const result = await termRequest(deps.paths, { op: "notify-put", name, instance, subscription, change, ...(names ? { names } : {}) }, access.connect());
         if (!result.daemon) throw new TermError("TERM_DAEMON_GONE", "No term daemon is running.");
         return result.data && typeof result.data === "object" && "notify" in result.data ? notifyView(result.data.notify) : undefined;
       },
