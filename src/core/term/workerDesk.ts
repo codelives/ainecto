@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mainCaller, workerCaller, type LineageEntry, type RoleFacts } from "./caller";
 import { processAlive } from "../os/launch";
 import { inputCancelled, inputExpired, TermError } from "./errors";
-import { parseResultBody, type MailType, type Outcome, type Notice, type ResultSource, type WakeCandidate } from "./mailbox";
+import { parseResultBody, type DecideAction, type DecisionSource, type MailType, type Outcome, type Notice, type ResultSource, type WakeCandidate } from "./mailbox";
 import { withMailTool, type MailLaunchFacts, type MailSetup, type MailSkip } from "./mailLaunch";
 import type { MailFlowView } from "./mailView";
 import type { InterruptReceipt } from "./mailWake";
@@ -246,7 +246,7 @@ export class WorkerDesk {
       await this.host.owner(context.owner, context.caller);
       const main = this.host.live(query.ownerMain);
       if (!main || main.role !== "main") throw new TermError("TERM_MAIN_REQUIRED", `No live coordinator session has the address ${query.ownerMain}.`);
-      if (query.kind === "decisions") return { decisions: main.mailbox.decisions() };
+      if (query.kind === "decisions") return main.mailbox.decisionLog();
       if (query.kind === "attempt") return this.attemptView(this.ownAttempt(query.attemptId, main.instance));
       return { address: main.instance, name: main.name, role: "main", ...this.counts(main) };
     }
@@ -259,7 +259,7 @@ export class WorkerDesk {
     const base = { ...session.mailbox.status(), ...(notices.length > 0 ? { notices } : {}), name: session.name, role: session.role,
       mailTool: this.mailTool(session), ...(session.spec.rules ? { rules: session.spec.rules } : {}) };
     if (session.role === "main") {
-      if (query.kind === "decisions") return { decisions: session.mailbox.decisions() };
+      if (query.kind === "decisions") return session.mailbox.decisionLog();
       if (query.kind === "attempt") return this.attemptView(this.ownAttempt(query.attemptId, session.instance));
       return { ...base, ...this.counts(session) };
     }
@@ -453,15 +453,28 @@ export class WorkerDesk {
     await this.host.owner(context.owner, context.caller);
     const main = this.host.live(request.parentInstance);
     if (!main || main.role !== "main") throw new TermError("TERM_MAIN_REQUIRED", `No live coordinator session has the address ${request.parentInstance}.`);
-    const question = main.mailbox.decisions().find((item) => item.mailId === request.mailId);
-    if (!question) throw new TermError("TERM_MAIL_GONE", `No open decision has the id ${request.mailId}; nothing was changed.`);
-    if (request.action.kind === "answer") {
+    return this.closeDecision(main, request.mailId, request.action, "owner");
+  }
+
+  /** 총괄이 전하는 사용자의 답 — 부른 총괄 자신의 열린 결정 질문에만. 사람의 결정과 같은 길로 닫고, 온 길만 다르게 남긴다. */
+  async relay(request: Extract<TermWorkerRequestBody, { op: "worker-relay" }>, context: DeskContext): Promise<unknown> {
+    const main = await this.host.caller(context.caller);
+    this.assertMain(main, main.instance);
+    if (request.userAnswer.trim() === "") throw new TermError("TERM_MAIL_EMPTY", "The user's answer is empty. Ask the user first; nothing was stored.");
+    return this.closeDecision(main, request.replyTo, { kind: "answer", body: request.userAnswer }, "relayed-user-answer", request.attemptId);
+  }
+
+  /** 열린 결정 질문 하나를 닫는다 — 답은 그 시도가 아직 지금 일일 때만. attemptId = 부른 쪽이 밝힌 시도(있으면 질문의 시도와 같아야 한다). */
+  private closeDecision(main: TermSession, mailId: string, action: DecideAction, source: DecisionSource, attemptId?: string): unknown {
+    const question = main.mailbox.decisions().find((item) => item.mailId === mailId);
+    if (!question) throw new TermError("TERM_MAIL_GONE", `No open decision has the id ${mailId}; nothing was changed.`);
+    if (action.kind === "answer") {
       const attempt = this.attempts.get(question.attemptId);
       if (!attempt || attempt.stage !== "running" || this.currentOf(attempt.workerInstance)?.attemptId !== attempt.attemptId) {
-        throw new TermError("TERM_ATTEMPT_STALE", "That attempt has ended; close the question with --dismiss instead.");
+        throw new TermError("TERM_ATTEMPT_STALE", "That attempt has ended; the user can only close the question now (term mail decide --dismiss).");
       }
     }
-    return main.mailbox.resolveDecision(request.mailId, request.action, this.host.live(question.from)?.mailbox, question.attemptId);
+    return main.mailbox.resolveDecision(mailId, action, this.host.live(question.from)?.mailbox, attemptId ?? question.attemptId, source);
   }
 
   /** 그 시도의 열린 사람 판단 수 — 있으면 후속(재개·대체)만 기다린다. */

@@ -72,6 +72,8 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "worker-question": ["holder", "to", "seq", "attemptId", "body", "caller", "deadline"],
   "worker-done": ["holder", "to", "seq", "attemptId", "outcome", "body", "caller", "deadline"],
   "worker-decide": ["holder", "parentInstance", "mailId", "action", "caller", "owner", "deadline"],
+  /** 총괄이 전하는 사용자의 답 — 이 op 가 없는 holder·바깥에는 보내지 않는다({@link relays}). 07 위임 판정에는 넣지 않는다. */
+  "worker-relay": ["holder", "attemptId", "replyTo", "userAnswer", "caller", "deadline"],
   /** 시도 관계의 우편(총괄 자동 수신) — 세션 전용 도구의 등록·조회·수령·송신·확인과 CLI 의 시도 지정 글. */
   "mail-flow": [...MAIL_FLOW_BASE, "interrupt"],
   /**

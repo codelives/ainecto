@@ -213,6 +213,14 @@
       "caller",
       "deadline"
     ],
+    "worker-relay": [
+      "holder",
+      "attemptId",
+      "replyTo",
+      "userAnswer",
+      "caller",
+      "deadline"
+    ],
     "worker-decide": [
       "holder",
       "parentInstance",

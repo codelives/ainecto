@@ -215,7 +215,7 @@ async function rig(options: { mail?: { cli: true } | { skip: "agy" }; tool?: "cl
   const settle = async (): Promise<void> => {
     for (let round = 0; round < 12; round += 1) await tick();
   };
-  return { desk, wake, main, hire, register, letter, letterAs, caller: (session: FakeSession) => void (caller = session), ask, done, drain, settle, missed, outcomes, context, real, sessions,
+  return { desk, wake, main, add, as: (session: FakeSession) => void (caller = session), hire, register, letter, letterAs, ask, done, drain, settle, missed, outcomes, context, real, sessions,
     set: (change: { linked?: boolean; lease?: boolean; hears?: boolean }) => {
       hears = change.hears ?? hears;
       linked = change.linked ?? linked;
@@ -337,6 +337,36 @@ describe("우편 자동 깨우기 — 깨움 사유와 묶음", () => {
     b.worker.onWake();
     await r.settle();
     expect(b.worker.pasted).toHaveLength(1);
+  });
+
+  it("총괄이 전하는 사용자의 답 — 물은 작업자를 깨우고 질문이 닫힌다 · 거절(바뀐 것 0): 빈 답·작업자가 부름·다른 총괄·다른 시도·이미 답함·끝난 시도 · 보통 답으로는 못 닫는다", async () => {
+    const r = await rig();
+    const [a, b] = [await r.hire("a"), await r.hire("b")];
+    const other = r.add(new FakeSession("other", "main"));
+    const question = await r.ask(a.worker, a.attemptId, "배포할까요?");
+    const relay = (from: FakeSession, attemptId: string, replyTo: string, userAnswer: string): Promise<string> => {
+      r.as(from);
+      return r.desk.relay({ op: "worker-relay", attemptId, replyTo, userAnswer } as never, r.context).then(() => "stored", (error: { code: string }) => error.code);
+    };
+    expect(await relay(r.main, a.attemptId, question, " \n")).toBe("TERM_MAIL_EMPTY");
+    expect(await relay(a.worker, a.attemptId, question, "응")).toBe("TERM_MAIN_REQUIRED");
+    expect(await relay(other, a.attemptId, question, "응")).toBe("TERM_MAIL_GONE");
+    expect(await relay(r.main, b.attemptId, question, "응")).toBe("TERM_ATTEMPT_STALE");
+    await expect(r.letter(r.main, a.worker, a.attemptId, "report", "내가 정함", question)).rejects.toMatchObject({ code: "TERM_MAIL_BAD_REPLY", message: expect.stringContaining("relay") });
+    await r.settle();
+    expect([r.main.mailbox.decisions().length, a.worker.pasted.length, r.main.mailbox.decisionLog().closed.length]).toEqual([1, 0, 0]);
+
+    expect(await relay(r.main, a.attemptId, question, "응, 해")).toBe("stored");
+    await r.settle();
+    expect(r.drain(a.worker, a.worker.pasted[0]!)).toEqual(["응, 해"]);
+    expect(b.worker.pasted).toEqual([]);
+    expect(r.main.mailbox.decisionLog()).toMatchObject({ decisions: [], closed: [{ mailId: question, status: "answered", source: "relayed-user-answer" }] });
+    expect(await relay(r.main, a.attemptId, question, "또")).toBe("TERM_MAIL_GONE");
+
+    const late = await r.ask(b.worker, b.attemptId, "지울까요?");
+    await r.done(b.worker, b.attemptId);
+    expect(await relay(r.main, b.attemptId, late, "응")).toBe("TERM_ATTEMPT_STALE");
+    expect(r.main.mailbox.decisions().map((item) => item.mailId)).toEqual([late]);
   });
 
   it("쓰지 않는다 — agy(--no-server 를 모름)·도구 등록 전·다른 계정의 연결(P0)·임대 없음 · 조건이 돌아오면 그때 한 번", async () => {
@@ -578,7 +608,7 @@ describe("끼어들기 — 도는 차례를 멈추고 다음 입력으로", () =
     expect(await send("방향 바꿈", { seq: 1 }), "읽은 뒤에도 처음 영수증").toEqual(first);
     await expect(send("방향 바꿈", { seq: 1, interrupt: false }), "끼어들기만 뺀 같은 번호").rejects.toMatchObject({ code: "TERM_MAIL_SEQ_CONFLICT" });
     expect(w.stops).toBe(1);
-    r.caller(r.main);
+    r.as(r.main);
     expect(await r.desk.status({ query: { kind: "attempt", attemptId: a.attemptId } } as never, r.context)).toMatchObject({ stage: "running" });
   });
 

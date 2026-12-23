@@ -213,9 +213,12 @@ export interface MailStatus {
   accepting: boolean;
 }
 
+/** 결정 질문의 답이 온 길 — owner: 사람이 자기 터미널에서(decide) · relayed-user-answer: 사용자가 한 말을 총괄이 그대로 전함(relay). */
+export type DecisionSource = "owner" | "relayed-user-answer";
+
 /** 07 메타데이터 — holder 가 정한 값만(외부 입력으로 source·reason·decision 을 정하지 못한다). */
 interface MailExtras {
-  source?: "holder" | "owner";
+  source?: "holder" | DecisionSource;
   reason?: "missing-result";
   needsUser?: true;
   decision?: "closed";
@@ -236,6 +239,16 @@ export interface DecisionView {
   unread: boolean;
   trusted: false;
   data: { body: string };
+}
+
+/** 닫힌 결정 질문 한 건(status --decisions) — 누가 어떻게 닫았나. 질문·답의 글은 싣지 않는다. */
+export interface ClosedDecision {
+  mailId: string;
+  from: string;
+  taskId: string;
+  attemptId: string;
+  status: "answered" | "dismissed";
+  source: DecisionSource;
 }
 
 export type DecideAction = { kind: "answer"; body: string } | { kind: "dismiss" };
@@ -299,6 +312,8 @@ export class Mailbox {
   /** 직전 성공 ack — 같은 표를 다시 내면 같은 답. */
   private lastAck: { receipt: string; result: AckResult } | undefined;
   private closed = false;
+  /** 닫힌 결정 질문의 기록 — 오래된 것부터 MAILBOX_MAX_ITEMS 건까지. */
+  private closedDecisions: ClosedDecision[] = [];
   /** 결과 참조에 배정한 마지막 수신 순서. */
   private orders = 0;
   /** 총괄 우편함이면 holder 의 시도 기록(07c 가 단다) — 빈자리 승격·읽음 알림. */
@@ -418,6 +433,11 @@ export class Mailbox {
       results, decisions: this.decisions().length, ...(stuck ? { notice: stuck } : {}) };
   }
 
+  /** status --decisions 의 답 — 열린 질문과, 닫힌 질문이 닫힌 길. */
+  decisionLog(): { decisions: DecisionView[]; closed: ClosedDecision[] } {
+    return { decisions: this.decisions(), closed: this.closedDecisions };
+  }
+
   /** 열린 결정 질문들 — 수신 순서. 읽음은 바꾸지 않는다. */
   decisions(): DecisionView[] {
     return this.items.filter((item) => item.decision === "open").map((item) => ({ mailId: item.mailId, version: item.version, from: item.from,
@@ -427,8 +447,9 @@ export class Mailbox {
   /**
    * 사람의 결정(07 «8.2») — 열린 질문 하나를 답(작업자 수신함에 owner 출처 report 저장)과 함께 또는 답 없이 닫는다. 한 동기 구간 — 실패하면 열린 채.
    * attemptId = holder 가 본 그 작업자의 현재 시도. 읽은 질문은 지우고, 미확인 질문은 닫힌 채 남겨 판본·수령표를 바꾼다.
+   * source 가 relayed-user-answer 면 총괄 자신이 닫은 것이라 미확인이어도 지운다(그 수령표의 ack 는 gone).
    */
-  resolveDecision(mailId: string, action: DecideAction, worker: Mailbox | undefined, attemptId: string): DecideResult {
+  resolveDecision(mailId: string, action: DecideAction, worker: Mailbox | undefined, attemptId: string, source: DecisionSource = "owner"): DecideResult {
     const question = this.items.find((item) => item.mailId === mailId && item.decision === "open");
     if (!question) throw new TermError("TERM_MAIL_GONE", `No open decision has the id ${mailId}; nothing was changed.`);
     if (question.attemptId !== attemptId) throw new TermError("TERM_ATTEMPT_STALE", "The question belongs to an earlier attempt; nothing was changed.");
@@ -441,9 +462,9 @@ export class Mailbox {
       if (worker.items.length >= MAILBOX_MAX_ITEMS) {
         throw new TermError("TERM_MAIL_FULL", `The worker ${question.from} already has ${MAILBOX_MAX_ITEMS} unread mails; the question stays open.`);
       }
-      replyId = worker.deliver({ kind: "report", source: "owner", from: this.address, replyTo: mailId, attemptId, body: action.body });
+      replyId = worker.deliver({ kind: "report", source, from: this.address, replyTo: mailId, attemptId, body: action.body });
     }
-    if (question.unread) {
+    if (question.unread && source === "owner") {
       question.decision = "closed";
       question.version += 1;
       question.receipt = newReceipt();
@@ -454,6 +475,8 @@ export class Mailbox {
     } else {
       this.items = this.items.filter((item) => item !== question);
     }
+    this.closedDecisions = [...this.closedDecisions, { mailId, from: question.from, taskId: question.taskId ?? "", attemptId,
+      status: replyId === undefined ? "dismissed" as const : "answered" as const, source }].slice(-MAILBOX_MAX_ITEMS);
     this.changed();
     this.freed();
     return replyId === undefined ? { mailId, status: "dismissed" } : { mailId, status: "answered", replyId };
@@ -740,6 +763,7 @@ export class Mailbox {
     this.items = [];
     this.sent = undefined;
     this.lastAck = undefined;
+    this.closedDecisions = [];
     this.notices.clear();
     this.early.clear();
     this.finishedNotice = undefined;
@@ -751,7 +775,8 @@ function checkAttemptReply(question: Mail, attemptId: string): void {
   const refuse = (why: string): TermError => new TermError("TERM_MAIL_BAD_REPLY", `${why}; nothing was stored.`);
   if (question.attemptId !== attemptId) throw refuse("That question belongs to another attempt");
   if (question.source === "holder") throw refuse("That question came from the term holder, not the worker. Check the worker, then ack it");
-  if (question.needsUser) throw refuse("Only the user can answer that question (term mail decide). Send what is pending without --reply-to");
+  if (question.needsUser) throw refuse("Only the user can answer that question. Ask the user, then pass on their exact words with relay (term mail relay). "
+    + "Send what is pending without --reply-to");
   if (question.answeredBy !== undefined) throw refuse(`That question already has the answer ${question.answeredBy}. Send further instructions without --reply-to`);
 }
 

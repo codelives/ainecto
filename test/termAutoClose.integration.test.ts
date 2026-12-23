@@ -282,5 +282,8 @@ describe.runIf(VERIFIED)("끝난 작업자 저절로 닫기 — 옛 바깥 데�
     expect(await names()).toEqual(["keep", "lead"]);
     expect(await start()).toMatchObject({ code: 0, out: { data: { dispatch: { state: "submitted" } } } });
     expect(await json("term", "keep-open", "w")).toMatchObject({ ok: false, error: { code: "TERM_MAIL_UNSUPPORTED" } });
+    // 총괄이 전하는 사용자의 답도 옛 바깥에는 보내지 않는다.
+    expect(await inside("lead", ["term", "mail", "relay", "--attempt", randomUUID(), "--reply-to", randomUUID(), "--stdin"], "응"))
+      .toMatchObject({ code: 1, err: { error: { code: "TERM_MAIL_UNSUPPORTED" } } });
   }, LONG * 2);
 });

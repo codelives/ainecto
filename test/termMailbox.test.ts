@@ -308,6 +308,28 @@ describe("우편함 — 결정 질문(07b)", () => {
     expect(worker.status().pending).toBe(1);
   });
 
+  it("총괄이 전한 사용자의 답 — 작업자에게 온 길과 원문이 보인다 · 미확인이어도 질문은 사라진다 · 닫힌 기록은 사람이 직접 닫은 것과 갈리고 글이 없다", () => {
+    const [main, worker] = [box(), box()];
+    const [first, second, third] = [worker.send(main, ask(main, 1)), worker.send(main, ask(main, 2, "둘째")), worker.send(main, ask(main, 3, "셋째"))];
+    const read = main.check();
+    if (!("receipt" in read)) throw new Error("expected mail");
+    const relayed = main.resolveDecision(first.mailId, { kind: "answer", body: " 응, A로 해\n" }, worker, ATTEMPT, "relayed-user-answer");
+    expect(relayed).toEqual({ mailId: first.mailId, status: "answered", replyId: expect.any(String) });
+    expect(worker.check()).toMatchObject({ kind: "report", source: "relayed-user-answer", from: main.address, replyTo: first.mailId, attemptId: ATTEMPT,
+      trusted: false, data: { body: " 응, A로 해\n" } });
+    expect(main.status().pending).toBe(2);
+    expect(main.ack(read.receipt)).toEqual({ status: "gone" });
+    expect(() => main.resolveDecision(first.mailId, { kind: "answer", body: "다시" }, worker, ATTEMPT, "relayed-user-answer")).toThrow(expect.objectContaining({ code: "TERM_MAIL_GONE" }));
+    main.resolveDecision(second.mailId, { kind: "answer", body: "사람이 직접" }, worker, ATTEMPT);
+    main.resolveDecision(third.mailId, { kind: "dismiss" }, worker, ATTEMPT);
+    const of = { from: worker.address, taskId: TASK, attemptId: ATTEMPT };
+    expect(main.decisionLog()).toEqual({ decisions: [], closed: [
+      { ...of, mailId: first.mailId, status: "answered", source: "relayed-user-answer" },
+      { ...of, mailId: second.mailId, status: "answered", source: "owner" },
+      { ...of, mailId: third.mailId, status: "dismissed", source: "owner" },
+    ] });
+  });
+
   it("미확인 질문을 닫으면 닫힘으로 남아 check 가 보여 준다 · 판본·수령표 교체 · 옛 표는 gone · 시도가 다르거나 작업자가 꽉 차면 열린 채", () => {
     const [main, worker] = [box(), box()];
     const stored = worker.send(main, ask(main, 1));

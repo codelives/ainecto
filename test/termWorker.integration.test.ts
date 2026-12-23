@@ -363,6 +363,8 @@ describe.runIf(VERIFIED)("term 총괄 — 0.22.0 혼합 배포(총괄 자동 수
     expect(await inside("lead", ["term", "new", "w1", "--parent", L, "--task", randomUUID(), "--", "codex"], "과제")).toMatchObject({ code: 1,
       err: { error: { code: "TERM_MAIL_UNSUPPORTED" } } });
     expect(await inside("lead", ["term", "mail", "status"])).toMatchObject({ code: 0, out: { ok: true, data: { address: L } } });
+    expect(await inside("lead", ["term", "mail", "relay", "--attempt", randomUUID(), "--reply-to", randomUUID(), "--stdin"], "응"))
+      .toMatchObject({ code: 1, err: { error: { code: "TERM_MAIL_UNSUPPORTED" } } });
 
     await ok("term", "new", "again", "--", "claude", "--resume", ID);
     await until(() => existsSync(agentFile("again", "args")), "again started");

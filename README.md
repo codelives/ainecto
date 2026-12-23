@@ -245,7 +245,10 @@ ainecto term restore                              # after a reboot: start again 
   coordinator, and the coordinator's answer or next instruction wakes the worker. When the input box is empty and
   nothing blocks it, one line saying how many messages wait is typed and submitted; progress alone wakes nobody. What
   you are typing is never replaced. A result closes that task without a review step (`mail review` is gone), and
-  only a question marked `--needs-user` waits for you — answer it with `ainecto term mail decide` in your own terminal.
+  only a question marked `--needs-user` waits for you — tell the coordinator your answer and it passes on your exact words
+  (the worker sees that they came through the coordinator), or answer it yourself with `ainecto term mail decide` in your
+  own terminal. `ainecto term mail status --decisions` shows which way each question was closed. The coordinator's mail can
+  change a worker's task, but never its permissions or what the task forbids.
   Sign-in, trust and permission prompts are left to you. Works with Claude Code, with Codex versions that have
   `--no-daemon` and with Antigravity versions that have `--no-server` (1.6.0 or later; it is woken only between turns
   and reads its mail with `ainecto term mail check`). Sessions started before this version keep running, but

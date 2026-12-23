@@ -1,9 +1,9 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { TermError } from "../src/core/term/errors";
-import { runMailBridge, toolAction } from "../src/core/term/mailBridge";
+import { runMailBridge, toolAction, type ToolAction } from "../src/core/term/mailBridge";
 import { helpDeclaresNoDaemon, helpDeclaresNoServer, withMailTool } from "../src/core/term/mailLaunch";
-import { parseMailFlowAction, type MailFlowAction } from "../src/core/term/protocol";
+import { parseMailFlowAction } from "../src/core/term/protocol";
 import { planWorkerLaunch } from "../src/core/term/termRules";
 
 /** 세션 전용 우편 도구(총괄 자동 수신 설계 «3») — 실행 인자(순수 함수)와 stdio 서버. 실물 계보·등록은 termWorker.integration. */
@@ -63,6 +63,7 @@ describe("mail-flow 동작 — 동작마다 정의한 칸만", () => {
     expect(toolAction({ action: "send", seq: 1, type: "report", attemptId: A, body: "답", replyTo: M }))
       .toEqual({ kind: "send", seq: 1, type: "report", attemptId: A, body: "답", replyTo: M });
     expect(toolAction({ action: "send", seq: 2, type: "question", attemptId: A, body: "q", needsUser: false })).toEqual({ kind: "send", seq: 2, type: "question", attemptId: A, body: "q" });
+    expect(toolAction({ action: "relay", attemptId: A, replyTo: M, userAnswer: "응" })).toEqual({ kind: "relay", attemptId: A, replyTo: M, userAnswer: "응" });
     const done = toolAction({ action: "send", seq: 3, type: "done", attemptId: A, outcome: "succeeded", result: "r", evidence: "e" });
     expect(done).toEqual({ kind: "send", seq: 3, type: "done", attemptId: A, outcome: "succeeded", body: JSON.stringify({ result: "r", evidence: "e" }) });
   });
@@ -70,7 +71,8 @@ describe("mail-flow 동작 — 동작마다 정의한 칸만", () => {
   it("거절 — 등록·CLI 송신은 도구 인자로 낼 수 없고, 수신 주소(to)·모르는 칸·빠진 칸도 거절", () => {
     for (const args of [{ action: "register", server: "s" }, { action: "letter", to: M, seq: 1, type: "report", attemptId: A, body: "x" }, {},
       { action: "send", to: M, seq: 1, type: "report", attemptId: A, body: "x" }, { action: "send", seq: 1, type: "report", attemptId: A, body: "x", needsUser: true },
-      { action: "take" }, { action: "ack" }, { action: "status", decisions: true, attemptId: A }, { action: "send", seq: 1, type: "done", attemptId: A, result: "r", evidence: "e" }]) {
+      { action: "relay", attemptId: A, replyTo: M }, { action: "relay", attemptId: A, userAnswer: "응" }, { action: "relay", attemptId: A, replyTo: M, userAnswer: "응", body: "내 생각" },
+      { action: "send", seq: 1, type: "report", attemptId: A, body: "x", userAnswer: "응" }, { action: "take" }, { action: "ack" }, { action: "status", decisions: true, attemptId: A }, { action: "send", seq: 1, type: "done", attemptId: A, result: "r", evidence: "e" }]) {
       expect(() => toolAction(args), JSON.stringify(args)).toThrow();
     }
     expect(() => parseMailFlowAction({ kind: "letter", to: M, seq: 1, type: "done", attemptId: A, body: "x" })).toThrow();
@@ -78,7 +80,7 @@ describe("mail-flow 동작 — 동작마다 정의한 칸만", () => {
 });
 
 describe("mailBridge — stdio 서버", () => {
-  async function bridge(lines: unknown[], call: (action: MailFlowAction, interrupt?: true) => Promise<unknown>): Promise<{ replies: any[]; errors: string }> {
+  async function bridge(lines: unknown[], call: (action: ToolAction, interrupt?: true) => Promise<unknown>): Promise<{ replies: any[]; errors: string }> {
     const input = new PassThrough();
     const output = new PassThrough();
     const errorOutput = new PassThrough();
@@ -92,7 +94,7 @@ describe("mailBridge — stdio 서버", () => {
   const tool = (id: number, args: object): object => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "mail_exchange", arguments: args } });
 
   it("도구는 하나 · 등록은 첫 필요 때 한 번 · 알림에는 답하지 않는다", async () => {
-    const calls: MailFlowAction[] = [];
+    const calls: ToolAction[] = [];
     const { replies } = await bridge([
       { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } },
       { jsonrpc: "2.0", method: "notifications/initialized" },

@@ -172,6 +172,11 @@ describe("07 작업자 요청 — 판별 유니온 · 모르는 칸·틀린 UUID
       .toMatchObject({ action: { kind: "answer", body: "예" }, owner });
     expect(() => parse({ op: "worker-decide", id: "8", holder: H, parentInstance: M, mailId: A, action: { kind: "answer" } })).toThrow(TermProtocolError);
     expect(() => parse({ op: "worker-decide", id: "8", holder: H, parentInstance: M, mailId: A, action: { kind: "dismiss" }, owner: { principal: "501" } })).toThrow(TermProtocolError);
+    const relay = { op: "worker-relay", id: "8", holder: H, attemptId: A, replyTo: M, userAnswer: "응" };
+    expect(parse(relay)).toEqual(relay);
+    for (const bad of [{ userAnswer: undefined }, { replyTo: "x" }, { attemptId: undefined }, { body: "내 생각" }, { owner }]) {
+      expect(() => parse({ ...relay, ...bad }), JSON.stringify(bad)).toThrow(TermProtocolError);
+    }
     // 사람 검토는 0.22.0 holder 로의 중계 모양만(가 P0-4) — 틀린 결정은 거절.
     expect(parse({ op: "worker-review", id: "9", holder: H, attemptId: A, decision: "accept" })).toMatchObject({ op: "worker-review", decision: "accept" });
     expect(() => parse({ op: "worker-review", id: "9", holder: H, attemptId: A, decision: "later" })).toThrow(TermProtocolError);

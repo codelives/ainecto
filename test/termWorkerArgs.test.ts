@@ -133,6 +133,7 @@ describe("term mail — 동작별 허용 옵션", () => {
     expect(mail(["status", "--owner", M, "--decisions"])).toEqual({ op: "worker-status", query: { kind: "decisions", ownerMain: M } });
     expect(mail(["decide", "--to", M, A, "--stdin"])).toEqual({ op: "worker-decide", parentInstance: M, mailId: A, action: "answer" });
     expect(mail(["decide", "--to", M, A, "--dismiss"])).toEqual({ op: "worker-decide", parentInstance: M, mailId: A, action: "dismiss" });
+    expect(mail(["relay", "--attempt", A, "--reply-to", T, "--stdin"])).toEqual({ op: "worker-relay", attemptId: A, replyTo: T });
     expect(mail(["continue", "--task", T, "--attempt", A, "--stdin"])).toEqual({ op: "worker-continue", taskId: T, attemptId: A });
     expect(mail(["dispatch", "--attempt", A, "--version", "3"])).toEqual({ op: "worker-dispatch", attemptId: A, version: 3 });
   });
@@ -154,6 +155,9 @@ describe("term mail — 동작별 허용 옵션", () => {
       ["decide", "--to", M, A, "--stdin", "--dismiss"],
       ["decide", "--to", M, A],
       ["decide", "--to", M, "--dismiss"],
+      ["relay", "--attempt", A, "--reply-to", T],
+      ["relay", "--attempt", A, "--stdin"],
+      ["relay", "--to", M, "--attempt", A, "--reply-to", T, "--stdin"],
       ["review", "--attempt", A],
       ["continue", "--task", T, "--attempt", A],
       ["dispatch", "--attempt", A],

@@ -145,6 +145,51 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 �
     }
   }, LONG * 2);
 
+  it("총괄이 전하는 사용자의 답 — 도구와 CLI 로 한 번씩, 물은 작업자만 깨어나 온 길과 원문을 본다 · 빈 답·두 번째·작업자가 부름은 거절 · 데몬 기록에 글이 없다", async () => {
+    const lead = await coordinator();
+    const [w1, w2] = [await hire(lead, "w1"), await hire(lead, "w2", { tool: "claude" })];
+    const first = await send("w1", { seq: 1, type: "question", attemptId: w1.attemptId, body: "표지-질문1", needsUser: true });
+    await drain("lead", await noticed("lead"));
+    const answer = { action: "relay", attemptId: w1.attemptId, replyTo: first.mailId, userAnswer: "표지-사용자말1" };
+    expect(await tool("lead", { ...answer, userAnswer: " " })).toContain("TERM_MAIL_EMPTY");
+    expect(await tool("w1", answer)).toContain("TERM_MAIN_REQUIRED");
+    expect(await tool("lead", answer)).toMatchObject({ status: "answered", mailId: first.mailId });
+    expect(await tool("lead", answer)).toContain("TERM_MAIL_GONE");
+    expect(await drain("w1", await noticed("w1"))).toMatchObject([{ kind: "report", source: "relayed-user-answer", from: lead, replyTo: first.mailId, data: { body: "표지-사용자말1" } }]);
+
+    const second = await send("w2", { seq: 1, type: "question", attemptId: w2.attemptId, body: "표지-질문2", needsUser: true });
+    await drain("lead", await noticed("lead", 2));
+    expect(await inside("lead", ["term", "mail", "relay", "--attempt", w2.attemptId, "--reply-to", second.mailId, "--stdin"], "표지-사용자말2"))
+      .toMatchObject({ code: 0, out: { ok: true, data: { status: "answered" } } });
+    expect(await drain("w2", await noticed("w2"))).toMatchObject([{ source: "relayed-user-answer", data: { body: "표지-사용자말2" } }]);
+    const third = await send("w2", { seq: 2, type: "question", attemptId: w2.attemptId, body: "표지-질문3", needsUser: true });
+    await drain("lead", await noticed("lead", 3));
+    expect(personCli(["term", "mail", "decide", "--to", lead, third.mailId, "--stdin"], "표지-직접")).toMatchObject({ ok: true });
+    expect(await tool("lead", { action: "status", decisions: true })).toMatchObject({ decisions: [],
+      closed: [{ mailId: first.mailId, source: "relayed-user-answer" }, { mailId: second.mailId, source: "relayed-user-answer" }, { mailId: third.mailId, source: "owner" }] });
+
+    for (const file of ["daemon.log", "holder.log"]) {
+      const text = readFileSync(join(rig.home, ".ainecto/term", file), "utf8");
+      expect(text, file).toContain('"op":"worker-relay"');
+      expect(text, file).toContain('"op":"worker-decide"');
+      expect(text, file).not.toContain("표지-");
+    }
+  }, LONG * 2);
+
+  it("총괄이 전하는 사용자의 답 — 우편 도구가 없는 agy 총괄·agy 작업자도 CLI 만으로 같다", async () => {
+    const lead = await coordinator("agy");
+    const w1 = await hire(lead, "w1", { tool: "agy" });
+    const asked = await inside("w1", ["term", "mail", "send", "--to", lead, "--seq", "1", "--type", "question", "--needs-user", "--attempt", w1.attemptId, "--stdin"], "빨강? 파랑?");
+    expect(asked).toMatchObject({ code: 0, out: { data: { status: "stored" } } });
+    const question = asked.out.data.mailId as string;
+    expect(await inside("lead", ["term", "mail", "relay", "--attempt", w1.attemptId, "--reply-to", question, "--stdin"], "파랑으로 해줘")).toMatchObject({ code: 0,
+      out: { data: { status: "answered", mailId: question } } });
+    expect(await inside("w1", ["term", "mail", "check"])).toMatchObject({ code: 0,
+      out: { data: { kind: "report", source: "relayed-user-answer", from: lead, replyTo: question, attemptId: w1.attemptId, data: { body: "파랑으로 해줘" } } } });
+    expect(await inside("lead", ["term", "mail", "status", "--decisions"])).toMatchObject({ code: 0,
+      out: { data: { decisions: [], closed: [{ mailId: question, status: "answered", source: "relayed-user-answer" }] } } });
+  }, LONG * 2);
+
   it("같은 담당자에게 후속 네 번 — 완료마다 총괄 1회, 이어 맡길 때마다 새 시도의 첫 입력 1회(횟수 제한 없음)", async () => {
     const lead = await coordinator();
     // 확인(ack)한 뒤 저절로 닫히지 않게 — 닫기는 termAutoClose.integration.test.ts 가 본다.

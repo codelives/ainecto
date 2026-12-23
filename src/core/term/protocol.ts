@@ -259,6 +259,8 @@ export type TermWorkerRequestBody =
   | { op: "mail-flow"; holder: string; action: MailFlowAction; interrupt?: true; caller?: LineageEntry[]; deadline?: number }
   | { op: "worker-decide"; holder: string; parentInstance: string; mailId: string; action: DecideAction; caller?: LineageEntry[]; owner?: OwnerProof;
       deadline?: number }
+  /** 총괄이 전하는 사용자의 답 — 자기 작업자의 결정 질문(replyTo = 질문의 mailId)에. userAnswer = 사용자가 한 말 그대로. */
+  | { op: "worker-relay"; holder: string; attemptId: string; replyTo: string; userAnswer: string; caller?: LineageEntry[]; deadline?: number }
   /** 0.22.0 holder 의 사람 검토(가 P0-4) — 바깥이 그 holder 에 중계만 한다. 이 판 holder 는 말에 없고 받으면 거절한다. */
   | { op: "worker-review"; holder: string; attemptId: string; decision: "accept" | "rework" | "close"; caller?: LineageEntry[]; owner?: OwnerProof;
       deadline?: number };
@@ -278,7 +280,7 @@ export type MailFlowAction =
   | { kind: "letter"; to: string; seq: number; type: MailType; attemptId: string; body: string; replyTo?: string };
 
 const WORKER_OPS: ReadonlySet<string> = new Set(["rules-new", "worker-start", "worker-continue", "worker-dispatch", "worker-status", "worker-question",
-  "worker-done", "worker-decide", "mail-flow", "worker-review"]);
+  "worker-done", "worker-decide", "worker-relay", "mail-flow", "worker-review"]);
 
 /** 07 전용 요청인가 — 바깥이 호출자를 덮어쓰고 기한을 싣는 op(03 입력 라우팅 {@link isInputRequest} 와 따로). */
 export function isWorkerRequest(request: TermRequestBody): request is TermWorkerRequestBody {
@@ -901,6 +903,8 @@ function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWo
     case "worker-decide":
       return { op, ...common, parentInstance: uuidField(record, "parentInstance"), mailId: uuidField(record, "mailId"), action: actionField(record.action),
         ...ownerProofField(record) };
+    case "worker-relay":
+      return { op, ...common, ...parseRelayedAnswer(record) };
     case "worker-review": {
       const decision = record.decision;
       if (decision !== "accept" && decision !== "rework" && decision !== "close") throw new TermProtocolError(`"decision" must be "accept", "rework" or "close".`);
@@ -956,6 +960,13 @@ function changeField(value: unknown): NotifyChange {
     items: items as WebPointer[] };
 }
 
+export type RelayedAnswer = Pick<Extract<TermWorkerRequestBody, { op: "worker-relay" }>, "attemptId" | "replyTo" | "userAnswer">;
+
+/** 전하는 사용자의 답의 칸 — 도구(mailBridge)와 holder 가 같은 파서를 쓴다. */
+export function parseRelayedAnswer(record: Record<string, unknown>): RelayedAnswer {
+  return { attemptId: uuidField(record, "attemptId"), replyTo: uuidField(record, "replyTo"), userAnswer: stringField(record, "userAnswer") };
+}
+
 /** mail-flow 동작 — 동작마다 정의한 칸만. 도구(mailBridge)와 holder 가 같은 파서를 쓴다. */
 export function parseMailFlowAction(value: unknown): MailFlowAction {
   const record = asRecord(value);
@@ -1003,7 +1014,7 @@ export function parseMailFlowAction(value: unknown): MailFlowAction {
 }
 
 /** mail-flow 의 끼어들기 칸 — 시도에 보내는 일반 글(report)에만. 도구(mailBridge)와 holder 가 같은 검사를 쓴다. */
-export function interruptField(action: MailFlowAction, value: unknown): { interrupt?: true } {
+export function interruptField(action: MailFlowAction | { kind: "relay" }, value: unknown): { interrupt?: true } {
   if (value === undefined || value === false) return {};
   if (value !== true) throw new TermProtocolError(`"interrupt" must be true or false.`);
   if ((action.kind !== "letter" && action.kind !== "send") || action.type !== "report") {
