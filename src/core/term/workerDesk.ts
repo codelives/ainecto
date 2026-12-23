@@ -15,6 +15,7 @@ import {
   assignTask, canExchange, canReport, continueTask, observeWorkerExit, orphanTask, reduceAttempt, releaseTask, reserveTask,
   type Attempt, type Refusal, type TaskSlot, type Verdict,
 } from "./workerAttempt";
+import type { Errand } from "./workerStops";
 import { revokeTrust } from "./workerTrust";
 import { trustWorktree, type WorkerFolder } from "./workerWorktree";
 
@@ -284,8 +285,12 @@ export class WorkerDesk {
     const { attemptId, ...letter } = mail;
     const attempt = this.attempts.get(attemptId);
     const worker = this.host.live(mail.to);
-    const receipt = sender.mailbox.send(worker?.mailbox, { ...letter, attempt: { taskId: attempt?.taskId ?? "", attemptId } },
-      () => this.assertExchange(sender, attempt, mail));
+    let fresh = false;
+    const receipt = sender.mailbox.send(worker?.mailbox, { ...letter, attempt: { taskId: attempt?.taskId ?? "", attemptId } }, () => {
+      this.assertExchange(sender, attempt, mail);
+      fresh = true;
+    });
+    if (fresh) this.talked(attemptId, sender.role === "main" ? { answers: mail.replyTo } : mail.type === "question" ? { asks: receipt.mailId } : undefined);
     if (!mail.interrupt) return receipt;
     // ★저장부터 여기까지 양보가 없다 — 자동 안내가 도는 차례에 먼저 들어가지 않는다.
     const known = this.interrupts.get(receipt);
@@ -303,8 +308,30 @@ export class WorkerDesk {
   private sendDecision(sender: TermSession, request: Omit<AttemptMail, "type" | "replyTo">): unknown {
     const attempt = this.attempts.get(request.attemptId);
     const recipient = this.host.live(request.to);
-    return sender.mailbox.send(recipient?.mailbox, { to: request.to, seq: request.seq, type: "question", needsUser: true, taskId: attempt?.taskId ?? "",
-      attemptId: request.attemptId, body: request.body }, () => this.assertReporter(sender, attempt, request.to));
+    let fresh = false;
+    const receipt = sender.mailbox.send(recipient?.mailbox, { to: request.to, seq: request.seq, type: "question", needsUser: true, taskId: attempt?.taskId ?? "",
+      attemptId: request.attemptId, body: request.body }, () => {
+      this.assertReporter(sender, attempt, request.to);
+      fresh = true;
+    });
+    if (fresh) this.talked(request.attemptId, { asks: receipt.mailId });
+    return receipt;
+  }
+
+  /** 새로 저장한 글을 그 시도에 적는다(workerStops) — 작업자의 질문이면 답을 기다리는 것으로, 총괄의 글이면 보낸 수로. 그 질문의 답이면 기다림이 풀린다. */
+  private talked(attemptId: string, mail: { asks: string } | { answers: string | undefined; dismissed?: true } | undefined): void {
+    const attempt = this.attempts.get(attemptId);
+    if (!attempt || !mail) return;
+    const { sent, asked } = attempt.talk ?? { sent: 0 };
+    const open = "asks" in mail ? mail.asks : mail.answers === asked ? undefined : asked;
+    this.attempts.set(attemptId, { ...attempt, talk: { sent: sent + ("asks" in mail || mail.dismissed ? 0 : 1), ...(open !== undefined ? { asked: open } : {}) } });
+  }
+
+  /** 멈췄는지 지켜볼 작업자의 지금 일(workerStops) — 살아 있는 총괄이 맡긴 실행 중인 시도가 있을 때만. */
+  errand(worker: TermSession): Errand | undefined {
+    const attempt = worker.role === "sub" && this.host.live(worker.instance) ? this.currentOf(worker.instance) : undefined;
+    const main = attempt && this.host.live(attempt.parentInstance);
+    return attempt?.stage === "running" && main ? { attempt, main } : undefined;
   }
 
   /** 작업자 결과(done) — 시도 확정(running → settled)과 결과 참조 배정을 같은 동기 구간에서(설계 «8.1» 4). */
@@ -474,7 +501,9 @@ export class WorkerDesk {
         throw new TermError("TERM_ATTEMPT_STALE", "That attempt has ended; the user can only close the question now (term mail decide --dismiss).");
       }
     }
-    return main.mailbox.resolveDecision(mailId, action, this.host.live(question.from)?.mailbox, attemptId ?? question.attemptId, source);
+    const decided = main.mailbox.resolveDecision(mailId, action, this.host.live(question.from)?.mailbox, attemptId ?? question.attemptId, source);
+    this.talked(question.attemptId, { answers: mailId, ...(action.kind === "dismiss" ? { dismissed: true as const } : {}) });
+    return decided;
   }
 
   /** 그 시도의 열린 사람 판단 수 — 있으면 후속(재개·대체)만 기다린다. */

@@ -171,6 +171,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
 describe.runIf(VERIFIED)("세션 전용 우편 도구 — 등록·계보(총괄 자동 수신 «3»)", () => {
   it("각 세션의 도구 자식만 등록되고, 질문 → 답 → 결과가 도구로 오간다 · 다른 자식·다른 세션의 도구 이름은 거절", async () => {
     const lead = await coordinator();
+    writeFileSync(agentFile("w1", "mode"), "turn");
     const started = await call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name: "w1", tool: "codex", brief: "일" });
     if (!started.ok) throw new Error(started.message);
     const { attemptId, instance: w1 } = started.data as { attemptId: string; instance: string };

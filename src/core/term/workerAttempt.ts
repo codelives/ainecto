@@ -30,9 +30,15 @@ export interface Assignment {
   version: number;
 }
 
+/** 이 시도에서 오간 글(멈춘 작업자 알리기 — workerStops) — 총괄이 작업자에게 보낸 수 · 작업자의 마지막 질문 중 아직 답이 없는 것. 판본에는 들지 않는다. */
+export interface Talk {
+  sent: number;
+  asked?: string;
+}
+
 export type DispatchRecord = { state: Dispatch["state"]; code?: string };
 
-export type Attempt = Assignment & (
+export type Attempt = Assignment & { talk?: Talk } & (
   | { stage: "running"; dispatch: Dispatch }
   | { stage: "settled"; dispatch: DispatchRecord; finding: Finding; notice: Notice }
 );

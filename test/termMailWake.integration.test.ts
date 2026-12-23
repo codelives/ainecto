@@ -96,6 +96,8 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — agy(도구 없이 CLI 로 
 describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 바퀴", () => {
   it("진행만으로는 0회 → 질문과 함께 한 묶음 · 사람 판단이 열린 동안 다른 일이 끝나고 · 무보고 종료는 --after 로 대체 · 안내에는 본문이 없다", async () => {
     const lead = await coordinator();
+    // 결과나 질문을 내기 전까지는 일하는 중이다 — 말없이 쉬면 «멈춘 작업자» 알림(termWorkerStops)이 더 온다.
+    for (const name of ["w1", "w2", "w3", "w4", "w5"]) mode(name, "turn");
     const [w1, w2, w3, w4] = [await hire(lead, "w1"), await hire(lead, "w2", { tool: "claude" }), await hire(lead, "w3"), await hire(lead, "w4")];
     await send("w1", { seq: 1, type: "report", attemptId: w1.attemptId, body: "표지-진행1" });
     await send("w2", { seq: 1, type: "report", attemptId: w2.attemptId, body: "표지-진행2" });
@@ -147,6 +149,7 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 �
 
   it("총괄이 전하는 사용자의 답 — 도구와 CLI 로 한 번씩, 물은 작업자만 깨어나 온 길과 원문을 본다 · 빈 답·두 번째·작업자가 부름은 거절 · 데몬 기록에 글이 없다", async () => {
     const lead = await coordinator();
+    for (const name of ["w1", "w2"]) mode(name, "turn");
     const [w1, w2] = [await hire(lead, "w1"), await hire(lead, "w2", { tool: "claude" })];
     const first = await send("w1", { seq: 1, type: "question", attemptId: w1.attemptId, body: "표지-질문1", needsUser: true });
     await drain("lead", await noticed("lead"));

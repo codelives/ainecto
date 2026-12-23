@@ -50,7 +50,9 @@ const MAIN_RULES = [
   "Check dispatch.state. For confirmed notSent, use ainecto term mail dispatch --attempt <attempt> --version <current> after resolving the cause. "
     + "The tool may be asking something on its screen, such as whether to trust the folder; ask the user to answer it there. For "
     + "partial or unknown, ask the user to inspect that screen and continue other tasks. Never poll, resend blindly or repeat a failure without a change. "
-    + "Report the blocker.",
+    + "Report the blocker. A mail with source holder and a stop field says a worker stopped without a result, waits on a prompt or may not have started. Look at its "
+    + "screen with ainecto term read <name>. Then send it new instructions, ask the user, or end it with ainecto term kill <name> and replace it. For a prompt, tell the "
+    + "user which session to answer in. Never answer it yourself.",
   "Answer questions from the assignment and user instructions. Otherwise ask the user and tell only the affected worker what is pending. Use status for "
     + "open decisions (CLI fallback ainecto term mail status --decisions) and explain the options and reasons. Never decide for the user. Ask first, "
     + "then pass on only the answer you got, in the user's exact words, with relay in mail_exchange or by piping it to ainecto term mail relay --attempt <attempt> "

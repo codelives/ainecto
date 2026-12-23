@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { TermError } from "./errors";
 import { MAIL_MAX_BYTES, MAILBOX_MAX_ITEMS } from "./limits";
 import type { WebPointer } from "./webNotify";
+import type { WorkerStop } from "./workerStops";
 
 /**
  * 세션 우편함(term 우편함 04 · 설계 _workspace/design/ainecto-term-session-mailbox-design.md «2·3»). ★받은 우편과 읽음 상태의 유일한 원본.
@@ -220,6 +221,8 @@ export type DecisionSource = "owner" | "relayed-user-answer";
 interface MailExtras {
   source?: "holder" | DecisionSource;
   reason?: "missing-result";
+  /** 멈춘 작업자 알림의 종류(source=holder · workerStops). */
+  stop?: WorkerStop;
   needsUser?: true;
   decision?: "closed";
   taskId?: string;
@@ -417,6 +420,22 @@ export class Mailbox {
   deliverCheck(ref: Pick<ResultRef, "from" | "taskId" | "attemptId">): boolean {
     if (this.closed || this.items.length >= MAILBOX_MAX_ITEMS) return false;
     this.deliver({ kind: "question", source: "holder", ...ref, body: NOTICE_UNCONFIRMED });
+    return true;
+  }
+
+  /** 멈춘 작업자 알림 한 건(workerStops) — 넣은 우편의 ID. 자리가 없거나 닫혔으면 넣지 않고 undefined. */
+  deliverStop(ref: Pick<ResultRef, "from" | "taskId" | "attemptId">, stop: WorkerStop, body: string): string | undefined {
+    if (this.closed || this.items.length >= MAILBOX_MAX_ITEMS) return undefined;
+    return this.deliver({ kind: stop === "prompt-closed" ? "report" : "question", source: "holder", stop, ...ref, body });
+  }
+
+  /** 까닭이 사라진 멈춤 알림을 거둔다 — 아무도 읽거나 안내에 싣지 않았을 때만. 거뒀으면 참. */
+  withdraw(mailId: string): boolean {
+    const mail = this.items.find((item) => item.mailId === mailId && item.stop !== undefined && !item.insert && !item.manual);
+    if (!mail) return false;
+    this.items = this.items.filter((item) => item !== mail);
+    this.changed();
+    this.freed();
     return true;
   }
 
@@ -809,8 +828,8 @@ function dataOf(mail: Pick<Mail, "data" | "body" | "pointer">): MailData {
 }
 
 function extrasOf(mail: Omit<Mail, "unread" | "version" | "receipt">): MailExtras {
-  const { source, reason, needsUser, taskId, attemptId, outcome, answeredBy } = mail;
-  return { ...(source ? { source } : {}), ...(reason ? { reason } : {}), ...(needsUser ? { needsUser } : {}),
+  const { source, reason, stop, needsUser, taskId, attemptId, outcome, answeredBy } = mail;
+  return { ...(source ? { source } : {}), ...(reason ? { reason } : {}), ...(stop ? { stop } : {}), ...(needsUser ? { needsUser } : {}),
     ...(mail.decision === "closed" ? { decision: "closed" as const } : {}), ...(taskId ? { taskId } : {}), ...(attemptId ? { attemptId } : {}),
     ...(outcome ? { outcome } : {}), ...(answeredBy ? { answeredBy } : {}) };
 }

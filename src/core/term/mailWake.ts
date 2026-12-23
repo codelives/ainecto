@@ -67,6 +67,16 @@ export class MailWake {
     });
   }
 
+  /**
+   * 이 세션을 깨우는 일을 우편이 맡고 있나(workerStops) — 안내를 쓰는 중이거나 보류했거나, 알릴 우편이 남아 있다(쓰던 글·붙은 터미널이 막고 있으면 사람이 거기 있다).
+   * 제출을 확인하지 못한 안내도 참이다 — 그 일은 이미 따로 알렸다({@link WakeHost.missed}).
+   */
+  due(session: TermSession): boolean {
+    const slot = this.slot(session);
+    return slot.busy || slot.held !== undefined || session.mailbox.noticeViews().some(({ state }) => state === "leftover" || state === "unknown")
+      || (this.host.receives(session) && this.host.batch(session).length > 0);
+  }
+
   /** 임대·연결·관계·계산 모듈이 바뀌었다 — 거절 기억을 버리고 모두 다시 본다. */
   all(): void {
     for (const session of this.host.sessions()) {

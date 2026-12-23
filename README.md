@@ -258,6 +258,12 @@ ainecto term restore                              # after a reboot: start again 
   notice. Nothing is pressed while a prompt is open, text is in the input box, or the state is unknown; the mail then
   arrives as usual. The receipt says `stopped`, `normal-mail` or `unknown`. Claude Code stops the command it was waiting
   for and keeps background ones; Codex keeps every command it has started running. The task stays open either way.
+- When a worker stops without a result, its coordinator gets one mail from the terminal (`source: holder`, `stop`): the turn
+  ended without a result or an open question (1.5 seconds later), the tool reported an error, its screen shows a usage limit,
+  it waits on a permission, question or sign-in prompt, or the task was typed in but no turn started within 30 seconds.
+  Another mail follows when that prompt closes. Nothing is sent while the worker waits for an answer or for mail that is about
+  to wake it, or while a command it started still runs. The mail never contains what is on the worker's screen, and prompts are
+  still answered only by you. Sessions you start yourself are not watched.
 - Finished workers close on their own: after a worker reports its result, the coordinator has handled it and finished
   its turn, and the worker is idle. Its result stays in `ainecto term mail status`. A worker stays open while it is still
   working, someone is watching it or has typed into it since the report, or mail is unread. To keep one open, start it

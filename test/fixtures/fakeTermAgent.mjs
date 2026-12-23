@@ -71,6 +71,7 @@ if (server) {
  * 변형은 $HOME/agent-<세션>.mode 의 낱말들(그때그때 읽는다) — stuck: 붙인 줄의 Enter 를 무시 · ask: 붙이면 0.9초 동안 blocked · working: 제출 뒤 working 에 머묾 ·
  * lag: 받은 입력을 2초 늦게 그린다(그 순간의 칸 그대로 — 화면 반영이 늦은 앱) · quiet: 칸이 바뀌지 않는 키에는 아무것도 출력하지 않는다.
  * turn: 제출 뒤 이 낱말이 지워질 때까지 working · child: 제출 뒤 루트는 idle 이지만 하위 하나가 이 낱말이 지워질 때까지 working.
+ * prompt: 제출 뒤 이 낱말이 지워질 때까지 승인 창에서 기다리고(blocked), 지워지면 이어 일한다 · gate: 켜자마자 이 낱말이 지워질 때까지 승인 창이다.
  * shell: 제출 뒤 루트는 done 이지만 이 낱말이 지워질 때까지 뒤에서 명령 하나가 돈다(실측 Codex 0.178.0 — 새 세션으로 띄우고, 상태 보고 없이, 끝나면 화면만 다시 그린다).
  * 도는 차례(turn)에 Esc 하나가 오면 idle 로 끝낸다 · deaf: 그 Esc 를 무시 · returns: 끝내면서 방금 낸 글을 칸에 도로 넣는다(Claude 가 답을 내기 전에 멈췄을 때).
  * full: 대체 화면에 경고 0개 Codex 처럼 그린다(상태 줄 · 마지막 줄은 빈칸이면 단축키 안내, 글이 들면 빈 줄) · list: full 에서 글이 들면 위 선 바로 위에 완성 목록을 그린다.
@@ -193,11 +194,14 @@ process.stdin.on("data", (chunk) => {
       report("done");
       return;
     }
-    const word = ["turn", "child"].find(has);
+    let asking = has("prompt");
+    const word = ["turn", "child"].find(has) ?? (asking ? "prompt" : undefined);
     if (word) {
       if (word === "child") report("working:id=helper"), report("idle");
+      if (asking) report("blocked:kind=permission");
       const timer = setInterval(() => {
-        if (has(word)) return;
+        if (asking && !has("prompt")) report("working"), asking = false;
+        if (asking || has(word)) return;
         clearInterval(timer);
         turn = undefined;
         report(word === "child" ? "clear:id=helper" : "idle");
@@ -213,7 +217,13 @@ process.stdin.on("data", (chunk) => {
   } catch {
     // 명령의 실패는 그 명령의 결과 파일이 말한다.
   }
-  report("idle");
+  // 도는 차례 안에서 돌린 명령이면 차례는 그대로 이어진다.
+  if (!turn) report("idle");
 });
 draw();
-report("idle");
+if (has("gate")) {
+  report("blocked:kind=permission");
+  const gate = setInterval(() => {
+    if (!has("gate")) report("idle"), clearInterval(gate);
+  }, 50);
+} else report("idle");
