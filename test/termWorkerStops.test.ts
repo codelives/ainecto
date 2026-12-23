@@ -48,6 +48,11 @@ function rig(dispatch: Errand["attempt"]["dispatch"] = { state: "submitted" }) {
   const set = (change: Partial<Errand["attempt"]>): void => {
     box.errand = { ...box.errand!, attempt: { ...box.errand!.attempt, ...change } as Errand["attempt"] };
   };
+  /** 총괄이 과제를 다시 넣는다(mail dispatch) — 전이마다 판본이 오르고, 장부는 끝에 한 번 알린다. */
+  const redeliver = (state: "submitted" | "notSent" = "submitted"): void => {
+    set({ version: box.errand!.attempt.version + 3, dispatch: state === "submitted" ? { state } : { state, brief: "일", code: "TERM_SUBMIT_CHANGED" } });
+    stops.all();
+  };
   const inbox = (): (string | undefined)[] => mailbox.candidates().map((item) => item.stop);
   /** 총괄이 온 알림을 모두 읽고 확인한다 — 그 종류들. */
   const read = (): (string | undefined)[] => {
@@ -60,7 +65,7 @@ function rig(dispatch: Errand["attempt"]["dispatch"] = { state: "submitted" }) {
     }
   };
   look();
-  return { stops, state, box, main, mailbox, notes, to, set, look, inbox, read };
+  return { stops, state, box, main, mailbox, notes, to, set, redeliver, look, inbox, read };
 }
 
 const after = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms);
@@ -242,6 +247,52 @@ describe("시작하지 않는 작업자", () => {
       const cut = rig({ state, code: "TERM_SUBMIT_PARTIAL" });
       await after(WORKER_START_WAIT_MS);
       expect(cut.inbox(), state).toEqual([]);
+    }
+  });
+
+  it("준비 알림 뒤에 과제를 다시 넣으면 새 제출부터 시작을 본다 — 그래도 일하지 않으면 시작 확인 시간 뒤에 한 번", async () => {
+    const ready = async (): Promise<ReturnType<typeof rig>> => {
+      const r = rig({ state: "notSent", brief: "일", code: "TERM_SUBMIT_BLOCKED" });
+      r.to("blocked", "rest");
+      await after(WORKER_DONE_QUIET_MS);
+      expect(r.inbox()).toEqual(["start-ready"]);
+      return r;
+    };
+    const r = await ready();
+    expect(r.read()).toEqual(["start-ready"]);
+    r.redeliver();
+    await after(WORKER_START_WAIT_MS - 1);
+    expect(r.inbox()).toEqual([]);
+    await after(1);
+    expect(r.inbox()).toEqual(["start-unconfirmed"]);
+
+    const started = await ready();
+    started.redeliver();
+    expect(started.inbox(), "읽기 전에 다시 넣었으면 거둔다").toEqual([]);
+    started.to("working");
+    await after(WORKER_START_WAIT_MS);
+    expect(started.inbox()).toEqual([]);
+
+    const again = await ready();
+    again.read();
+    again.redeliver("notSent");
+    await after(WORKER_START_WAIT_MS);
+    expect(again.inbox(), "또 못 넣은 것은 그 답으로 안다").toEqual([]);
+    again.to("blocked", "rest");
+    await after(WORKER_DONE_QUIET_MS);
+    expect(again.inbox()).toEqual(["start-ready"]);
+  });
+
+  it("준비 알림을 기다리는 사이에 다시 넣었거나, 과제 앞에 사람이 시킨 차례가 있었어도 새 제출의 시작 확인 시간을 다 기다린다", async () => {
+    for (const before of [["blocked", "rest"], ["blocked", "rest", "working", "rest"]] as const) {
+      const r = rig({ state: "notSent", brief: "일", code: "TERM_SUBMIT_BLOCKED" });
+      r.to(...before);
+      await after(WORKER_DONE_QUIET_MS - 1);
+      r.redeliver();
+      await after(WORKER_START_WAIT_MS - 1);
+      expect(r.inbox(), before.join(" ")).toEqual([]);
+      await after(1);
+      expect(r.inbox(), before.join(" ")).toEqual(["start-unconfirmed"]);
     }
   });
 });

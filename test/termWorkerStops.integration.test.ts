@@ -151,12 +151,18 @@ describe.runIf(VERIFIED)("멈춘 작업자 — 시작", () => {
     expect(await call("lead", { op: "worker-dispatch", attemptId: gated.attemptId, version: gated.version })).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
   }, LONG * 2);
 
-  it("과제를 넣고 Enter 를 눌렀는데 시작하지 않으면 30초 뒤 한 번 알린다", async () => {
+  it("과제를 넣고 Enter 를 눌렀는데 시작하지 않으면 30초 뒤 한 번 알린다 — 준비 알림을 읽고 다시 넣은 과제도", async () => {
     const lead = await coordinator();
+    const again = await hire(lead, "again", "claude", "gate");
+    mode("again", "stuck");
+    await logged("again", "told start-ready");
+    expect(await readAll()).toMatchObject([{ from: again.instance, stop: "start-ready" }]);
+    expect(await call("lead", { op: "worker-dispatch", attemptId: again.attemptId, version: again.version })).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
     const stuck = await hire(lead, "stuck", "codex", "stuck");
     expect(stuck.dispatch).toEqual({ state: "submitted" });
-    for (let waited = 0; waited < 40 && log("stuck").length === 0; waited += 1) await sleep(1000);
+    for (let waited = 0; waited < 40 && (log("stuck").length === 0 || log("again").length === 1); waited += 1) await sleep(1000);
+    expect(log("again")).toEqual(["told start-ready", "told start-unconfirmed"]);
     expect(log("stuck")).toEqual(["told start-unconfirmed"]);
-    expect(await readAll()).toMatchObject([{ from: stuck.instance, stop: "start-unconfirmed" }]);
+    expect(await readAll()).toMatchObject([again, stuck].map(({ instance }) => ({ from: instance, stop: "start-unconfirmed" })));
   }, LONG * 2);
 });

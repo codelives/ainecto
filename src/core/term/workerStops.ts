@@ -41,9 +41,13 @@ export interface StopsHost {
 interface Watch {
   readonly attemptId: string;
   readonly main: TermSession;
+  /** 마지막으로 본 시도의 판본 — 과제 전달이 나아가면 오른다. */
+  version: number;
   /** 마지막으로 본 모양(상태 모름은 앞 모양을 바꾸지 않는다) · 모양이 바뀔 때마다 오르는 번호. */
   seen: TurnSight;
   turn: number;
+  /** 기다림을 버릴 때마다 오르는 번호 — 뒤를 확인하는 사이 올랐으면 그 판정은 버린다. */
+  round: number;
   /** 과제를 받은 뒤 일하는 것을 봤다. */
   worked: boolean;
   /** 과제를 못 넣었다(notSent)는 것을 본 때의 turn — 그 뒤에 모양이 바뀌어야 «이제 준비됨»이다. */
@@ -121,21 +125,43 @@ export class WorkerStops {
       watch = undefined;
     }
     if (!errand) return;
+    const { attemptId, version, dispatch } = errand.attempt;
     const seen = worker.turnSight();
     if (!watch) {
-      watch = { attemptId: errand.attempt.attemptId, main: errand.main, seen, turn: 0, worked: seen === "working", reported: -1, checking: false, again: false };
+      watch = { attemptId, main: errand.main, version, seen, turn: 0, round: 0, worked: seen === "working", reported: -1, checking: false, again: false };
       this.watches.set(worker, watch);
-    } else if (seen !== "unknown" && seen !== watch.seen) {
-      this.moved(worker, watch, errand, seen);
+    } else if (version !== watch.version) {
+      this.delivered(worker, watch, version);
     }
+    if (dispatch.state === "notSent") watch.refused ??= watch.turn;
+    if (seen !== "unknown" && seen !== watch.seen) this.moved(worker, watch, errand, seen);
     this.judge(worker, watch, errand);
   }
 
   /** 시도가 끝났거나 바뀌었다 — 기다림을 버리고, 아직 안 읽힌 알림은 거둔다. */
   private close(worker: TermSession, watch: Watch): void {
     this.watches.delete(worker);
-    clearTimeout(watch.timer);
+    this.drop(watch);
     if (watch.told) this.withdraw(worker, watch, watch.told);
+  }
+
+  /** 기다리던 판정을 버린다. */
+  private drop(watch: Watch): void {
+    watch.round += 1;
+    clearTimeout(watch.timer);
+    delete watch.timer;
+  }
+
+  /** 과제 전달이 나아갔다 — 못 넣었던 과제를 다시 넣는 것이면 준비 알림은 풀리고, 시작했는지는 새 제출부터 본다(그 앞의 차례는 이 과제의 것이 아니다). */
+  private delivered(worker: TermSession, watch: Watch, version: number): void {
+    watch.version = version;
+    if (watch.refused === undefined) return;
+    delete watch.refused;
+    watch.worked = watch.seen === "working";
+    this.drop(watch);
+    const { told } = watch;
+    delete watch.told;
+    if (told) this.withdraw(worker, watch, told);
   }
 
   /** 모양이 바뀌었다 — 앞 모양의 알림은 풀린다. 총괄이 이미 읽은 창만 닫혔다고 알린다. 같은 창에서 이어 기다리는 것(로그인 확인 → 권한)은 그대로다. */
@@ -143,8 +169,7 @@ export class WorkerStops {
     const { told } = watch;
     watch.seen = seen;
     watch.turn += 1;
-    clearTimeout(watch.timer);
-    delete watch.timer;
+    this.drop(watch);
     if (seen === "working") watch.worked = true;
     if (!told || (told.stop === "needs-input" && prompting(seen))) return;
     delete watch.told;
@@ -159,8 +184,6 @@ export class WorkerStops {
   }
 
   private judge(worker: TermSession, watch: Watch, errand: Errand): void {
-    if (errand.attempt.dispatch.state !== "notSent") delete watch.refused;
-    else watch.refused ??= watch.turn;
     if (watch.checking) {
       watch.again = true;
       return;
@@ -183,9 +206,9 @@ export class WorkerStops {
 
   /** 기다린 뒤에도 그대로인가 — 바깥을 읽는 동안 다시 움직였으면 물러난다. 마지막 판정과 알림은 한 동기 구간이다. */
   private async confirm(worker: TermSession, watch: Watch): Promise<void> {
-    const { turn } = watch;
+    const { round } = watch;
     const now = (): { errand: Errand; stop: WorkerStop } | undefined => {
-      const errand = this.watches.get(worker) === watch && watch.turn === turn ? this.host.errand(worker) : undefined;
+      const errand = this.watches.get(worker) === watch && watch.round === round ? this.host.errand(worker) : undefined;
       const next = errand && errand.attempt.attemptId === watch.attemptId ? stopOf(watch, errand.attempt.dispatch.state) : undefined;
       return errand && next && { errand, stop: next.stop };
     };
