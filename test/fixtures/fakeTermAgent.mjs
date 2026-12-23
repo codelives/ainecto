@@ -187,9 +187,28 @@ setInterval(() => {
 process.stdin.setRawMode(true);
 process.stdout.write("\x1b[?2004h");
 process.stdout.on("resize", draw);
+process.stdin.setEncoding("utf8");
+/** 붙여넣기 안인가 — 덩어리를 넘어 이어질 수 있다. */
+let pasting = false;
+/**
+ * 받은 덩어리를 입력 하나씩으로 — 붙여넣기 밖의 Enter 와 홀로 온 Esc 에서 끊는다. ★PTY 는 쓰기의 경계를 지키지 않는다: 도구가 늦게 읽으면 따로 쓴 «안내의 Enter»와
+ * «그 뒤에 친 글»이 한 덩어리로 온다. 덩어리째 보면 그 Enter 가 글 속의 줄바꿈이 돼 친 명령이 깨진다.
+ */
 process.stdin.on("data", (chunk) => {
-  const text = chunk.toString("utf8");
-  appendFileSync(file("in"), text);
+  appendFileSync(file("in"), chunk);
+  let part = "";
+  for (const token of chunk.match(/\x1b\[20[01]~|\x1b(?!\[)|[^\x1b\r]+|[\s\S]/g) ?? []) {
+    if (token === "\x1b[200~") pasting = true;
+    if (token === "\x1b[201~") pasting = false;
+    const escape = token === "\x1b" && !pasting;
+    if (escape && part !== "") take(part), part = "";
+    part += token;
+    if (escape || (token === "\r" && !pasting)) take(part, !escape), part = "";
+  }
+  if (part !== "") take(part);
+});
+/** 입력 하나 — submit 이면 끝의 Enter 로 낸다. */
+function take(text, submit = false) {
   if (text === "\x1b" && turn) {
     if (has("deaf")) return;
     clearInterval(turn.timer);
@@ -204,11 +223,10 @@ process.stdin.on("data", (chunk) => {
     if (!has("quiet")) draw();
     return;
   }
-  const submit = text.endsWith("\r");
   if (submit) cards = 0;
   if (text.includes("\x1b[200~")) pasted = true;
   const before = typed;
-  for (const char of text.replace(/\x1b\[20[01]~/g, "").replace(/\r$/, "")) {
+  for (const char of text.replace(/\x1b\[20[01]~/g, "").slice(0, submit ? -1 : undefined)) {
     typed = char === "\x15" ? "" : char === "\x7f" ? typed.slice(0, -1) : typed + char;
   }
   if (typed === "" && !submit) pasted = false;
@@ -259,7 +277,7 @@ process.stdin.on("data", (chunk) => {
   }
   // 도는 차례 안에서 돌린 명령이면 차례는 그대로 이어진다.
   if (!turn) report("idle");
-});
+}
 news();
 draw();
 if (has("asking")) askUntilGone("asking");

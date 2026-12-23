@@ -143,10 +143,12 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
     const first = fake.notifyWeb();
     const firstNotice = await noticed("lead");
 
-    fake.mailError = { status: 404, code: "WORKSPACE_NOT_FOUND" };
+    fake.mailError = { status: 404, code: "WORKSPACE_NOT_FOUND", when: (body) => (body.workspaceUuids as string[] | undefined)?.includes(PROJECT) === true };
     expect(await json("term", "notify", "on", "lead", "--workspace", PROJECT)).toMatchObject({ error: { code: "TERM_NOTIFY_REFUSED", message: expect.stringContaining("Nothing was changed") } });
-    fake.mailError = undefined;
+    // 새 조건이 거절되는 동안에도 앞 구독은 되살아나 자기 조건으로 다시 읽는다 — 그 읽기가 끝난 뒤에도 듣고 있다.
+    await until(() => JSON.stringify(lastMail().workspaceUuids) === JSON.stringify([WORKSPACE]), "the earlier filter reads again");
     expect(await notify("ls")).toMatchObject({ subscriptions: [{ notify: { state: "on", filter: { agent: AGENT } } }] });
+    fake.mailError = undefined;
 
     // 읽지 않은 우편은 바꿔도 남고, 앞에서 받은 것은 다시 오지 않는다.
     expect(await notify("on", "lead", "--all", "--agent", "all")).toMatchObject({ dropped: 0, notify: { state: "on", filter: { agent: "all" } } });

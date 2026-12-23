@@ -135,14 +135,15 @@ export function ownResidents(table: string, roots: readonly string[], self: numb
   });
 }
 
-export async function until(check: () => boolean | Promise<boolean>, what: string, limitMs = 10_000): Promise<void> {
+/** detail = 끝내 안 됐을 때 오류에 덧붙일 그 순간의 사실. */
+export async function until(check: () => boolean | Promise<boolean>, what: string, limitMs = 10_000, detail?: () => string): Promise<void> {
   for (let attempt = 0; attempt < limitMs / 50; attempt += 1) {
     if (await check()) {
       return;
     }
     await sleep(50);
   }
-  throw new Error(`timed out waiting for: ${what}`);
+  throw new Error(`timed out waiting for: ${what}${detail ? ` — ${detail()}` : ""}`);
 }
 
 export function sleep(ms: number): Promise<void> {
@@ -320,6 +321,8 @@ export const agentFile = (session: string, suffix: string): string => join(rig.h
 /** 가짜 도구의 변형(fakeTermAgent 머리말의 낱말들)을 바꾼다 — 도는 중에도. */
 export const mode = (session: string, words: string): void => replaceFile(agentFile(session, "mode"), words);
 export const typed = (session: string): string => (existsSync(agentFile(session, "in")) ? readFileSync(agentFile(session, "in"), "utf8") : "");
+/** 그 세션의 도구가 마지막에 받은 바이트 — 친 명령의 답이 오지 않았을 때 무엇이 어떤 순서로 닿았는지 오류만 보고 안다. */
+const lastTyped = (session: string) => (): string => `${session} received …${JSON.stringify(typed(session).slice(-600))}`;
 /** 받은 바이트 중 붙여넣기(+ 바로 뒤 Enter) 덩어리만 — 그 세션이 스스로 친 명령 줄은 뺀다. */
 export const pastes = (session: string): string[] => typed(session).match(/\x1b\[200~[\s\S]*?\x1b\[201~\r?/g) ?? [];
 
@@ -329,7 +332,7 @@ export async function call(session: string, body: object, limitMs?: number): Pro
   const out = join(rig.home, `call-${counter}.json`);
   await ok("term", "send", session, "--", callLine(out, body));
   await ok("term", "key", session, "Enter");
-  await until(() => existsSync(out), `${JSON.stringify(body).slice(0, 60)} in ${session}`, limitMs);
+  await until(() => existsSync(out), `${JSON.stringify(body).slice(0, 60)} in ${session}`, limitMs, lastTyped(session));
   return JSON.parse(readFileSync(out, "utf8")) as Reply;
 }
 
@@ -338,7 +341,7 @@ export async function noticed(session: string, nth = 1): Promise<string> {
   const ids = (): string[] => [...typed(session)
     .matchAll(/\x1b\[200~\[Mail\] \d+ messages(?:\. Run mail_exchange take ([0-9a-f-]{36})| \(notice ([0-9a-f-]{36})\)\. Run ainecto term mail check)\x1b\[201~\r/g)]
     .map((found) => (found[1] ?? found[2])!);
-  await until(() => ids().length >= nth, `mail notice ${nth} in ${session}`);
+  await until(() => ids().length >= nth, `mail notice ${nth} in ${session}`, undefined, lastTyped(session));
   expect(ids()).toHaveLength(nth);
   return ids().at(-1)!;
 }
@@ -369,7 +372,7 @@ export async function tool(session: string, args: object, own = false): Promise<
     await ok("term", "send", session, "--", `@mcp ${out} ${out}.args`);
     await ok("term", "key", session, "Enter");
   }
-  await until(() => existsSync(out), `${JSON.stringify(args).slice(0, 60)} tool in ${session}`);
+  await until(() => existsSync(out), `${JSON.stringify(args).slice(0, 60)} tool in ${session}`, undefined, lastTyped(session));
   const { isError, content } = JSON.parse(readFileSync(out, "utf8")) as { isError?: boolean; content: [{ text: string }] };
   return isError ? content[0].text : JSON.parse(content[0].text);
 }
@@ -402,7 +405,7 @@ export async function inside(session: string, argv: string[], stdin?: string, en
   await ok("term", "send", session, "--", `${line} < ${quote(file("in"))} > ${quote(file("out"))} 2> ${quote(file("err"))}; echo $? > ${quote(file("code.tmp"))}; `
     + `mv ${quote(file("code.tmp"))} ${quote(file("code"))}`);
   await ok("term", "key", session, "Enter");
-  await until(() => existsSync(file("code")), `${argv.slice(0, 3).join(" ")} in ${session}`, limitMs);
+  await until(() => existsSync(file("code")), `${argv.slice(0, 3).join(" ")} in ${session}`, limitMs, lastTyped(session));
   const parse = (text: string): unknown => (text.trim() === "" ? undefined : JSON.parse(text));
   return { code: Number(readFileSync(file("code"), "utf8").trim()), out: parse(readFileSync(file("out"), "utf8")), err: parse(readFileSync(file("err"), "utf8")) };
 }

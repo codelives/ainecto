@@ -76,8 +76,8 @@ export class FakeRemoteServer {
   hangPolls = 0;
   /** 웹 알림함(term 우편함 06) — /mail 이 커서(= 읽은 seq 의 글자) 다음부터 준다. 넣는 곳은 {@link notifyWeb}. */
   readonly inbox: Array<Record<string, unknown> & { seq: string }> = [];
-  /** 있으면 /mail 을 이 오류로 거절한다. */
-  mailError: { status: number; code: string } | undefined;
+  /** 있으면 /mail 을 이 오류로 거절한다 — when 이 있으면 그 요청만. 진짜 서버는 못 보는 곳을 적은 요청만 거절한다: 모두 거절하면 되살아난 앞 구독까지 멈춘다. */
+  mailError: { status: number; code: string; when?: (body: Record<string, unknown>) => boolean } | undefined;
   /** 시작 답에 싣는 이름(uuid → 이름). */
   names: Record<string, string> = {};
   private listens = false;
@@ -269,7 +269,7 @@ export class FakeRemoteServer {
         return;
       }
       case "mail": {
-        if (this.mailError) {
+        if (this.mailError && (this.mailError.when?.(body) ?? true)) {
           reply(this.mailError.status, { code: this.mailError.code, message: "refused" });
           return;
         }
