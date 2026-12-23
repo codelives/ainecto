@@ -4,7 +4,7 @@ import { cp, lstat, mkdir, readdir, readFile, readlink, realpath, rmdir, stat, w
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isNodeError, PRIVATE_DIR_MODE } from "../fs/privateFiles";
 import { AGENT_STOP_WAIT_MS } from "../agent/limits";
-import { killTree, processesInFolder, spawnCapture, spawnPiped } from "../os/launch";
+import { detachJunctions, killTree, processesInFolder, spawnCapture, spawnPiped } from "../os/launch";
 import { errorMessage, TermError } from "./errors";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 import type { ListedSession } from "./protocol";
@@ -320,13 +320,18 @@ async function whatRemains(folder: string, { marker, common }: { marker: Marker;
 /** 등록된 폴더 하나를 지운다(강제 없음) — 함께 사라질 것이 있거나 확인할 수 없거나 git 이 거절하면 아무것도 지우지 않고 던진다. 답 = {@link whatRemains} 의 tip. */
 async function removeFolder(folder: string, ours: { marker: Marker; common: string }, sessions: readonly ListedSession[], undoing = false): Promise<string | undefined> {
   const again = `When that is settled, run: ainecto term worktree rm "${folder}"`;
-  const { left, tip } = await whatRemains(folder, ours, sessions, undoing).catch((error: unknown) => {
+  const unchecked = (error: unknown): never => {
     throw kept(`${folder} could not be checked: ${errorMessage(error)}.`, again);
-  });
+  };
+  const { left, tip } = await whatRemains(folder, ours, sessions, undoing).catch(unchecked);
   if (left.length > 0) throw kept(`${folder} is still needed: ${left.join("; ")}.`, again);
+  const rejoin = await gitOut(folder, ["ls-files", "-z"]).then((files) => detachJunctions(folder, new Set(files.split("\0")))).catch(unchecked);
   // 강제하지 않는다 — 그 사이 생긴 변경·잠긴 worktree·하위 모듈은 git 이 거절한다. 추적 안 된 파일을 안 보게 해 둔 저장소에서도.
   const removed = await git(ours.common, ["-c", "status.showUntrackedFiles=all", "worktree", "remove", folder]);
-  if (removed.code !== 0) throw new TermError("TERM_WORKTREE_KEPT", `git did not remove ${folder}: ${ends(removed.err)}. ${again}`);
+  if (removed.code !== 0) {
+    const lost = await rejoin();
+    throw new TermError("TERM_WORKTREE_KEPT", `git did not remove ${folder}: ${ends(removed.err)}.${lost.length > 0 ? ` ${lost.length} link(s) in it could not be put back, such as ${lost[0]}.` : ""} ${again}`);
+  }
   return tip;
 }
 

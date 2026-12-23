@@ -7,10 +7,10 @@ import {
   type StdioOptions,
 } from "node:child_process";
 import { statSync } from "node:fs";
-import { readdir, readFile, readlink, rename } from "node:fs/promises";
+import { readdir, readFile, readlink, rename, stat, symlink, unlink } from "node:fs/promises";
 import type { Socket } from "node:net";
 import { userInfo } from "node:os";
-import { posix, win32 } from "node:path";
+import { join, posix, relative, sep, win32 } from "node:path";
 import type { Readable } from "node:stream";
 import { isNodeError } from "../fs/privateFiles";
 
@@ -453,6 +453,43 @@ export async function processesInFolder(folder: string, timeoutMs: number, platf
           : { ok: true, users: parseLsofCwds(String(stdout)).filter((row) => inside(row.cwd)).map((row) => `${row.name} (pid ${row.pid})`) });
       });
   });
+}
+
+/**
+ * Windows 에서 폴더를 통째로 지우기 직전에 그 안의 정션을 떼어 낸다 — 가리키는 곳은 건드리지 않는다(term/workerWorktree). pnpm 은 node_modules 를 정션으로 잇는다.
+ * git 은 정션을 링크가 아니라 폴더로 본다: Git for Windows 2.53 까지의 `worktree remove` 는 따라 들어가 ★바깥의 파일을 지우고, 2.54 부터는 건너뛰어 폴더를 남긴 채
+ * 성공으로 끝난다(dir.c 의 remove_dir_recurse, 2026-12-23 원문 확인).
+ * tracked = git 이 추적하는 경로(`/` 로 나눈 상대 경로) — 떼면 «지운 변경»이 되고, 진짜 심볼릭 링크라 git 이 링크로 지운다.
+ * 답 = 폴더를 지우지 못했을 때 다시 잇기(잇지 못한 경로들). 읽지 못하는 링크가 있으면 아무것도 떼지 않고 던진다.
+ */
+export async function detachJunctions(folder: string, tracked: ReadonlySet<string>, platform: NodeJS.Platform = process.platform): Promise<() => Promise<string[]>> {
+  const found: { path: string; target: string }[] = [];
+  const walk = async (at: string): Promise<void> => {
+    for (const entry of await readdir(at, { withFileTypes: true })) {
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) await walk(path);
+      else if (entry.isSymbolicLink() && !tracked.has(relative(folder, path).split(sep).join("/")) && !(await stat(path).then((info) => info.isFile(), () => false))) {
+        found.push({ path, target: await readlink(path) });
+      }
+    }
+  };
+  if (platform === "win32") await walk(folder);
+  const cut: typeof found = [];
+  const rejoin = async (): Promise<string[]> => {
+    const lost: string[] = [];
+    for (const { path, target } of cut) await symlink(target, path, "junction").catch(() => lost.push(path));
+    return lost;
+  };
+  try {
+    for (const link of found) {
+      await unlink(link.path);
+      cut.push(link);
+    }
+  } catch (error) {
+    await rejoin();
+    throw error;
+  }
+  return rejoin;
 }
 
 /** 터미널 관점의 프로세스 한 줄 — 프로세스 그룹·그 터미널의 전경 그룹(tpgid)·생성 시점·실행 파일. 명령행 인자는 읽지 않는다. */
