@@ -335,6 +335,8 @@ export class Mailbox {
   private readonly notices = new Map<string, { refs: MailRef[]; state: NoticeState; last?: string; recalled?: true }>();
   /** 마지막으로 다 처리한 안내 — 뒤따르는 take 에 done 으로 답한다. */
   private finishedNotice: string | undefined;
+  /** 시도 → 그 시도의 글 중 이 세션에 본문이 닿은 수({@link give}). */
+  private readonly heardCounts = new Map<string, number>();
   /** 아직 보류(deferred)인 결과의 처리 표시 — 승격 때 항목으로 옮긴다. */
   private readonly early = new Map<string, Marks>();
 
@@ -604,9 +606,16 @@ export class Mailbox {
     }
   }
 
-  /** 본문을 이 세션에 준다(check · take · 웹의 넣기) — 그 뒤로는 거둘 수 없다. */
+  /** 본문을 이 세션에 준다(check · take · 웹의 넣기) — 그 뒤로는 거둘 수 없고, 한 건을 한 번만 센다({@link heard}). */
   private give(mail: Mail): void {
+    if (mail.given) return;
     mail.given = true;
+    if (mail.attemptId !== undefined) this.heardCounts.set(mail.attemptId, this.heard(mail.attemptId) + 1);
+  }
+
+  /** 그 시도의 글을 이 세션이 몇 건 받아 보았나(workerStops) — 저장했거나 안내만 들어간 글은 세지 않는다. */
+  heard(attemptId: string): number {
+    return this.heardCounts.get(attemptId) ?? 0;
   }
 
   /** 가장 오래된 한 건 — 소비하지 않는다. 먼저 본 건은 자동 안내에서 빼고(수동), 자동 안내가 아직 넣는 중이면 상태만 준다. */
@@ -837,6 +846,7 @@ export class Mailbox {
     this.closedDecisions = [];
     this.notices.clear();
     this.early.clear();
+    this.heardCounts.clear();
     this.finishedNotice = undefined;
   }
 }

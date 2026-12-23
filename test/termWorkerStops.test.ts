@@ -28,7 +28,7 @@ function rig(dispatch: Errand["attempt"]["dispatch"] = { state: "submitted" }) {
   };
   const attempt = { taskId: randomUUID(), attemptId: randomUUID(), parentInstance: main.instance, workerInstance: worker.instance, tool: "codex", version: 3, stage: "running",
     dispatch } as Errand["attempt"];
-  const box: { errand: Errand | undefined } = { errand: { attempt, main: real(main) } };
+  const box: { errand: Errand | undefined } = { errand: { attempt, main: real(main), heard: 0 } };
   const stops: WorkerStops = new WorkerStops({
     errand: () => box.errand,
     due: () => state.due,
@@ -48,6 +48,8 @@ function rig(dispatch: Errand["attempt"]["dispatch"] = { state: "submitted" }) {
   const set = (change: Partial<Errand["attempt"]>): void => {
     box.errand = { ...box.errand!, attempt: { ...box.errand!.attempt, ...change } as Errand["attempt"] };
   };
+  /** 작업자가 총괄의 글을 하나 더 받아 본다. */
+  const hear = (): void => void (box.errand = { ...box.errand!, heard: box.errand!.heard + 1 });
   /** 총괄이 과제를 다시 넣는다(mail dispatch) — 전이마다 판본이 오르고, 장부는 끝에 한 번 알린다. */
   const redeliver = (state: "submitted" | "notSent" = "submitted"): void => {
     set({ version: box.errand!.attempt.version + 3, dispatch: state === "submitted" ? { state } : { state, brief: "일", code: "TERM_SUBMIT_CHANGED" } });
@@ -65,7 +67,7 @@ function rig(dispatch: Errand["attempt"]["dispatch"] = { state: "submitted" }) {
     }
   };
   look();
-  return { stops, state, box, main, mailbox, notes, to, set, redeliver, look, inbox, read };
+  return { stops, state, box, main, mailbox, notes, to, set, hear, redeliver, look, inbox, read };
 }
 
 const after = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms);
@@ -94,7 +96,7 @@ describe("보고 없이 차례를 끝낸 작업자", () => {
       data: { body: expect.stringContaining("The worker audit ended its turn without sending a result or a question") } });
   });
 
-  it("다시 일하면 안 읽힌 알림은 거두고 다음 멈춤을 새로 알린다 · 읽힌 알림 뒤에는 총괄이 새로 보낸 글이 있어야 또 알린다", async () => {
+  it("다시 일하면 안 읽힌 알림은 거두고 다음 멈춤을 새로 알린다 · 읽힌 알림 뒤에는 작업자가 총괄의 새 글을 받아 봐야 또 알린다", async () => {
     const r = rig();
     r.to("working", "rest");
     await after(WORKER_DONE_QUIET_MS);
@@ -107,7 +109,7 @@ describe("보고 없이 차례를 끝낸 작업자", () => {
     r.to("working", "rest");
     await after(WORKER_DONE_QUIET_MS);
     expect(r.inbox(), "사람이 시킨 차례").toEqual([]);
-    r.set({ talk: { sent: 1 } });
+    r.hear();
     r.to("working", "rest");
     await after(WORKER_DONE_QUIET_MS);
     expect(r.inbox()).toEqual(["finished"]);
@@ -116,7 +118,7 @@ describe("보고 없이 차례를 끝낸 작업자", () => {
 
   it("답을 기다리는 질문 · 곧 들어갈 우편 · 뒤에서 도는 일이 있으면 알리지 않고, 풀린 뒤의 변화에서 알린다", async () => {
     for (const [why, block, free] of [
-      ["question", (r: ReturnType<typeof rig>) => r.set({ talk: { sent: 0, asked: randomUUID() } }), (r: ReturnType<typeof rig>) => r.set({ talk: { sent: 0 } })],
+      ["question", (r: ReturnType<typeof rig>) => r.set({ asked: randomUUID() }), (r: ReturnType<typeof rig>) => r.set({ asked: undefined })],
       ["mail", (r: ReturnType<typeof rig>) => { r.state.due = true; }, (r: ReturnType<typeof rig>) => { r.state.due = false; }],
       ["background", (r: ReturnType<typeof rig>) => { r.state.background = true; }, (r: ReturnType<typeof rig>) => { r.state.background = false; }],
     ] as const) {
@@ -196,7 +198,7 @@ describe("보고 없이 차례를 끝낸 작업자", () => {
 
   it("뒤에서 도는 일을 확인하는 사이 다시 일하거나, 결과를 내거나, 질문하면 알리지 않는다", async () => {
     for (const change of [(r: ReturnType<typeof rig>) => r.to("working"), (r: ReturnType<typeof rig>) => { r.box.errand = undefined; },
-      (r: ReturnType<typeof rig>) => r.set({ talk: { sent: 0, asked: randomUUID() } })]) {
+      (r: ReturnType<typeof rig>) => r.set({ asked: randomUUID() })]) {
       const r = rig();
       r.state.probe = () => change(r);
       r.to("working", "rest");

@@ -20,13 +20,14 @@ import type { Attempt } from "./workerAttempt";
  */
 export type WorkerStop = "finished" | "errored" | "usage-limit" | "needs-input" | "prompt-closed" | "start-unconfirmed" | "start-ready";
 
-/** 지켜볼 작업자의 지금 일 — 실행 중인 시도와 살아 있는 총괄. */
+/** 지켜볼 작업자의 지금 일 — 실행 중인 시도와 살아 있는 총괄 · 작업자가 그 시도에서 받아 본 총괄의 글 수(Mailbox.heard). */
 export interface Errand {
   attempt: Extract<Attempt, { stage: "running" }>;
   main: TermSession;
+  heard: number;
 }
 
-/** 다 되었는데도 알리지 않은 까닭 — question: 답을 기다리는 질문이 있음 · mail: 깨우는 일을 우편이 맡고 있음 · background: 뒤에서 도는 일이 있음 · repeated: 이미 알렸고 새로 보낸 글이 없음 · full: 총괄 우편함이 참. */
+/** 다 되었는데도 알리지 않은 까닭 — question: 답을 기다리는 질문이 있음 · mail: 깨우는 일을 우편이 맡고 있음 · background: 뒤에서 도는 일이 있음 · repeated: 이미 알렸고 그 뒤 새로 받아 본 글이 없음 · full: 총괄 우편함이 참. */
 export type StopHold = "question" | "mail" | "background" | "repeated" | "full";
 
 export interface StopsHost {
@@ -55,7 +56,10 @@ interface Watch {
   refused?: number;
   /** 아직 풀리지 않은 알림. before = 거두면 되돌릴 {@link reported}. */
   told?: { stop: WorkerStop; mailId: string; before: number };
-  /** 차례 끝을 마지막으로 알렸을 때까지 총괄이 보낸 글의 수 — 그 뒤 새로 보낸 것이 없으면 다시 알리지 않는다. */
+  /**
+   * 차례 끝을 마지막으로 알렸을 때까지 작업자가 받아 본 총괄의 글 수 — 그 뒤 새로 받아 본 것이 없으면 다시 알리지 않는다(오르카 reportedMailCount).
+   * 저장했거나 안내만 들어간 글은 그것을 읽을 다음 차례의 몫이다.
+   */
   reported: number;
   timer?: NodeJS.Timeout;
   /** 뒤에서 도는 일로 보류했다 — 그 일이 아무 변화 없이 끝날 수 있어 다시 볼 때. */
@@ -234,13 +238,13 @@ export class WorkerStops {
   }
 
   /**
-   * 멈춘 것이 아니라 기다리는 것인가 — 우편이 깨울 것이거나, 차례 끝이면 답을 기다리는 질문이 있거나 이미 알린 뒤 새로 보낸 글이 없다.
+   * 멈춘 것이 아니라 기다리는 것인가 — 우편이 깨울 것이거나, 차례 끝이면 답을 기다리는 질문이 있거나 이미 알린 뒤 새로 받아 본 글이 없다.
    * 오류로 멈춘 앱에는 우편 안내를 넣지 않으므로(TermSession.noticeOpen) 우편이 있어도 알린다.
    */
-  private holding(worker: TermSession, watch: Watch, { attempt }: Errand, stop: WorkerStop): StopHold | undefined {
+  private holding(worker: TermSession, watch: Watch, { attempt, heard }: Errand, stop: WorkerStop): StopHold | undefined {
     if (stop === "finished") {
-      if (attempt.talk?.asked !== undefined) return "question";
-      if ((attempt.talk?.sent ?? 0) <= watch.reported) return "repeated";
+      if (attempt.asked !== undefined) return "question";
+      if (heard <= watch.reported) return "repeated";
     }
     return (stop === "finished" || stop === "start-unconfirmed") && this.host.due(worker) ? "mail" : undefined;
   }
@@ -252,13 +256,13 @@ export class WorkerStops {
     this.host.noted(worker, { stop, state: "held", why });
   }
 
-  private tell(worker: TermSession, watch: Watch, { attempt, main }: Errand, stop: WorkerStop): void {
+  private tell(worker: TermSession, watch: Watch, { attempt, main, heard }: Errand, stop: WorkerStop): void {
     const { taskId, attemptId } = attempt;
     const mailId = this.write(() => main.mailbox.deliverStop({ from: worker.instance, taskId, attemptId }, stop, stopText(stop, worker.name, attempt)));
     // 자리가 없다 — 이 작업자의 다음 변화에서 다시 본다.
     if (mailId === undefined) return this.hold(worker, watch, stop, "full");
     if (stop !== "prompt-closed") watch.told = { stop, mailId, before: watch.reported };
-    if (stop === "finished" || stop === "usage-limit") watch.reported = attempt.talk?.sent ?? 0;
+    if (stop === "finished" || stop === "usage-limit") watch.reported = heard;
     this.host.noted(worker, { stop, state: "told" });
   }
 
@@ -279,7 +283,7 @@ function stopText(stop: WorkerStop, name: string, { attemptId, version }: Errand
   switch (stop) {
     case "finished":
       return `The worker ${name} ended its turn without sending a result or a question, and nothing was seen that would wake it. The task is still open. ${look}. ${next} `
-        + "You are not told again until you send it something new.";
+        + "You are not told again until it has read something new from you.";
     case "errored":
       return `The worker ${name} stopped on an error without sending a result. The task is still open. ${look}. ${next}`;
     case "usage-limit":

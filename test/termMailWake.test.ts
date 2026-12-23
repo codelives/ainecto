@@ -727,6 +727,31 @@ describe("멈춘 작업자 알림 — 진짜 장부·우편함·깨우기와", (
       }
     }
   });
+
+  it("작업자가 받아 본 글로 센다 — 저장했거나 안내만 들어간 지시로는 다시 알리지 않고, 그 지시를 읽은 차례가 말없이 끝나면 알린다", async () => {
+    const { r, a, readAll } = await start();
+    const finished = [expect.stringContaining("ended its turn without sending a result")];
+    a.worker.to("working", "rest");
+    await after(WORKER_DONE_QUIET_MS + 10);
+    expect(readAll()).toEqual(finished);
+
+    a.worker.to("working");
+    await r.letter(r.main, a.worker, a.attemptId, "report", "다음 지시");
+    await after(10);
+    expect(a.worker.mailbox.noticeViews()).toMatchObject([{ state: "submitted", mails: [{ taken: false }] }]);
+    a.worker.to("rest");
+    await after(WORKER_DONE_QUIET_MS * 2);
+    expect(readAll(), "아직 안 읽었다").toEqual([]);
+
+    a.worker.to("working");
+    expect(r.drain(a.worker, a.worker.pasted[0]!)).toEqual(["다음 지시"]);
+    a.worker.to("rest");
+    await after(WORKER_DONE_QUIET_MS + 10);
+    expect(readAll(), "읽은 차례가 끝났다").toEqual(finished);
+    a.worker.to("working", "rest");
+    await after(WORKER_DONE_QUIET_MS + 10);
+    expect(readAll(), "새로 읽은 것이 없다").toEqual([]);
+  });
 });
 
 describe("끼어들기 — 도는 차례를 멈추고 다음 입력으로", () => {
