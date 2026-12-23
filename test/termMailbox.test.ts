@@ -565,6 +565,52 @@ describe("우편함 — 자동 안내의 선점과 수령(총괄 자동 수신 A
     expect(worker.candidates()).toMatchObject([{ kind: "report", source: "owner", replyTo: decision, attemptId: attempt.attemptId }]);
   });
 
+  it("받아 본 수 — 저장·선점·안내 제출로는 세지 않고, check(agy)·take·웹의 넣기로 본문이 닿으면 한 건을 한 번만 · 시도마다 따로", () => {
+    const [worker, main] = [box(), box()];
+    const heard = (): number => worker.heard(attempt.attemptId);
+    for (const [index, body] of ["하나", "둘", "셋"].entries()) main.send(worker, letter(worker, index + 1, body, { attempt }));
+    const first = worker.check();
+    if (!("receipt" in first)) throw new Error("expected mail");
+    worker.check();
+    expect(heard(), "같은 건을 두 번 봐도 하나").toBe(1);
+    worker.ack(first.receipt);
+    const id = claimed(worker);
+    worker.markNotice(id, "submitted");
+    expect(heard(), "안내만 들어갔다").toBe(1);
+    const second = worker.take(id);
+    if (second.status !== "mail") throw new Error("expected mail");
+    worker.check();
+    expect(heard()).toBe(2);
+    worker.ack(second.mail.receipt);
+    worker.releaseNotice(id);
+    const web = worker.claim(worker.status().revision, "web");
+    if (!web.ok) throw new Error("expected claim");
+    expect(heard(), "쓰기 전").toBe(2);
+    worker.markWritten(web.mailId, "web");
+    worker.finish(web.mailId, "web", "submitted");
+    worker.check();
+    expect(heard()).toBe(3);
+    main.send(worker, letter(worker, 4, "다음 시도", { attempt: { ...attempt, attemptId: randomUUID() } }));
+    expect(heard()).toBe(3);
+  });
+
+  it("멈춤 알림은 본문이 닿기 전까지만 거둔다 — check 로 읽었거나 웹이 쓰기에 들어섰으면 남고, 웹이 쥐기만 했으면 거두고 쓰지 않는다", () => {
+    const stopped = (): { main: Mailbox; mailId: string } => {
+      const main = box();
+      return { main, mailId: main.deliverStop({ from: randomUUID(), ...attempt }, "needs-input", "창")! };
+    };
+    const read = stopped();
+    read.main.check();
+    expect(read.main.withdraw(read.mailId)).toBe(false);
+    for (const written of [false, true]) {
+      const { main, mailId } = stopped();
+      expect(main.claim(main.status().revision, "web")).toMatchObject({ ok: true, mailId });
+      if (written) main.markWritten(mailId, "web");
+      expect(main.withdraw(mailId), String(written)).toBe(!written);
+      expect(main.holds(mailId, "web"), String(written)).toBe(written);
+    }
+  });
+
   /** 보류 결과를 쥔 시도 기록 대역 — 상태만 갖고 판을 올린다(WorkerDesk.resultSource 와 같은 계약). */
   const saturated = (): { main: Mailbox; worker: Mailbox; refs: Array<{ notice: Notice; ref: ResultRef; version: number }> } => {
     const [main, worker] = [box(), box()];
