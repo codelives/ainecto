@@ -13,6 +13,7 @@ import { AutoClose } from "../src/core/term/autoClose";
 import { heldStep, mailPointer, type NoticeHold } from "../src/core/term/mailPointer";
 import { foregroundProcesses, type ForegroundProbe, type TtyProcess } from "../src/core/os/launch";
 import { TermSession, type AgentInputHold, type SessionSink, type SessionSpec } from "../src/core/term/session";
+import { replaceFile } from "./support/replaceFile";
 import { AUTO_MODE, PROBED, claudeIdle, paint } from "./fixtures/fullScreenPrompts";
 import { askShot } from "./fixtures/askPrompts";
 import { compute, type ComputeView } from "../src/core/term/compute";
@@ -907,7 +908,7 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
   /** 입력칸을 그리는 가짜 도구 하나. mode = 변형(fakeTermAgent 머리말), tool = 세션이 띄웠다고 적힌 도구. got = 받은 바이트. */
   async function boxRig(name: string, mode = "", tool = "claude", args: readonly string[] = [], mail?: SessionSpec["mail"], cards = 0) {
     const home = await mkdtemp(join(await realpath(tmpdir()), `term-notice-${name}-`));
-    const setMode = (value: string): Promise<void> => writeFile(join(home, `agent-${name}.mode`), value);
+    const setMode = async (value: string): Promise<void> => replaceFile(join(home, `agent-${name}.mode`), value);
     await setMode(mode);
     if (cards > 0) await writeFile(join(home, `agent-${name}.cards`), String(cards));
     const session = await TermSession.start({ name, cwd: home, command: [tool], launch: [process.execPath, AGENT, ...args], env: { ...ENV, HOME: home },

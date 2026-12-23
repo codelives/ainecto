@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import headless from "@xterm/headless";
@@ -9,6 +9,7 @@ import * as nodePty from "node-pty";
 import { openTermClient, termRequest, termRequestAfterCaps } from "../src/core/term/client";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "../src/core/term/limits";
 import { termPaths } from "../src/core/term/paths";
+import { replaceFile } from "./support/replaceFile";
 
 /**
  * `ainecto term` 실물 시험의 공용 틀 — 진짜 CLI 프로세스·진짜 데몬·진짜 PTY. 가짜·호출 횟수 세기 없음.
@@ -316,6 +317,8 @@ export const callLine = (out: string, body: object): string => {
   return [process.execPath, "--import", TSX, `--conditions=${rig.marker}`, CALL, out, `${out}.body`].map(quote).join(" ");
 };
 export const agentFile = (session: string, suffix: string): string => join(rig.home, `agent-${session}.${suffix}`);
+/** 가짜 도구의 변형(fakeTermAgent 머리말의 낱말들)을 바꾼다 — 도는 중에도. */
+export const mode = (session: string, words: string): void => replaceFile(agentFile(session, "mode"), words);
 export const typed = (session: string): string => (existsSync(agentFile(session, "in")) ? readFileSync(agentFile(session, "in"), "utf8") : "");
 /** 받은 바이트 중 붙여넣기(+ 바로 뒤 Enter) 덩어리만 — 그 세션이 스스로 친 명령 줄은 뺀다. */
 export const pastes = (session: string): string[] => typed(session).match(/\x1b\[200~[\s\S]*?\x1b\[201~\r?/g) ?? [];
@@ -361,8 +364,7 @@ export async function tool(session: string, args: object, own = false): Promise<
   writeFileSync(`${out}.args`, JSON.stringify(args));
   await until(() => existsSync(agentFile(session, "tools")), `${session} mail tool listed`);
   if (own) {
-    writeFileSync(agentFile(session, "call.tmp"), `${out} ${out}.args`);
-    renameSync(agentFile(session, "call.tmp"), agentFile(session, "call"));
+    replaceFile(agentFile(session, "call"), `${out} ${out}.args`);
   } else {
     await ok("term", "send", session, "--", `@mcp ${out} ${out}.args`);
     await ok("term", "key", session, "Enter");
@@ -376,8 +378,7 @@ export async function tool(session: string, args: object, own = false): Promise<
 export async function runs(session: string, body: object): Promise<Reply> {
   counter += 1;
   const out = join(rig.home, `run-${counter}.json`);
-  writeFileSync(agentFile(session, "run.tmp"), callLine(out, body));
-  renameSync(agentFile(session, "run.tmp"), agentFile(session, "run"));
+  replaceFile(agentFile(session, "run"), callLine(out, body));
   await until(() => existsSync(out), `${JSON.stringify(body).slice(0, 60)} run by ${session}`);
   return JSON.parse(readFileSync(out, "utf8")) as Reply;
 }

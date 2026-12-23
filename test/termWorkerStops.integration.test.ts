@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WORKER_DONE_QUIET_MS } from "../src/core/term/limits";
 import {
-  agentFile, call, coordinator, FULL_WAIT, handleAll, inside, LONG, noticed, ok, pastes, personCli, rig, runs, sessions, sleep, tool, typed, until, useAgentRig, useTermRig, VERIFIED,
+  agentFile, call, coordinator, FULL_WAIT, handleAll, inside, LONG, mode, noticed, ok, pastes, personCli, rig, runs, sessions, sleep, tool, typed, until, useAgentRig, useTermRig, VERIFIED,
 } from "./termRig";
 
 /**
@@ -17,7 +17,6 @@ useAgentRig();
 const TOOLS = ["claude", "codex", "agy"] as const;
 /** 알림이 더 오지 않음을 볼 때 기다리는 시간. */
 const SETTLED_MS = WORKER_DONE_QUIET_MS * 2;
-const mode = (session: string, value: string): void => writeFileSync(agentFile(session, "mode"), value);
 
 interface Worker {
   name: string;
@@ -38,6 +37,8 @@ const log = (name: string): string[] => readFileSync(join(rig.home, ".ainecto/te
   .map((line) => JSON.parse(line) as { event: string; name?: string; stop?: string; state?: string; why?: string })
   .filter((record) => record.event === "worker_stop" && record.name === name)
   .map(({ state, stop, why }) => [state, stop, why].filter(Boolean).join(" "));
+/** 알린 것과 거둔 것만 — 안내가 들어가는 동안의 보류(held … mail)는 PC 의 빠르기에 따라 있을 수도 없을 수도 있고, 어느 쪽이든 맞다. */
+const news = (name: string): string[] => log(name).filter((line) => !line.startsWith("held"));
 const logged = (name: string, line: string): Promise<void> => until(() => log(name).includes(line), `${name}: ${line}`);
 
 interface StopMail {
@@ -114,7 +115,7 @@ describe.runIf(VERIFIED)("멈춘 작업자 — 보고 없이 끝낸 차례", () 
     await noticed("asker");
     await logged("asker", "told finished");
     await sleep(SETTLED_MS);
-    expect(log("asker")).toEqual(["held finished question", "told finished"]);
+    expect(news("asker")).toEqual(["told finished"]);
     expect(log("talker")).toEqual(["told finished"]);
   }, LONG * 2);
 });

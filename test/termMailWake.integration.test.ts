@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { agyWindows } from "./fixtures/agyWindows";
 import {
-  agentFile, attachInPty, call, coordinator, daemonPids, holderPids, inside, LONG, noticed, ok, pastes, personCli, rig, screen, sessions, sleep, tool, typed, until,
+  agentFile, attachInPty, call, coordinator, daemonPids, holderPids, inside, LONG, mode, noticed, ok, pastes, personCli, rig, screen, sessions, sleep, tool, typed, until,
   useAgentRig, useTermRig, VERIFIED,
 } from "./termRig";
+import { replaceFile } from "./support/replaceFile";
 
 /**
  * 우편 자동 깨우기(총괄 자동 수신 «2»·«8») — 진짜 CLI·바깥·holder·PTY와 가짜 도구로 여러 작업자의 한 바퀴와 붙이기 전후·Enter 직전의 경합을 본다.
@@ -18,7 +19,6 @@ useAgentRig();
 const QUIET_MS = 700;
 const NOTICE = /^\x1b\[200~\[Mail\] \d+ messages\. Run mail_exchange take [0-9a-f-]{36}\x1b\[201~\r?$/;
 const notices = (session: string): string[] => pastes(session).filter((paste) => paste.includes("[Mail]"));
-const mode = (session: string, value: string): void => writeFileSync(agentFile(session, "mode"), value);
 const done = (seq: number, attemptId: string, result = "끝") => ({ seq, type: "done", attemptId, outcome: "succeeded", result, evidence: "근거" });
 
 interface Worker {
@@ -101,8 +101,7 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — agy(도구 없이 CLI 로 
     const rule = "─".repeat(80);
     const lure = [" ┃ esc to dismiss", rule, ">", rule, "? for shortcuts"];
     const show = async (label: string, rows: string[]): Promise<void> => {
-      writeFileSync(agentFile("w", "window.tmp"), [...rows, `창-${label}`].join("\r\n"));
-      renameSync(agentFile("w", "window.tmp"), agentFile("w", "window"));
+      replaceFile(agentFile("w", "window"), [...rows, `창-${label}`].join("\r\n"));
       await until(async () => (await screen("w")).join("\n").includes(`창-${label}`), `${label} window`);
     };
     let seq = 0;
@@ -114,7 +113,7 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — agy(도구 없이 CLI 로 
     }
     await sleep(QUIET_MS);
     expect(typed("w")).toBe(before);
-    writeFileSync(agentFile("w", "cards"), "2");
+    replaceFile(agentFile("w", "cards"), "2");
     rmSync(agentFile("w", "window"));
     await noticed("w");
     expect(typed("w").slice(before.length)).toMatch(new RegExp(`^\\x1b\\x1b\\x1b\\[200~\\[Mail\\] ${seq} messages \\(notice [0-9a-f-]{36}\\)\\. Run ainecto term mail check\\x1b\\[201~\\r$`));
@@ -128,7 +127,7 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — agy(도구 없이 CLI 로 
     await noticed("w", 2);
     const during = typed("w");
     await until(async () => (await sessions()).some((row) => row.name === "w" && row.agentState === "working"), "w working");
-    writeFileSync(agentFile("w", "cards"), "1");
+    replaceFile(agentFile("w", "cards"), "1");
     await send("lead", { seq: seq + 2, type: "report", attemptId: w.attemptId, body: "표지-다음" });
     await sleep(QUIET_MS);
     expect(typed("w")).toBe(during);
@@ -368,7 +367,9 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 붙인 뒤 Enter 직전의
     const lead = await coordinator();
     const [a, b] = [await hire(lead, "a"), await hire(lead, "b")];
     const { pid } = (await sessions()).find((session) => session.name === "lead")!;
-    const held = (): number => readFileSync(join(rig.home, ".ainecto/term/holder.log"), "utf8").split('"state":"held"').length - 1;
+    // 안내의 보류만 센다 — 멈춘 작업자 알림(worker_stop)에도 같은 이름의 상태가 있다.
+    const held = (): number => readFileSync(join(rig.home, ".ainecto/term/holder.log"), "utf8").split("\n")
+      .filter((line) => line.includes('"event":"mail_notice"') && line.includes('"state":"held"')).length;
     /** 바쁜 PC — 총괄의 도구가 아무것도 그리지 못하는 사이 완료가 오고(안내가 붙고) 사람이 친다. */
     const frozen = async (worker: Worker, person: () => Promise<unknown>): Promise<void> => {
       const before = held();

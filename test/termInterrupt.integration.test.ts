@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { agyWindow, agyWindows } from "./fixtures/agyWindows";
 import {
-  agentFile, call, coordinator, handleAll, inside, LONG, noticed, ok, rig, runs, screen, sessions, tool, typed, until, useAgentRig, useTermRig, VERIFIED,
+  agentFile, call, coordinator, handleAll, inside, LONG, mode, noticed, ok, rig, runs, screen, sessions, tool, typed, until, useAgentRig, useTermRig, VERIFIED,
 } from "./termRig";
+import { replaceFile } from "./support/replaceFile";
 
 /**
  * 끼어들기(설계 _workspace/design/ainecto-term-interrupt-design.md) — 진짜 CLI·바깥·holder·PTY 와 가짜 도구. 세부 판정은 termMailWake.test.ts·termSession.test.ts,
@@ -13,7 +14,6 @@ import {
 useTermRig();
 useAgentRig();
 
-const mode = (session: string, value: string): void => writeFileSync(agentFile(session, "mode"), value);
 const state = async (name: string): Promise<unknown> => (await sessions() as unknown as { name: string; agentState: string }[]).find((row) => row.name === name)?.agentState;
 
 /** 첫 과제를 받아 계속 일하는 작업자 하나. */
@@ -111,8 +111,7 @@ describe.runIf(VERIFIED)("끼어들기 — 다른 기능과 만나는 곳", () =
     const before = typed("w");
     const windows = Object.entries(agyWindows("─".repeat(80)));
     for (const [index, [name, rows]] of windows.entries()) {
-      writeFileSync(agentFile("w", "window.tmp"), agyWindow("─".repeat(80), [...rows, `창-${name}`]).join("\r\n"));
-      renameSync(agentFile("w", "window.tmp"), agentFile("w", "window"));
+      replaceFile(agentFile("w", "window"), agyWindow("─".repeat(80), [...rows, `창-${name}`]).join("\r\n"));
       await until(async () => (await screen("w")).join("\n").includes(`창-${name}`), `${name} window`);
       expect(await state("w"), name).toBe("working");
       expect(await tool("lead", { action: "send", seq: index + 1, type: "report", attemptId: w.attemptId, body: "지시", interrupt: true }), name)

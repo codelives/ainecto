@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
-  AGENT, agentFile, call, cli, coordinator, daemonPids, ENTRY, env, firstArgs, FULL_WAIT, holderPids, inside, LONG, MAIL_TOOL_ARGS, noticed, ok, outside, pastes, pcBridgeSession, quote, rig,
+  AGENT, agentFile, call, cli, coordinator, daemonPids, ENTRY, env, firstArgs, FULL_WAIT, holderPids, inside, LONG, MAIL_TOOL_ARGS, mode, noticed, ok, outside, pastes, pcBridgeSession, quote, rig,
   ROOT, screen, sessions, sleep, tool, TSX, typed, until, useAgentRig, useTermRig, VERIFIED,
 } from "./termRig";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
@@ -28,7 +28,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
     expect(firstArgs("lead")).toEqual(["--append-system-prompt", renderTermRules("main"), ...MAIL_TOOL_ARGS]);
     const task = randomUUID();
     const brief = "빈 경로 오류를 재현하라 \"인용\"\n둘째 줄\x1b[31m";
-    writeFileSync(agentFile("audit", "mode"), "turn");
+    mode("audit", "turn");
     const started = await call("lead", { op: "worker-start", parentInstance: lead, taskId: task, name: "audit", tool: "codex", brief, keepOpen: true });
     expect(started).toMatchObject({ ok: true, data: { name: "audit", parentInstance: lead, taskId: task, tool: "codex", stage: "running", version: 3,
       dispatch: { state: "submitted" }, rules: { role: "sub", channel: "first-input", version: 1 } } });
@@ -83,7 +83,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
   it("켜질 때 잠깐 막히는 작업자 — 풀리면 첫 과제가 한 번에 들어간다(claude·codex·agy) · 풀리지 않는 창이면 0바이트 notSent, 사람이 푼 뒤 다시 보내면 들어간다", async () => {
     const lead = await coordinator();
     const start = (name: string, tool: string, limitMs?: number) => {
-      writeFileSync(agentFile(name, "mode"), "asking");
+      mode(name, "asking");
       return call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name, tool, brief: "일" }, limitMs);
     };
     for (const tool of ["claude", "codex", "agy"]) {
@@ -91,7 +91,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
       await until(async () => (await sessions()).some((row) => row.name === tool && row.agentState === "blocked"), `${tool} blocked`);
       await sleep(1_000);
       expect(typed(tool), `${tool} 막힌 동안`).toBe("");
-      writeFileSync(agentFile(tool, "mode"), "");
+      mode(tool, "");
       expect(await starting, tool).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
       expect(typed(tool), tool).toBe(pastes(tool)[0]);
     }
@@ -99,7 +99,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
     expect(held).toMatchObject({ ok: true, data: { stage: "running", dispatch: { state: "notSent", code: "TERM_SUBMIT_BLOCKED" } } });
     expect(typed("held")).toBe("");
     if (!held.ok) return;
-    writeFileSync(agentFile("held", "mode"), "");
+    mode("held", "");
     await until(async () => (await sessions()).some((row) => row.name === "held" && row.agentState === "idle"), "answered");
     expect(await call("lead", { op: "worker-dispatch", attemptId: held.data.attemptId, version: held.data.version })).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
     expect(typed("held")).toBe(pastes("held")[0]);
@@ -132,7 +132,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
   it("보고 전 작업자가 끝나면 미확정(missing-result) 한 건 · 실제 종료 뒤 --after 로 대체 · 교체된 시도는 늦게 확인할 때 지운다", async () => {
     const lead = await coordinator();
     // 끝나기 전에 말없이 쉬면 «멈춘 작업자» 알림이 먼저 온다(termWorkerStops) — 둘 다 일하는 중으로 둔다.
-    for (const name of ["gone", "again"]) writeFileSync(agentFile(name, "mode"), "turn");
+    for (const name of ["gone", "again"]) mode(name, "turn");
     const task = randomUUID();
     const started = await call("lead", { op: "worker-start", parentInstance: lead, taskId: task, name: "gone", tool: "claude", brief: "끝나 버릴 일" });
     expect(started).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
@@ -167,7 +167,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
     const L = lead.data.instance;
     const task = randomUUID();
     // 결과를 내기 전에 말없이 쉬면 «멈춘 작업자» 알림이 먼저 온다(termWorkerStops).
-    writeFileSync(agentFile("w1", "mode"), "turn");
+    mode("w1", "turn");
     const started = await inside("lead", ["term", "new", "w1", "--parent", L.toUpperCase(), "--task", task, "--", "codex"], "첫 과제");
     expect(started).toMatchObject({ code: 0, out: { ok: true, data: { name: "w1", parentInstance: L, taskId: task, dispatch: { state: "submitted" } } } });
     const attemptId = (started.out as { data: { attemptId: string } }).data.attemptId;
@@ -201,7 +201,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
 describe.runIf(VERIFIED)("세션 전용 우편 도구 — 등록·계보(총괄 자동 수신 «3»)", () => {
   it("각 세션의 도구 자식만 등록되고, 질문 → 답 → 결과가 도구로 오간다 · 다른 자식·다른 세션의 도구 이름은 거절", async () => {
     const lead = await coordinator();
-    writeFileSync(agentFile("w1", "mode"), "turn");
+    mode("w1", "turn");
     const started = await call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name: "w1", tool: "codex", brief: "일" });
     if (!started.ok) throw new Error(started.message);
     const { attemptId, instance: w1 } = started.data as { attemptId: string; instance: string };

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FakeRemoteServer, WEB_CARD, WEB_CARD_URL } from "./support/fakeRemoteServer";
-import { call, coordinator, json, LONG, noticed, ok, pastes, pcBridgeSession, rig, ROOT, runs, screen, sessions, sleep, tool, TSX, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
+import { call, coordinator, json, LONG, mode, noticed, ok, pastes, pcBridgeSession, rig, ROOT, runs, screen, sessions, sleep, tool, TSX, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
 
 /**
  * 고른 세션의 웹 알림(term 우편함 06) 한 바퀴 — 진짜 CLI·바깥·holder·PTY·다리 + 서버 대역 + 가짜 도구. 켜기 → 커밋된 알림이 쉬는 총괄을 깨움 → 도구로 읽음 →
@@ -165,7 +165,7 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
     await bridge();
     await until(() => fake.ops().includes("poll"), "bridge polls");
     // 말없이 쉬면 «멈춘 작업자» 알림이 웹 알림보다 먼저 총괄에게 온다(termWorkerStops) — 총괄이 읽을 때까지 일하는 중이다.
-    writeFileSync(join(rig.home, "agent-w.mode"), "turn");
+    mode("w", "turn");
     expect(await call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name: "w", tool: "agy", brief: "일" }))
       .toMatchObject({ ok: true, data: { dispatch: { state: "submitted" }, mailTool: { state: "ready" } } });
     for (const name of ["lead", "w"]) expect((await notify("on", name, "--all")).notify, name).not.toHaveProperty("manual");
@@ -174,7 +174,7 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
     expect(listed).not.toContain("not woken");
     const id = fake.notifyWeb();
     for (const name of ["lead", "w"]) {
-      if (name === "w") writeFileSync(join(rig.home, "agent-w.mode"), "");   // agy 는 차례가 끝나야 안내를 받는다
+      if (name === "w") mode("w", "");   // agy 는 차례가 끝나야 안내를 받는다
       await noticed(name);
       expect(await runs(name, { op: "mail-check" }), name).toMatchObject({ ok: true, data: { kind: "notification", data: { id } } });
     }
@@ -185,7 +185,6 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
     await bridge();
     await until(() => fake.ops().includes("poll"), "bridge polls");
     await notify("on", "lead", "--all");
-    const mode = (name: string, words: string): void => writeFileSync(join(rig.home, `agent-${name}.mode`), words);
     const hire = async (name: string, tool: string): Promise<string> => {
       mode(name, "turn");
       const made = await call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name, tool, brief: "일" });

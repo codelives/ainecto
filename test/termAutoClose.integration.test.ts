@@ -8,9 +8,10 @@ import { daemonCaps, openTermClient } from "../src/core/term/client";
 import { termPaths } from "../src/core/term/paths";
 import { buildWorkerInput } from "../src/core/term/termRules";
 import {
-  agentFile, attachInPty, call, coordinator, daemonPids, firstArgs, handleAll, holderPids, inside, json, LONG, noticed, ok, pastes, quote, rig, ROOT, runs, sessions, sleep, tool, TSX, until,
+  agentFile, attachInPty, call, coordinator, daemonPids, firstArgs, handleAll, holderPids, inside, json, LONG, mode, noticed, ok, pastes, quote, rig, ROOT, runs, sessions, sleep, tool, TSX, until,
   useAgentRig, useTermRig, VERIFIED,
 } from "./termRig";
+import { replaceFile } from "./support/replaceFile";
 
 /**
  * 끝난 작업자를 저절로 닫기(설계 _workspace/design/ainecto-term-auto-close-design.md) — 진짜 CLI·바깥·holder·PTY 와 가짜 도구.
@@ -21,7 +22,6 @@ useAgentRig();
 
 /** 닫힘은 조용해진 뒤 반영 대기(300ms) 한 번이면 온다 — «오지 않음»을 볼 때 기다리는 시간. */
 const QUIET_MS = 1200;
-const mode = (session: string, value: string): void => writeFileSync(agentFile(session, "mode"), value);
 const names = async (): Promise<string[]> => (await sessions()).map((row) => row.name).sort();
 const closed = (name: string): Promise<void> => until(async () => !(await names()).includes(name), `${name} closed`);
 
@@ -246,7 +246,7 @@ describe.runIf(VERIFIED)("끝난 작업자 저절로 닫기 — 닫지 않는 �
     mode("tray", "tray");
     await until(async () => JSON.stringify(await json("term", "read", "tray")).includes("npm run dev"), "tray drawn");
     writeFileSync(agentFile("shell", "bg"), "");
-    writeFileSync(agentFile("shell", "run"), `(while [ -e ${quote(agentFile("shell", "bg"))} ]; do sleep 0.05; done) &`);
+    replaceFile(agentFile("shell", "run"), `(while [ -e ${quote(agentFile("shell", "bg"))} ]; do sleep 0.05; done) &`);
     await until(() => existsSync(agentFile("shell", "running")), "background command started");
     await handleAll();
     await closed("ctl");

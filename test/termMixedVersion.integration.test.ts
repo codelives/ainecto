@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, symlinkSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { daemonCaps } from "../src/core/term/client";
 import { appHome, termPaths } from "../src/core/term/paths";
-import { agentFile, coordinator, daemonPids, firstArgs, holderPids, inside, json, LONG, rig, ROOT, sessions, TSX, typed, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
+import { agentFile, coordinator, daemonPids, firstArgs, holderPids, inside, json, LONG, mode, rig, ROOT, sessions, TSX, typed, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
 
 /**
  * 0.24.0 의 holder·바깥과 섞였을 때 0.25.0 의 새 옵션 — 하나도 조용히 버려지지 않고 보내기 전에 거절된다(판정은 holderTalk). 진짜 0.24.0 코드로 띄운다.
@@ -75,7 +75,7 @@ describe.runIf(VERIFIED)("0.24.0 과 섞임 — 0.25.0 의 새 옵션", () => {
     oldCli("term", "new", "keep", "--", "cat");
     const lead = oldCli("term", "new", "lead", "--", "claude").data.instance as string;
     await until(() => existsSync(agentFile("lead", "args")), "lead started");
-    writeFileSync(agentFile("w", "mode"), "turn");
+    mode("w", "turn");
     const made = await start(lead, "w");
     expect(made).toMatchObject({ code: 0, out: { data: { dispatch: { state: "submitted" } } } });
     expect(await knows()).toEqual({ holder: false, outer: false });
@@ -96,7 +96,7 @@ describe.runIf(VERIFIED)("0.24.0 과 섞임 — 0.25.0 의 새 옵션", () => {
 
   it("새 holder + 옛 바깥 — 모두 거절(닫는 holder 라 --keep-open·keep-open 도)", async () => {
     const lead = await coordinator();
-    writeFileSync(agentFile("w", "mode"), "turn");
+    mode("w", "turn");
     const made = await start(lead, "w");
     expect(made).toMatchObject({ code: 0, out: { data: { dispatch: { state: "submitted" } } } });
     const holder = holderPids();
