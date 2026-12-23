@@ -3,7 +3,7 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agyWindow, agyWindows } from "./fixtures/agyWindows";
 import {
-  agentFile, call, coordinator, inside, LONG, noticed, ok, rig, runs, screen, sessions, tool, typed, until, useAgentRig, useTermRig, VERIFIED,
+  agentFile, call, coordinator, handleAll, inside, LONG, noticed, ok, rig, runs, screen, sessions, tool, typed, until, useAgentRig, useTermRig, VERIFIED,
 } from "./termRig";
 
 /**
@@ -99,11 +99,7 @@ describe.runIf(VERIFIED)("끼어들기 — 다른 기능과 만나는 곳", () =
     await ok("term", "key", "typed", "ctrl-u");
     // 사람이 친 작업자부터 보고한다 — 나중에 보고한 셋이 닫힌 뒤에도 남아 있어야 «안 닫힘»이다.
     for (const name of ["typed", "claude", "codex", "agy"] as const) await finish(lead, name, agents[name], workers[name]!);
-    for (;;) {
-      const mail = await call("lead", { op: "mail-check" });
-      if (!mail.ok || mail.data.empty) break;
-      await call("lead", { op: "mail-ack", receipt: mail.data.receipt });
-    }
+    await handleAll();
     const names = async (): Promise<string[]> => (await sessions()).map((row) => row.name).sort();
     await until(async () => (await names()).length === 3, "three workers closed");
     expect(await names()).toEqual(["keep", "lead", "typed"]);

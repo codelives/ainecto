@@ -41,14 +41,15 @@ async function reconnect(userId: string): Promise<void> {
 const notify = async (...args: string[]): Promise<any> => JSON.parse(await ok("term", "notify", ...args, "--json")).data;
 const notices = (): string[] => pastes("lead").filter((paste) => paste.includes("[Mail]"));
 
+/** 안내 한 묶음을 받고 확인한다 — 도구가 스스로 부른다. 시험이 입력칸에 치면 그 사이 붙은 다음 안내에 섞여 자동 Enter 가 물러난다(사람 글로 보는 규칙). */
 async function drain(noticeId: string): Promise<any[]> {
   const mails: any[] = [];
   for (;;) {
     const after = mails.at(-1)?.mailId as string | undefined;
-    const taken = await tool("lead", { action: "take", noticeId, ...(after ? { after } : {}) });
+    const taken = await tool("lead", { action: "take", noticeId, ...(after ? { after } : {}) }, true);
     if (taken.status !== "mail") return mails;
     mails.push(taken.mail);
-    expect(await tool("lead", { action: "ack", receipt: taken.mail.receipt })).toMatchObject({ status: "acked" });
+    expect(await tool("lead", { action: "ack", receipt: taken.mail.receipt }, true)).toMatchObject({ status: "acked" });
   }
 }
 
@@ -105,7 +106,7 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
     const secret = fake.notifyWeb();
     const first = await noticed("lead");
     await reconnect(OTHER);
-    expect(await tool("lead", { action: "take", noticeId: first })).toEqual({ status: "done", noticeId: first });
+    expect(await tool("lead", { action: "take", noticeId: first }, true)).toEqual({ status: "done", noticeId: first });
     expect(await runs("lead", { op: "mail-check" })).toEqual({ ok: true, data: { empty: true, remaining: 0 } });
     expect(await runs("lead", { op: "mail-status" })).toMatchObject({ data: { pending: 0 } });
 
@@ -116,7 +117,7 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
     const third = await noticed("lead", 3);
     await reconnect(OTHER);
     expect(await notify("on", "lead", "--project", PROJECT)).toMatchObject({ dropped: 1, notify: { state: "on" } });
-    expect(await tool("lead", { action: "take", noticeId: third })).toMatchObject({ status: expect.stringMatching(/^(?:done|gone)$/) });
+    expect(await tool("lead", { action: "take", noticeId: third }, true)).toMatchObject({ status: expect.stringMatching(/^(?:done|gone)$/) });
     const theirs = fake.notifyWeb();
     expect((await drain(await noticed("lead", 4))).map((mail) => mail.data.id)).toEqual([theirs]);
     expect(theirs).not.toBe(unread);

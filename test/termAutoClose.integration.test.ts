@@ -8,7 +8,7 @@ import { daemonCaps, openTermClient } from "../src/core/term/client";
 import { termPaths } from "../src/core/term/paths";
 import { buildWorkerInput } from "../src/core/term/termRules";
 import {
-  agentFile, attachInPty, call, coordinator, daemonPids, firstArgs, holderPids, inside, json, LONG, noticed, ok, pastes, quote, rig, ROOT, runs, sessions, sleep, tool, TSX, until,
+  agentFile, attachInPty, call, coordinator, daemonPids, firstArgs, handleAll, holderPids, inside, json, LONG, noticed, ok, pastes, quote, rig, ROOT, runs, sessions, sleep, tool, TSX, until,
   useAgentRig, useTermRig, VERIFIED,
 } from "./termRig";
 
@@ -49,15 +49,6 @@ const reportByCli = async (lead: string, { name, attemptId }: Worker, seq = 1): 
   expect(await runs(name, { op: "worker-done", to: lead, seq, attemptId, outcome: "succeeded", body: JSON.stringify({ result: `${name} 결과`, evidence: "근거" }) }))
     .toMatchObject({ ok: true, data: { status: "stored" } });
 };
-
-/** 총괄이 온 우편을 모두 읽고 확인한다. */
-async function handleAll(): Promise<void> {
-  for (;;) {
-    const mail = await call("lead", { op: "mail-check" });
-    if (!mail.ok || mail.data.empty) return;
-    expect(await call("lead", { op: "mail-ack", receipt: mail.data.receipt })).toMatchObject({ ok: true });
-  }
-}
 
 describe.runIf(VERIFIED)("끝난 작업자 저절로 닫기 — 닫힘과 후속 일", () => {
   it("Claude — 보고·확인 뒤 닫히고 결과는 그대로 · 후속 일이 오면 같은 이름·같은 대화로 다시 열어 넣고, 또 끝나면 또 닫힌다", async () => {
