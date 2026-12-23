@@ -1210,11 +1210,52 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
 
     expect(await ask.type()).toMatchObject({ state: "held" });
     expect(await ask.press(), "차단 중").toMatchObject({ state: "held" });
+    await ask.setMode("");
     await until(() => ask.session.info().agentState === "idle", "idle again");
     expect(await ask.press()).toEqual({ state: "submitted" });
     expect(await ask.got()).toBe(`${ask.paste}\r`);
     expect(ask.calls).toEqual(["typed", "pressing"]);
     for (const r of [typed, ask]) await r.end();
+  }, 30_000);
+
+  it("사람 글이 Enter 와 가장 가까이 닿아도 그 글 뒤에는 Enter 가 없다(P0) — 마지막 검사 직전이면 누르지 않고, 누르는 순간이면 안내만 나가고 글은 칸에 남는다 · 바로 누를 때도 보류했다 누를 때도", async () => {
+    const round = async (path: "direct" | "held", at: "before" | "during"): Promise<void> => {
+      const r = await boxRig(`${path}-${at}`, path === "held" ? "ask" : "");
+      let human: Promise<void> | undefined;
+      const type = (): void => void (human ??= r.session.send("사람", false, ORIGIN));
+      /** Enter 앞의 마지막 기다림(전경 읽기)이 끝난 순간 — 이 뒤로 검사와 쓰기는 한 동기 구간이다. */
+      const beforeCheck = (): void => {
+        const seat = r.session as unknown as { foreground(pid: number): Promise<unknown> };
+        const read = seat.foreground;
+        seat.foreground = async (pid) => {
+          const seen = await read(pid);
+          type();
+          return seen;
+        };
+      };
+      const arm = (): void => {
+        if (at === "before") beforeCheck();
+        else r.hold.pressing = type;
+      };
+      if (path === "held") {
+        expect(await r.type()).toMatchObject({ state: "held" });
+        await r.setMode("");
+        await until(() => r.session.info().agentState === "idle", "prompt closed");
+        arm();
+        await r.press();
+      } else {
+        r.hold.typed = arm;
+        await r.type();
+      }
+      await human;
+      const label = `${path} ${at}`;
+      const expected = `${r.paste}${at === "before" ? "" : "\r"}사람`;
+      await until(async () => (await r.got()).length >= expected.length, `${label} human input reached the app`);
+      expect(await r.got(), label).toBe(expected);
+      await until(async () => (await r.screen()).includes("사람"), `${label} still in the box`);
+      await r.end();
+    };
+    await Promise.all([round("direct", "before"), round("direct", "during"), round("held", "before"), round("held", "during")]);
   }, 30_000);
 
   it("화면 반영이 늦은 앱(가 P0-1) — 보류 중 친 글이 아직 안 보여도 Enter 0 · 붙이기 직전 친 글이 안 보이면 붙이지 않고, 다시 그린 빈칸에서 한 번", async () => {

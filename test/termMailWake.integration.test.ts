@@ -41,9 +41,12 @@ async function hire(lead: string, name: string, extra: object = {}, words = "tur
   return { name, taskId, ...(extra as object), instance: made.data.instance as string, attemptId: made.data.attemptId as string };
 }
 
-/** 도구로 글 하나 — 저장됐는지까지 본다. */
+/**
+ * 도구로 글 하나 — 저장됐는지까지 본다. 여기와 {@link drain} 은 도구가 스스로 부른다: 입력칸에 치면 부를 때마다 CLI 를 두 번 띄워 긴 장면이 한도까지 가고,
+ * 그 사이 붙은 안내에 섞여 자동 Enter 가 물러난다(사람 글로 보는 규칙).
+ */
 async function send(session: string, letter: object): Promise<{ mailId: string }> {
-  const receipt = await tool(session, { action: "send", ...letter });
+  const receipt = await tool(session, { action: "send", ...letter }, true);
   expect(receipt).toMatchObject({ status: "stored" });
   return receipt as { mailId: string };
 }
@@ -53,14 +56,14 @@ async function drain(session: string, noticeId: string, handle?: (mail: any) => 
   const mails: any[] = [];
   for (;;) {
     const after = mails.at(-1)?.mailId as string | undefined;
-    const taken = await tool(session, { action: "take", noticeId, ...(after ? { after } : {}) });
+    const taken = await tool(session, { action: "take", noticeId, ...(after ? { after } : {}) }, true);
     if (taken.status !== "mail") {
       expect(taken.status).toBe("done");
       return mails;
     }
     mails.push(taken.mail);
     await handle?.(taken.mail);
-    expect(await tool(session, { action: "ack", receipt: taken.mail.receipt })).toMatchObject({ status: "acked" });
+    expect(await tool(session, { action: "ack", receipt: taken.mail.receipt }, true)).toMatchObject({ status: "acked" });
   }
 }
 
@@ -170,7 +173,7 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 �
     const again = await call("lead", { op: "worker-start", parentInstance: lead, taskId: w4.taskId, name: "w5", tool: "codex", brief: "다시", after: w4.attemptId });
     expect(again).toMatchObject({ ok: true, data: { taskId: w4.taskId, dispatch: { state: "submitted" } } });
     const w5 = again.ok ? again.data.attemptId as string : "";
-    expect(await tool("lead", { action: "status" })).toMatchObject({ decisionCount: 1 });
+    expect(await tool("lead", { action: "status" }, true)).toMatchObject({ decisionCount: 1 });
 
     // 사람이 자기 터미널에서 닫으면 그 답이 작업자를 깨운다.
     expect(personCli(["term", "mail", "decide", "--to", lead, decision.mailId, "--stdin"], "표지-승인")).toMatchObject({ ok: true, data: { status: "answered" } });
@@ -183,11 +186,11 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 �
     await drain("lead", await noticed("lead", 7));
 
     // 마지막 모은 보고 — 결과 넷이 원문 그대로 남아 있고, 확인한 뒤 다시 깨우지 않는다.
-    const status = await tool("lead", { action: "status" });
+    const status = await tool("lead", { action: "status" }, true);
     expect(status).toMatchObject({ pending: 0, decisionCount: 0 });
     expect(status.tasks).toHaveLength(4);
     for (const [attemptId, result] of [[w1.attemptId, "표지-결과1"], [w2.attemptId, "표지-결과2"], [w3.attemptId, "표지-결과3"], [w5, "표지-결과5"]]) {
-      expect(await tool("lead", { action: "status", attemptId })).toMatchObject({ stage: "settled", data: { result } });
+      expect(await tool("lead", { action: "status", attemptId }, true)).toMatchObject({ stage: "settled", data: { result } });
     }
     await sleep(QUIET_MS);
     for (const [session, count] of [["lead", 7], ["w2", 1], ["w3", 1]] as const) {
@@ -202,10 +205,10 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 �
     const first = await send("w1", { seq: 1, type: "question", attemptId: w1.attemptId, body: "표지-질문1", needsUser: true });
     await drain("lead", await noticed("lead"));
     const answer = { action: "relay", attemptId: w1.attemptId, replyTo: first.mailId, userAnswer: "표지-사용자말1" };
-    expect(await tool("lead", { ...answer, userAnswer: " " })).toContain("TERM_MAIL_EMPTY");
-    expect(await tool("w1", answer)).toContain("TERM_MAIN_REQUIRED");
-    expect(await tool("lead", answer)).toMatchObject({ status: "answered", mailId: first.mailId });
-    expect(await tool("lead", answer)).toContain("TERM_MAIL_GONE");
+    expect(await tool("lead", { ...answer, userAnswer: " " }, true)).toContain("TERM_MAIL_EMPTY");
+    expect(await tool("w1", answer, true)).toContain("TERM_MAIN_REQUIRED");
+    expect(await tool("lead", answer, true)).toMatchObject({ status: "answered", mailId: first.mailId });
+    expect(await tool("lead", answer, true)).toContain("TERM_MAIL_GONE");
     expect(await drain("w1", await noticed("w1"))).toMatchObject([{ kind: "report", source: "relayed-user-answer", from: lead, replyTo: first.mailId, data: { body: "표지-사용자말1" } }]);
 
     const second = await send("w2", { seq: 1, type: "question", attemptId: w2.attemptId, body: "표지-질문2", needsUser: true });
@@ -216,7 +219,7 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 �
     const third = await send("w2", { seq: 2, type: "question", attemptId: w2.attemptId, body: "표지-질문3", needsUser: true });
     await drain("lead", await noticed("lead", 3));
     expect(personCli(["term", "mail", "decide", "--to", lead, third.mailId, "--stdin"], "표지-직접")).toMatchObject({ ok: true });
-    expect(await tool("lead", { action: "status", decisions: true })).toMatchObject({ decisions: [],
+    expect(await tool("lead", { action: "status", decisions: true }, true)).toMatchObject({ decisions: [],
       closed: [{ mailId: first.mailId, source: "relayed-user-answer" }, { mailId: second.mailId, source: "relayed-user-answer" }, { mailId: third.mailId, source: "owner" }] });
 
     for (const file of ["daemon.log", "holder.log"]) {
@@ -331,7 +334,8 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 붙인 뒤 Enter 직전의
     const holder = holderPids();
     for (const pid of daemonPids()) process.kill(pid, "SIGKILL");
     await until(() => daemonPids().length === 0, "outer gone");
-    await sleep(900 + QUIET_MS);
+    mode("lead", "");   // 임대가 없는 동안 창이 닫힌다
+    await sleep(QUIET_MS);
     expect(notices("lead")[0], "창이 풀려도 임대가 없으면 누르지 않는다").toMatch(/\x1b\[201~$/);
     await sessions();
     const noticeId = await noticed("lead");
@@ -345,10 +349,13 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 붙인 뒤 Enter 직전의
     mode("lead", "ask");
     await send("w1", done(1, w1.attemptId));
     await paste("lead");
+    // 창이 떠 있는 동안 사람 글이 닿은 것을 보고 나서 창을 닫는다 — 닫힌 뒤에 닿으면 안내의 Enter 가 먼저 나가는 것이 맞다(사람 글은 그 뒤의 빈칸에 남는다).
     await ok("term", "send", "lead", "--", " 표지-덧붙인 글");
-    await sleep(900 + QUIET_MS);
-    expect(typed("lead").endsWith("\x1b[201~ 표지-덧붙인 글"), "Enter 0").toBe(true);
+    await until(() => typed("lead").endsWith("\x1b[201~ 표지-덧붙인 글"), "typed after the notice");
     mode("lead", "");
+    await until(async () => (await sessions()).find((row) => row.name === "lead")?.agentState === "idle", "prompt closed");
+    await sleep(QUIET_MS);
+    expect(typed("lead").endsWith("\x1b[201~ 표지-덧붙인 글"), "Enter 0").toBe(true);
     await ok("term", "key", "lead", "ctrl-u");
     await until(() => notices("lead").length === 2, "noticed again");
     await until(() => notices("lead")[1]!.endsWith("\r"), "submitted");
