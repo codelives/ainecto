@@ -283,6 +283,8 @@ interface Mail extends Omit<MailExtras, "decision">, Marks {
   blocked?: true;
   /** check 로 먼저 읽었다 — 자동 안내에서 뺀다(수동 처리). */
   manual?: true;
+  /** 본문이 이 세션에 닿았다({@link Mailbox.give}) — 안내에 실린 것만으로는 아니다. */
+  given?: true;
   /** 미확인 — ack 가 끈다. 열린 결정 질문은 읽어도 남는다. */
   unread: boolean;
   /** 항목 판본 — 결정이 닫혀 수령표를 바꿀 때 오른다. */
@@ -437,10 +439,11 @@ export class Mailbox {
     return this.deliver({ kind: stop === "prompt-closed" ? "report" : "question", source: "holder", stop, ...ref, body });
   }
 
-  /** 까닭이 사라진 멈춤 알림을 거둔다 — 아무도 읽거나 안내에 싣지 않았을 때만. 거뒀으면 참. */
+  /** 까닭이 사라진 멈춤 알림을 거둔다 — 본문이 아직 닿지 않았을 때만. 안내에 이미 실렸으면 그 안내에서도 뺀다({@link recall}). 거뒀으면 참. */
   withdraw(mailId: string): boolean {
-    const mail = this.items.find((item) => item.mailId === mailId && item.stop !== undefined && !item.insert && !item.manual);
+    const mail = this.items.find((item) => item.mailId === mailId && item.stop !== undefined && !item.given);
     if (!mail) return false;
+    this.recall(mail);
     this.items = this.items.filter((item) => item !== mail);
     this.changed();
     this.freed();
@@ -552,7 +555,7 @@ export class Mailbox {
     this.changed();
   }
 
-  /** 자동 안내가 고정한 알림을 도로 거둔다 — 아직 받아 가지 않은 건은 그 안내에서 빠지고, Enter 전이면 그 안내에 적는다. */
+  /** 자동 안내가 고정한 알림(웹 알림·멈춘 작업자)을 도로 거둔다 — 아직 받아 가지 않은 건은 그 안내에서 빠지고, Enter 전이면 그 안내에 적는다. */
   private recall(item: Mail): void {
     const notice = item.insert && this.notices.get(item.insert.opId);
     if (!notice || item.taken || item.manual) return;
@@ -601,6 +604,11 @@ export class Mailbox {
     }
   }
 
+  /** 본문을 이 세션에 준다(check · take · 웹의 넣기) — 그 뒤로는 거둘 수 없다. */
+  private give(mail: Mail): void {
+    mail.given = true;
+  }
+
   /** 가장 오래된 한 건 — 소비하지 않는다. 먼저 본 건은 자동 안내에서 빼고(수동), 자동 안내가 아직 넣는 중이면 상태만 준다. */
   check(): CheckResult {
     const mail = this.peekPending();
@@ -609,6 +617,7 @@ export class Mailbox {
     const notice = mail.insert && this.notices.get(mail.insert.opId);
     if (mail.insert && notice && unsent(notice.state)) return { notice: { noticeId: mail.insert.opId, state: notice.state }, remaining };
     mail.manual = true;
+    this.give(mail);
     return { ...checkedOf(mail), remaining };
   }
 
@@ -688,6 +697,8 @@ export class Mailbox {
     const marks = mail && this.marksOf(mail.mailId);
     if (!mail || !marks) return { status: "done", noticeId };
     marks.taken = true;
+    const item = this.items.find(({ mailId }) => mailId === mail.mailId);
+    if (item) this.give(item);
     notice.last = mail.mailId;
     // 도구가 받았다 — 입력칸에서 확인하지 못했어도 제출된 것이다.
     notice.state = "submitted";
@@ -764,7 +775,9 @@ export class Mailbox {
   /** 쓰기에 들어선다 — 이 순간부터 그 판본은 결과와 상관없이 다시 넣지 않는다. */
   markWritten(mailId: string, opId: string): void {
     const mail = this.items.find((item) => item.mailId === mailId && item.insert?.opId === opId);
-    if (mail?.insert) mail.insert.written = true;
+    if (!mail?.insert) return;
+    mail.insert.written = true;
+    this.give(mail);
   }
 
   /** 그 요청의 결과 — 쓰기 전에 끝났으면(not-sent) 실행권을 놓고, 아니면 결과를 남긴다(다시 넣지 않음 유지). 이미 사라진 건이면 아무것도 안 한다. */

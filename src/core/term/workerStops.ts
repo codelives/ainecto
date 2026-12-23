@@ -138,7 +138,7 @@ export class WorkerStops {
     if (watch.told) this.withdraw(worker, watch, watch.told);
   }
 
-  /** 모양이 바뀌었다 — 앞 모양의 알림은 풀린다. 같은 창에서 이어 기다리는 것(로그인 확인 → 권한)은 그대로다. */
+  /** 모양이 바뀌었다 — 앞 모양의 알림은 풀린다. 총괄이 이미 읽은 창만 닫혔다고 알린다. 같은 창에서 이어 기다리는 것(로그인 확인 → 권한)은 그대로다. */
   private moved(worker: TermSession, watch: Watch, errand: Errand, seen: TurnSight): void {
     const { told } = watch;
     watch.seen = seen;
