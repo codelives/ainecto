@@ -49,6 +49,8 @@ describe.runIf(VERIFIED)("세션 안에서 여는 총괄", () => {
     const inner = made.out.data.instance as string;
     // 도구 자식의 계보는 holder → 새 총괄 PTY 다 — 부른 세션(sh1)이 아니라 자기 이름으로 등록된다.
     expect(await tool("inner", { action: "status" })).toMatchObject({ address: inner, name: "inner", role: "main", mailTool: { state: "ready" } });
+    // 결과를 내기 전에 말없이 쉬면 «멈춘 작업자» 알림이 먼저 온다(termWorkerStops).
+    writeFileSync(agentFile("w1", "mode"), "turn");
     const worker = await call("inner", { op: "worker-start", parentInstance: inner, taskId: randomUUID(), name: "w1", tool: "codex", brief: "일" });
     expect(worker).toMatchObject({ ok: true, data: { parentInstance: inner, dispatch: { state: "submitted" } } });
     if (!worker.ok) return;
@@ -71,6 +73,7 @@ describe.runIf(VERIFIED)("세션 안에서 여는 총괄", () => {
     expect(made).toMatchObject({ code: 0, out: { data: { role: "main", rules: APPLIED } } });
     const lead2 = made.out.data.instance as string;
     expect(await tool("lead2", { action: "status" })).toMatchObject({ address: lead2, role: "main", tasks: [] });
+    writeFileSync(agentFile("w2", "mode"), "turn");
     const worker = await call("lead2", { op: "worker-start", parentInstance: lead2, taskId: randomUUID(), name: "w2", tool: "codex", brief: "일" });
     expect(worker).toMatchObject({ ok: true, data: { parentInstance: lead2 } });
     if (!worker.ok) return;

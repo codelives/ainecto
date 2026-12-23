@@ -164,6 +164,8 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
     const lead = await coordinator("agy");
     await bridge();
     await until(() => fake.ops().includes("poll"), "bridge polls");
+    // 말없이 쉬면 «멈춘 작업자» 알림이 웹 알림보다 먼저 총괄에게 온다(termWorkerStops) — 총괄이 읽을 때까지 일하는 중이다.
+    writeFileSync(join(rig.home, "agent-w.mode"), "turn");
     expect(await call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name: "w", tool: "agy", brief: "일" }))
       .toMatchObject({ ok: true, data: { dispatch: { state: "submitted" }, mailTool: { state: "ready" } } });
     for (const name of ["lead", "w"]) expect((await notify("on", name, "--all")).notify, name).not.toHaveProperty("manual");
@@ -172,9 +174,44 @@ describe.runIf(VERIFIED)("고른 세션의 웹 알림 — 한 바퀴", () => {
     expect(listed).not.toContain("not woken");
     const id = fake.notifyWeb();
     for (const name of ["lead", "w"]) {
+      if (name === "w") writeFileSync(join(rig.home, "agent-w.mode"), "");   // agy 는 차례가 끝나야 안내를 받는다
       await noticed(name);
       expect(await runs(name, { op: "mail-check" }), name).toMatchObject({ ok: true, data: { kind: "notification", data: { id } } });
     }
+  }, LONG * 2);
+
+  it("웹 알림을 듣는 총괄에게도 멈춘 작업자 알림이 온다 — 한 안내에 섞이면 둘 다 온 순서대로 읽히고, 읽기 전에 웹 알림을 꺼도 멈춤 알림은 남는다", async () => {
+    const lead = await coordinator();
+    await bridge();
+    await until(() => fake.ops().includes("poll"), "bridge polls");
+    await notify("on", "lead", "--all");
+    const mode = (name: string, words: string): void => writeFileSync(join(rig.home, `agent-${name}.mode`), words);
+    const hire = async (name: string, tool: string): Promise<string> => {
+      mode(name, "turn");
+      const made = await call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name, tool, brief: "일" });
+      expect(made).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
+      return made.ok ? made.data.instance as string : "";
+    };
+    const workers = [await hire("w1", "codex"), await hire("w2", "claude")];
+    /** 총괄 칸의 초안으로 안내를 막은 동안 작업자 하나가 말없이 멈추고 웹 알림 하나가 온다 — 비우면 한 안내에 실린다. */
+    const together = async (name: string, nth: number): Promise<{ notice: string; web: string }> => {
+      await ok("term", "send", "lead", "--", "쓰던 글");
+      await until(async () => (await screen("lead")).join("\n").includes("쓰던 글"), "draft on screen");
+      mode(name, "");
+      await until(() => readFileSync(join(rig.home, ".ainecto/term/holder.log"), "utf8").includes(`"name":"${name}","stop":"finished","state":"told"`), `${name} told`);
+      const web = fake.notifyWeb();
+      await until(async () => (await tool("lead", { action: "status" }, true)).pending === 2, "both mails stored");
+      await ok("term", "send", "lead", "--", "\x15");   // Ctrl-U — 칸을 비운다
+      const notice = await noticed("lead", nth);
+      expect(notices().at(-1)).toContain("[Mail] 2 messages");
+      return { notice, web };
+    };
+    const first = await together("w1", 1);
+    expect(await drain(first.notice)).toMatchObject([{ source: "holder", stop: "finished", from: workers[0] }, { kind: "notification", data: { id: first.web } }]);
+
+    const second = await together("w2", 2);
+    expect(await notify("off", "lead")).toMatchObject({ dropped: 1 });
+    expect(await drain(second.notice)).toMatchObject([{ source: "holder", stop: "finished", from: workers[1] }]);
   }, LONG * 2);
 
   it("켤 수 없는 까닭을 그 자리에서 — PC 연결 없음 · 옛 서버 · 못 보는 프로젝트 · 틀린 사용법", async () => {

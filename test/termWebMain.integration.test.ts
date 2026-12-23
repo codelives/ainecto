@@ -116,6 +116,8 @@ describe.runIf(VERIFIED)("term 총괄 — 웹 표준 실행(총괄 웹·resume �
     const made = await inBridge({ link: { owner: A, linkId: "l1" }, steps: [{ body: web("lead", "claude", { mode: "mine" }), token: "link" }], hold: true });
     const lead = made.results[0]!.ok ? made.results[0]!.data.instance as string : "";
     await until(() => existsSync(agentFile("lead", "args")), "lead started");
+    // 초안으로 막기 전에 말없이 쉬면 «멈춘 작업자» 알림이 먼저 온다(termWorkerStops).
+    writeFileSync(agentFile("w1", "mode"), "turn");
     const started = await call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name: "w1", tool: "claude", brief: "일" });
     expect(started).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
     const attemptId = started.ok ? started.data.attemptId as string : "";

@@ -131,6 +131,8 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
 
   it("보고 전 작업자가 끝나면 미확정(missing-result) 한 건 · 실제 종료 뒤 --after 로 대체 · 교체된 시도는 늦게 확인할 때 지운다", async () => {
     const lead = await coordinator();
+    // 끝나기 전에 말없이 쉬면 «멈춘 작업자» 알림이 먼저 온다(termWorkerStops) — 둘 다 일하는 중으로 둔다.
+    for (const name of ["gone", "again"]) writeFileSync(agentFile(name, "mode"), "turn");
     const task = randomUUID();
     const started = await call("lead", { op: "worker-start", parentInstance: lead, taskId: task, name: "gone", tool: "claude", brief: "끝나 버릴 일" });
     expect(started).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
@@ -164,6 +166,8 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
     expect(firstArgs("lead")).toEqual(["--append-system-prompt", renderTermRules("main"), ...MAIL_TOOL_ARGS]);
     const L = lead.data.instance;
     const task = randomUUID();
+    // 결과를 내기 전에 말없이 쉬면 «멈춘 작업자» 알림이 먼저 온다(termWorkerStops).
+    writeFileSync(agentFile("w1", "mode"), "turn");
     const started = await inside("lead", ["term", "new", "w1", "--parent", L.toUpperCase(), "--task", task, "--", "codex"], "첫 과제");
     expect(started).toMatchObject({ code: 0, out: { ok: true, data: { name: "w1", parentInstance: L, taskId: task, dispatch: { state: "submitted" } } } });
     const attemptId = (started.out as { data: { attemptId: string } }).data.attemptId;

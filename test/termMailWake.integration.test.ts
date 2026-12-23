@@ -28,7 +28,12 @@ interface Worker {
   taskId: string;
 }
 
-async function hire(lead: string, name: string, extra: object = {}): Promise<Worker> {
+/**
+ * 작업자 하나 — 결과나 질문을 내기 전까지 일하는 중이다(words = 가짜 도구의 낱말들). 말없이 쉬면 1.5초 뒤 «멈춘 작업자» 알림(termWorkerStops)이 총괄에게 더 와서,
+ * PC 가 느리면 안내의 수와 순서가 달라진다. 쉬는 작업자가 필요한 장면만 "" 를 준다.
+ */
+async function hire(lead: string, name: string, extra: object = {}, words = "turn"): Promise<Worker> {
+  mode(name, words);
   const taskId = randomUUID();
   const made = await call("lead", { op: "worker-start", parentInstance: lead, taskId, name, tool: "codex", brief: "일", ...extra });
   if (!made.ok) throw new Error(`${made.code} ${made.message}`);
@@ -69,7 +74,7 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — agy(도구 없이 CLI 로 
 
   it("작업자 — 총괄의 글에 깨어나고, 읽고 확인하면 다음 글에 다시 깨어난다 · 작업 중이면 끝난 뒤에", async () => {
     const lead = await coordinator();
-    const w = await hire(lead, "w", { tool: "agy" });
+    const w = await hire(lead, "w", { tool: "agy" }, "");
     await send("lead", { seq: 1, type: "report", attemptId: w.attemptId, body: "표지-하나" });
     await noticed("w");
     expect(typed("w")).not.toContain("표지-하나");
@@ -87,7 +92,7 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — agy(도구 없이 CLI 로 
 
   it("소식 카드가 빈칸을 가려도 깨운다 — Esc 로 하나씩 치운 뒤 안내 한 번 · 권한·질문·신뢰·설문 창이나 도는 차례에는 카드가 함께 보여도 Esc 0", async () => {
     const lead = await coordinator();
-    const w = await hire(lead, "w", { tool: "agy" });
+    const w = await hire(lead, "w", { tool: "agy" }, "");
     await until(async () => (await screen("w")).join("\n").includes("? for shortcuts"), "w idle");
     const before = typed("w");
     const rule = "─".repeat(80);
@@ -141,8 +146,7 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — agy(도구 없이 CLI 로 
 describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 바퀴", () => {
   it("진행만으로는 0회 → 질문과 함께 한 묶음 · 사람 판단이 열린 동안 다른 일이 끝나고 · 무보고 종료는 --after 로 대체 · 안내에는 본문이 없다", async () => {
     const lead = await coordinator();
-    // 결과나 질문을 내기 전까지는 일하는 중이다 — 말없이 쉬면 «멈춘 작업자» 알림(termWorkerStops)이 더 온다.
-    for (const name of ["w1", "w2", "w3", "w4", "w5"]) mode(name, "turn");
+    mode("w5", "turn");   // 아래에서 --after 로 여는 다섯째도 일하는 중이다
     const [w1, w2, w3, w4] = [await hire(lead, "w1"), await hire(lead, "w2", { tool: "claude" }), await hire(lead, "w3"), await hire(lead, "w4")];
     await send("w1", { seq: 1, type: "report", attemptId: w1.attemptId, body: "표지-진행1" });
     await send("w2", { seq: 1, type: "report", attemptId: w2.attemptId, body: "표지-진행2" });
@@ -194,7 +198,6 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 �
 
   it("총괄이 전하는 사용자의 답 — 도구와 CLI 로 한 번씩, 물은 작업자만 깨어나 온 길과 원문을 본다 · 빈 답·두 번째·작업자가 부름은 거절 · 데몬 기록에 글이 없다", async () => {
     const lead = await coordinator();
-    for (const name of ["w1", "w2"]) mode(name, "turn");
     const [w1, w2] = [await hire(lead, "w1"), await hire(lead, "w2", { tool: "claude" })];
     const first = await send("w1", { seq: 1, type: "question", attemptId: w1.attemptId, body: "표지-질문1", needsUser: true });
     await drain("lead", await noticed("lead"));
@@ -259,7 +262,6 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 �
 describe.runIf(VERIFIED)("우편 자동 깨우기 — 붙이기 전의 경합", () => {
   it("쓰던 글(P0)은 그대로 두고 0회 — 비우면 1회 · 그 사이 사람이 닫은 질문은 빠진다", async () => {
     const lead = await coordinator();
-    mode("w1", "turn");
     const w1 = await hire(lead, "w1");
     const before = typed("lead");
     await ok("term", "send", "lead", "--", "표지-쓰던 글");
@@ -357,7 +359,6 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 붙인 뒤 Enter 직전의
 
   it("도구가 붙인 줄을 늦게 그리는 사이 사람 글이 섞여도 멈추지 않는다 — Enter 까지 지나갔으면 그 우편을 읽을 수 있고, 사람이 지웠으면 새 안내가 온다", async () => {
     const lead = await coordinator();
-    for (const name of ["a", "b"]) mode(name, "turn");
     const [a, b] = [await hire(lead, "a"), await hire(lead, "b")];
     const { pid } = (await sessions()).find((session) => session.name === "lead")!;
     const held = (): number => readFileSync(join(rig.home, ".ainecto/term/holder.log"), "utf8").split('"state":"held"').length - 1;

@@ -259,8 +259,11 @@ describe.runIf(VERIFIED)("끝난 작업자 저절로 닫기 — 닫지 않는 �
 
   it("총괄이 결과를 확인하기 전 · 확인했어도 총괄의 턴이 끝나기 전에는 남는다 — 턴이 끝나면 닫힌다", async () => {
     const lead = await coordinator();
+    // 보고하기 전에 말없이 쉬면 «멈춘 작업자» 알림이 먼저 온다(termWorkerStops).
+    mode("w", "turn");
     const w = await hire(lead, "w");
     await report(w);
+    mode("w", "");
     const noticeId = await noticed("lead");
     await sleep(QUIET_MS);
     expect(await names(), "확인 전").toContain("w");

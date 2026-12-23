@@ -1,8 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WORKER_DONE_QUIET_MS } from "../src/core/term/limits";
-import { agentFile, call, coordinator, LONG, noticed, ok, pastes, personCli, rig, sleep, tool, typed, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
+import {
+  agentFile, call, coordinator, FULL_WAIT, handleAll, inside, LONG, noticed, ok, pastes, personCli, rig, runs, sessions, sleep, tool, typed, until, useAgentRig, useTermRig, VERIFIED,
+} from "./termRig";
 
 /**
  * 멈춘 작업자를 총괄에게 알리기(workerStops) — 진짜 CLI·바깥·holder·PTY 와 가짜 도구. 판정의 세부(기다림·경합)는 termWorkerStops.test.ts.
@@ -22,9 +25,10 @@ interface Worker {
   attemptId: string;
 }
 
-async function hire(lead: string, name: string, agent: string, words = ""): Promise<Worker & { dispatch: { state: string; code?: string }; version: number }> {
+/** 켜지면서 막혀(asking) 과제를 못 넣는 작업자는 제품이 요청 기한을 거의 다 쓰고 답한다 — 한도를 {@link FULL_WAIT} 로 준다. */
+async function hire(lead: string, name: string, agent: string, words = "", limitMs?: number): Promise<Worker & { dispatch: { state: string; code?: string }; version: number }> {
   if (words !== "") mode(name, words);
-  const made = await call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name, tool: agent, brief: "일" });
+  const made = await call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name, tool: agent, brief: "일" }, limitMs);
   if (!made.ok) throw new Error(`${made.code} ${made.message}`);
   return { name, instance: made.data.instance, attemptId: made.data.attemptId, dispatch: made.data.dispatch, version: made.data.version };
 }
@@ -115,6 +119,50 @@ describe.runIf(VERIFIED)("멈춘 작업자 — 보고 없이 끝낸 차례", () 
   }, LONG * 2);
 });
 
+describe.runIf(VERIFIED)("멈춘 작업자 — 저절로 닫기와 만남", () => {
+  it("세 도구 모두 — 결과를 낸 작업자는 닫히거나 (--keep-open·--worktree 로) 남아 쉬어도 알리지 않는다 · 보고 없이 멈춘 작업자는 알리기만 하고 닫지 않으며, 그 뒤 결과를 내면 닫힌다", async () => {
+    delete rig.env.XDG_DATA_HOME;   // 새 작업 폴더도 시험 HOME 안에
+    const git = (...args: string[]): string => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: rig.home, encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    git("commit", "-q", "--allow-empty", "-m", "seed");
+    mkdirSync(join(rig.home, ".gemini", "antigravity-cli"), { recursive: true });
+    writeFileSync(join(rig.home, ".gemini", "antigravity-cli", "settings.json"), "{}");
+    const lead = await coordinator();
+    const open = async (name: string, agent: string, ...extra: string[]): Promise<Worker & { agent: string }> => {
+      mode(name, "turn");
+      const made = await inside("lead", ["term", "new", name, "--parent", lead, "--task", randomUUID(), ...extra, "--", agent], "일");
+      expect(made, name).toMatchObject({ code: 0, out: { data: { dispatch: { state: "submitted" } } } });
+      return { name, agent, instance: made.out.data.instance, attemptId: made.out.data.attemptId };
+    };
+    const report = async ({ name, agent, attemptId }: Worker & { agent: string }): Promise<void> => {
+      const result = { result: "끝", evidence: "근거" };
+      if (agent === "agy") expect(await runs(name, { op: "worker-done", to: lead, seq: 1, attemptId, outcome: "succeeded", body: JSON.stringify(result) }), name).toMatchObject({ ok: true });
+      else expect(await tool(name, { action: "send", seq: 1, type: "done", attemptId, outcome: "succeeded", ...result }, true), name).toMatchObject({ status: "stored" });
+    };
+    const names = async (): Promise<string[]> => (await sessions()).map((row) => row.name).sort();
+    const [closing, staying, silent] = [[], [], []] as (Worker & { agent: string })[][];
+    for (const agent of TOOLS) {
+      closing!.push(await open(`plain-${agent}`, agent));
+      staying!.push(await open(`kept-${agent}`, agent, "--keep-open"), await open(`tree-${agent}`, agent, "--worktree"));
+      silent!.push(await open(`silent-${agent}`, agent));
+    }
+    for (const worker of [...closing!, ...staying!]) await report(worker);
+    for (const { name } of [...closing!, ...staying!, ...silent!]) mode(name, "");
+    for (const { name } of silent!) await logged(name, "told finished");
+    await handleAll();
+    const left = [...staying!, ...silent!].map(({ name }) => name);
+    await until(async () => (await names()).length === left.length + 2, "reported workers closed");
+    await sleep(SETTLED_MS);
+    expect(await names()).toEqual([...left, "keep", "lead"].sort());
+    for (const { name } of [...closing!, ...staying!]) expect(log(name), name).toEqual([]);
+    for (const { name } of silent!) expect(log(name), name).toEqual(["told finished"]);
+
+    for (const worker of silent!) await report(worker);
+    await handleAll();
+    await until(async () => (await names()).length === staying!.length + 2, "late reporters closed");
+  }, LONG * 4);
+});
+
 describe.runIf(VERIFIED)("멈춘 작업자 — 조용히 끝난 명령", () => {
   it("Codex 가 남긴 명령이 화면도 상태도 바꾸지 않고 끝나도, 다시 볼 때 한 번 알린다", async () => {
     const lead = await coordinator();
@@ -155,7 +203,7 @@ describe.runIf(VERIFIED)("멈춘 작업자 — 승인 창", () => {
 describe.runIf(VERIFIED)("멈춘 작업자 — 시작", () => {
   it("켜자마자 뜬 창 때문에 과제를 못 넣었으면, 창이 닫힌 뒤 준비됐다고 알리고 그 글의 명령으로 넣을 수 있다", async () => {
     const lead = await coordinator();
-    const gated = await hire(lead, "gated", "claude", "asking");
+    const gated = await hire(lead, "gated", "claude", "asking", FULL_WAIT);
     expect(gated.dispatch).toMatchObject({ state: "notSent" });
     await sleep(SETTLED_MS);
     expect(log("gated")).toEqual([]);
@@ -168,7 +216,7 @@ describe.runIf(VERIFIED)("멈춘 작업자 — 시작", () => {
 
   it("과제를 넣고 Enter 를 눌렀는데 시작하지 않으면 30초 뒤 한 번 알린다 — 준비 알림을 읽고 다시 넣은 과제도", async () => {
     const lead = await coordinator();
-    const again = await hire(lead, "again", "claude", "asking");
+    const again = await hire(lead, "again", "claude", "asking", FULL_WAIT);
     mode("again", "stuck");
     await logged("again", "told start-ready");
     expect(await readAll()).toMatchObject([{ from: again.instance, stop: "start-ready" }]);
