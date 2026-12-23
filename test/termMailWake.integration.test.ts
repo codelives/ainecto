@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  agentFile, attachInPty, call, coordinator, daemonPids, holderPids, inside, LONG, noticed, ok, pastes, personCli, rig, sessions, sleep, tool, typed, until,
+  agentFile, attachInPty, call, coordinator, daemonPids, holderPids, inside, LONG, noticed, ok, pastes, personCli, rig, screen, sessions, sleep, tool, typed, until,
   useAgentRig, useTermRig, VERIFIED,
 } from "./termRig";
 
@@ -305,6 +305,37 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 붙인 뒤 Enter 직전의
     expect(first!.endsWith("\r")).toBe(false);
     expect(second).not.toBe(first);
   }, LONG);
+
+  it("도구가 붙인 줄을 늦게 그리는 사이 사람 글이 섞여도 멈추지 않는다 — Enter 까지 지나갔으면 그 우편을 읽을 수 있고, 사람이 지웠으면 새 안내가 온다", async () => {
+    const lead = await coordinator();
+    const [a, b] = [await hire(lead, "a"), await hire(lead, "b")];
+    const { pid } = (await sessions()).find((session) => session.name === "lead")!;
+    const held = (): number => readFileSync(join(rig.home, ".ainecto/term/holder.log"), "utf8").split('"state":"held"').length - 1;
+    /** 바쁜 PC — 총괄의 도구가 아무것도 그리지 못하는 사이 완료가 오고(안내가 붙고) 사람이 친다. */
+    const frozen = async (worker: Worker, person: () => Promise<unknown>): Promise<void> => {
+      const before = held();
+      process.kill(pid, "SIGSTOP");
+      try {
+        expect(await tool(worker.name, { action: "send", ...done(1, worker.attemptId) }, true)).toMatchObject({ status: "stored" });
+        await until(() => held() > before, "notice typed but not drawn");
+        await ok("term", "send", "lead", "--", "사람 글");
+        await person();
+      } finally {
+        process.kill(pid, "SIGCONT");
+      }
+    };
+    await frozen(a, () => ok("term", "key", "lead", "Enter"));
+    const status = async () => (await tool("lead", { action: "status" }, true)).notices as { noticeId: string; state: string }[];
+    await until(async () => (await status())[0]?.state === "unknown", "the notice is no longer held");
+    const first = (await tool("lead", { action: "take", noticeId: (await status())[0]!.noticeId }, true)).mail;
+    expect(first).toMatchObject({ kind: "done", attemptId: a.attemptId });
+    expect(await tool("lead", { action: "ack", receipt: first.receipt }, true)).toMatchObject({ status: "acked" });
+
+    await frozen(b, async () => undefined);
+    await until(async () => (await screen("lead")).join("\n").includes("사람 글"), "drawn together");
+    await ok("term", "send", "lead", "--", "\x15");   // Ctrl-U — Enter 없이 비운다
+    expect((await tool("lead", { action: "take", noticeId: await noticed("lead") }, true)).mail).toMatchObject({ kind: "done", attemptId: b.attemptId });
+  }, LONG * 2);
 
   it("Enter 뒤에도 남으면(제출 여부 모름) 다시 누르거나 지우지 않고 총괄에게 한 번 알린다", async () => {
     const lead = await coordinator();

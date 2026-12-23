@@ -641,10 +641,10 @@ export class TermSession {
     return { state: seen === "absent" ? "submitted" : seen === "unreadable" ? "unknown" : "leftover" };
   }
 
-  /** 지금 입력칸 속의 그 안내 — 온전히 보였으면 그 사실을 기억한다. */
+  /** 지금 입력칸 속의 그 안내 — 보였으면 그 사실을 기억한다. */
   pointerSight(pointer: Pointer): PointerSight {
     const seen = pointerSight(this.inputSight(), pointer);
-    if (seen === "alone") pointer.shown = true;
+    if (seen === "alone" || seen === "changed") pointer.shown = true;
     return seen;
   }
 

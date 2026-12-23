@@ -55,8 +55,9 @@ class FakeSession {
   noticeTouched = (): boolean => this.touched;
   pointerSight(pointer: Pointer): PointerSight {
     const alone = this.box === pointer.line || (pointer.tail === true && this.box.endsWith(pointer.line));
-    if (alone) pointer.shown = true;
-    return alone ? "alone" : this.box.includes(pointer.noticeId) ? "changed" : "absent";
+    const seen = alone ? "alone" : this.box.includes(pointer.noticeId) ? "changed" : "absent";
+    if (seen !== "absent") pointer.shown = true;
+    return seen;
   }
 
   async typeNotice(pointer: Pointer, _origin: unknown, hold: NoticeHold, returned?: number): Promise<NoticeOutcome> {
