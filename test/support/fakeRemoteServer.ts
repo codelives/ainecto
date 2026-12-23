@@ -261,6 +261,11 @@ export class FakeRemoteServer {
           answer();
         };
         this.held.push({ wake: wakeUp, res });
+        // 끊긴 poll(재시작·PC 의 중단)은 자리를 비운다 — 진짜 서버(HeldResponses 의 release)와 같다. 타이머가 남으면 다음 링크의 항목을 삼킨다.
+        res.on("close", () => {
+          clearTimeout(timer);
+          this.held = this.held.filter((h) => h.wake !== wakeUp);
+        });
         return;
       }
       case "mail": {
