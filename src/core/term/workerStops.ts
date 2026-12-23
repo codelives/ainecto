@@ -134,7 +134,9 @@ export class WorkerStops {
       this.delivered(worker, watch, version);
     }
     if (dispatch.state === "notSent") watch.refused ??= watch.turn;
-    if (seen !== "unknown" && seen !== watch.seen) this.moved(worker, watch, errand, seen);
+    // 상태를 잃었다 — 기다리던 판정은 버리고 다시 보고하면 거기서부터 새로 기다린다(오르카 stillStopped). 이미 알린 것은 그대로다.
+    if (seen === "unknown") return this.drop(watch);
+    if (seen !== watch.seen) this.moved(worker, watch, errand, seen);
     this.judge(worker, watch, errand);
   }
 

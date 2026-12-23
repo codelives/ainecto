@@ -135,6 +135,38 @@ describe("보고 없이 차례를 끝낸 작업자", () => {
     }
   });
 
+  it("기다리는 사이 상태를 잃으면 알리지 않고, 다시 보고하면 거기서부터 새로 기다린다 — 뒤를 확인하던 중이어도 · 이미 알린 것은 그대로", async () => {
+    for (const [shape, stop, quiet] of [["rest", "finished", WORKER_DONE_QUIET_MS], ["error", "errored", WORKER_DONE_QUIET_MS],
+      ["sign-in", "needs-input", WORKER_SIGN_IN_QUIET_MS]] as const) {
+      const r = rig();
+      r.to("working", shape);
+      await after(quiet - 1);
+      r.to("unknown");
+      r.look();
+      await after(60_000);
+      expect(r.inbox(), shape).toEqual([]);
+      r.to(shape);
+      await after(quiet - 1);
+      expect(r.inbox(), shape).toEqual([]);
+      await after(1);
+      expect(r.inbox(), shape).toEqual([stop]);
+      r.to("unknown", shape);
+      await after(60_000);
+      expect(r.notes, shape).toEqual([`told ${stop}`]);
+    }
+
+    const r = rig();
+    r.state.probe = () => {
+      r.state.probe = () => undefined;
+      r.to("unknown", "rest");
+    };
+    r.to("working", "rest");
+    await after(WORKER_DONE_QUIET_MS);
+    expect(r.inbox(), "확인하던 중에 잃었다").toEqual([]);
+    await after(WORKER_DONE_QUIET_MS);
+    expect(r.inbox()).toEqual(["finished"]);
+  });
+
   it("뒤에서 도는 일을 확인하는 사이 다시 일하거나, 결과를 내거나, 질문하면 알리지 않는다", async () => {
     for (const change of [(r: ReturnType<typeof rig>) => r.to("working"), (r: ReturnType<typeof rig>) => { r.box.errand = undefined; },
       (r: ReturnType<typeof rig>) => r.set({ talk: { sent: 0, asked: randomUUID() } })]) {
