@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
-  AGENT, agentFile, call, cli, coordinator, daemonPids, ENTRY, env, firstArgs, holderPids, inside, LONG, MAIL_TOOL_ARGS, noticed, ok, outside, pastes, pcBridgeSession, quote, rig,
+  AGENT, agentFile, call, cli, coordinator, daemonPids, ENTRY, env, firstArgs, FULL_WAIT, holderPids, inside, LONG, MAIL_TOOL_ARGS, noticed, ok, outside, pastes, pcBridgeSession, quote, rig,
   ROOT, screen, sessions, sleep, tool, TSX, typed, until, useAgentRig, useTermRig, VERIFIED,
 } from "./termRig";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
@@ -81,9 +81,9 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
 
   it("켜질 때 잠깐 막히는 작업자 — 풀리면 첫 과제가 한 번에 들어간다(claude·codex·agy) · 풀리지 않는 창이면 0바이트 notSent, 사람이 푼 뒤 다시 보내면 들어간다", async () => {
     const lead = await coordinator();
-    const start = (name: string, tool: string) => {
+    const start = (name: string, tool: string, limitMs?: number) => {
       writeFileSync(agentFile(name, "mode"), "asking");
-      return call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name, tool, brief: "일" });
+      return call("lead", { op: "worker-start", parentInstance: lead, taskId: randomUUID(), name, tool, brief: "일" }, limitMs);
     };
     for (const tool of ["claude", "codex", "agy"]) {
       const starting = start(tool, tool);
@@ -94,7 +94,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
       expect(await starting, tool).toMatchObject({ ok: true, data: { dispatch: { state: "submitted" } } });
       expect(typed(tool), tool).toBe(pastes(tool)[0]);
     }
-    const held = await start("held", "agy");
+    const held = await start("held", "agy", FULL_WAIT);
     expect(held).toMatchObject({ ok: true, data: { stage: "running", dispatch: { state: "notSent", code: "TERM_SUBMIT_BLOCKED" } } });
     expect(typed("held")).toBe("");
     if (!held.ok) return;

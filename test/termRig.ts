@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import headless from "@xterm/headless";
 import * as nodePty from "node-pty";
 import { openTermClient, termRequest, termRequestAfterCaps } from "../src/core/term/client";
+import { DAEMON_RESPONSE_TIMEOUT_MS } from "../src/core/term/limits";
 import { termPaths } from "../src/core/term/paths";
 
 /**
@@ -19,6 +20,8 @@ export const ROOT = resolve(__dirname, "..");
 export const ENTRY = join(ROOT, "src/bin/ainecto.ts");
 export const TSX = execFileSync(process.execPath, ["--input-type=module", "-e", "console.log(import.meta.resolve('tsx'))"], { cwd: ROOT, encoding: "utf8" }).trim();
 export const LONG = 60_000;
+/** 제품이 요청 기한을 거의 다 쓰고 답하는 호출의 한도(첫 과제를 못 넣음 — workerDispatch 의 준비 대기). 기한에 CLI 가 켜지는 시간이 더 든다. */
+export const FULL_WAIT = 2 * DAEMON_RESPONSE_TIMEOUT_MS;
 
 export interface Rig {
   home: string;
@@ -131,8 +134,8 @@ export function ownResidents(table: string, roots: readonly string[], self: numb
   });
 }
 
-export async function until(check: () => boolean | Promise<boolean>, what: string): Promise<void> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
+export async function until(check: () => boolean | Promise<boolean>, what: string, limitMs = 10_000): Promise<void> {
+  for (let attempt = 0; attempt < limitMs / 50; attempt += 1) {
     if (await check()) {
       return;
     }
@@ -318,12 +321,12 @@ export const typed = (session: string): string => (existsSync(agentFile(session,
 export const pastes = (session: string): string[] => typed(session).match(/\x1b\[200~[\s\S]*?\x1b\[201~\r?/g) ?? [];
 
 /** 세션 안의 가짜 도구가 07 요청 하나를 자식으로 친다. */
-export async function call(session: string, body: object): Promise<Reply> {
+export async function call(session: string, body: object, limitMs?: number): Promise<Reply> {
   counter += 1;
   const out = join(rig.home, `call-${counter}.json`);
   await ok("term", "send", session, "--", callLine(out, body));
   await ok("term", "key", session, "Enter");
-  await until(() => existsSync(out), `${JSON.stringify(body).slice(0, 60)} in ${session}`);
+  await until(() => existsSync(out), `${JSON.stringify(body).slice(0, 60)} in ${session}`, limitMs);
   return JSON.parse(readFileSync(out, "utf8")) as Reply;
 }
 
@@ -390,7 +393,7 @@ export async function outside(body: object): Promise<Reply> {
 }
 
 /** 세션 안에서 진짜 CLI 한 번(--json · 과제·본문은 파일에서 표준 입력으로) — 종료 코드·표준 출력·표준 오류. entry = 다른 판의 CLI 진입(구판 조합). */
-export async function inside(session: string, argv: string[], stdin?: string, entry = ENTRY): Promise<{ code: number; out?: any; err?: any }> {
+export async function inside(session: string, argv: string[], stdin?: string, entry = ENTRY, limitMs?: number): Promise<{ code: number; out?: any; err?: any }> {
   counter += 1;
   const file = (suffix: string): string => join(rig.home, `cli-${counter}.${suffix}`);
   writeFileSync(file("in"), stdin ?? "");
@@ -398,7 +401,7 @@ export async function inside(session: string, argv: string[], stdin?: string, en
   await ok("term", "send", session, "--", `${line} < ${quote(file("in"))} > ${quote(file("out"))} 2> ${quote(file("err"))}; echo $? > ${quote(file("code.tmp"))}; `
     + `mv ${quote(file("code.tmp"))} ${quote(file("code"))}`);
   await ok("term", "key", session, "Enter");
-  await until(() => existsSync(file("code")), `${argv.slice(0, 3).join(" ")} in ${session}`);
+  await until(() => existsSync(file("code")), `${argv.slice(0, 3).join(" ")} in ${session}`, limitMs);
   const parse = (text: string): unknown => (text.trim() === "" ? undefined : JSON.parse(text));
   return { code: Number(readFileSync(file("code"), "utf8").trim()), out: parse(readFileSync(file("out"), "utf8")), err: parse(readFileSync(file("err"), "utf8")) };
 }

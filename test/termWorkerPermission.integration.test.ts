@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AGENT, agentFile, call, coordinator, handleAll, inside, LONG, quote, rig, sessions, tool, typed, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
+import { AGENT, agentFile, call, coordinator, FULL_WAIT, handleAll, inside, LONG, quote, rig, sessions, tool, typed, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
 
 /**
  * 작업자의 권한(Ryan 12-23 «웹, 세션 모두 모두허용으로») — 적지 않으면 «모두 허용», `--permission <웹의 방식 이름>` 으로 고른다. 진짜 CLI·바깥·holder·PTY,
@@ -19,8 +19,8 @@ const permissionOf = (args: string[]): string[] => args.flatMap((arg, index) => 
 
 describe.runIf(VERIFIED)("작업자의 권한", () => {
   let lead: string;
-  const start = (name: string, agent: Tool, extra: string[] = [], task: string = randomUUID()) =>
-    inside("lead", ["term", "new", name, "--parent", lead, "--task", task, ...extra, "--", agent], "일");
+  const start = (name: string, agent: Tool, extra: string[] = [], task: string = randomUUID(), limitMs?: number) =>
+    inside("lead", ["term", "new", name, "--parent", lead, "--task", task, ...extra, "--", agent], "일", undefined, limitMs);
   beforeEach(async () => {
     lead = await coordinator();
   });
@@ -62,7 +62,7 @@ describe.runIf(VERIFIED)("작업자의 권한", () => {
 
   it("도구가 먼저 묻는 창(권한 확인 없이 돌아도 되나)이 뜨면 아무것도 누르지 않고 notSent 와 까닭을 알린다", async () => {
     writeFileSync(join(rig.home, "bin", "claude"), `#!/bin/sh\nprintf 'WARNING: Claude Code running in Bypass Permissions mode\\n\\n> 1. No, exit\\n  2. Yes, I accept\\n'\nexec cat > "$HOME/asked.in"\n`);
-    expect(await start("w", "claude")).toMatchObject({ code: 0, out: { data: { permission: "bypassPermissions", dispatch: { state: "notSent", code: expect.any(String) } } } });
+    expect(await start("w", "claude", [], undefined, FULL_WAIT)).toMatchObject({ code: 0, out: { data: { permission: "bypassPermissions", dispatch: { state: "notSent", code: expect.any(String) } } } });
     expect(readFileSync(join(rig.home, "asked.in"), "utf8")).toBe("");
     expect(typed("w")).toBe("");
   }, LONG);
