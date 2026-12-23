@@ -28,6 +28,7 @@ describe.runIf(VERIFIED)("term 총괄 위임 — 생성·첫 제출·결과·재
     expect(firstArgs("lead")).toEqual(["--append-system-prompt", renderTermRules("main"), ...MAIL_TOOL_ARGS]);
     const task = randomUUID();
     const brief = "빈 경로 오류를 재현하라 \"인용\"\n둘째 줄\x1b[31m";
+    writeFileSync(agentFile("audit", "mode"), "turn");
     const started = await call("lead", { op: "worker-start", parentInstance: lead, taskId: task, name: "audit", tool: "codex", brief, keepOpen: true });
     expect(started).toMatchObject({ ok: true, data: { name: "audit", parentInstance: lead, taskId: task, tool: "codex", stage: "running", version: 3,
       dispatch: { state: "submitted" }, rules: { role: "sub", channel: "first-input", version: 1 } } });

@@ -214,6 +214,7 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 �
 describe.runIf(VERIFIED)("우편 자동 깨우기 — 붙이기 전의 경합", () => {
   it("쓰던 글(P0)은 그대로 두고 0회 — 비우면 1회 · 그 사이 사람이 닫은 질문은 빠진다", async () => {
     const lead = await coordinator();
+    mode("w1", "turn");
     const w1 = await hire(lead, "w1");
     const before = typed("lead");
     await ok("term", "send", "lead", "--", "표지-쓰던 글");
@@ -311,6 +312,7 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — 붙인 뒤 Enter 직전의
 
   it("도구가 붙인 줄을 늦게 그리는 사이 사람 글이 섞여도 멈추지 않는다 — Enter 까지 지나갔으면 그 우편을 읽을 수 있고, 사람이 지웠으면 새 안내가 온다", async () => {
     const lead = await coordinator();
+    for (const name of ["a", "b"]) mode(name, "turn");
     const [a, b] = [await hire(lead, "a"), await hire(lead, "b")];
     const { pid } = (await sessions()).find((session) => session.name === "lead")!;
     const held = (): number => readFileSync(join(rig.home, ".ainecto/term/holder.log"), "utf8").split('"state":"held"').length - 1;
