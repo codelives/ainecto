@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WORKER_DONE_QUIET_MS } from "../src/core/term/limits";
-import { agentFile, call, coordinator, LONG, noticed, ok, pastes, personCli, rig, sleep, tool, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
+import { agentFile, call, coordinator, LONG, noticed, ok, pastes, personCli, rig, sleep, tool, typed, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
 
 /**
  * 멈춘 작업자를 총괄에게 알리기(workerStops) — 진짜 CLI·바깥·holder·PTY 와 가짜 도구. 판정의 세부(기다림·경합)는 termWorkerStops.test.ts.
@@ -44,13 +44,17 @@ interface StopMail {
   data: { body?: string };
 }
 
-/** 총괄에게 온 우편을 모두 읽고 확인한다 — 보낸 작업자와 종류. */
+/** 총괄이 안내로 깨어났다 — 여러 작업자가 조금씩 따로 멈추면 PC 의 빠르기에 따라 안내가 나뉘어 간다. 몇 번 알렸는지는 로그로 센다. */
+const woken = (): Promise<void> => until(() => typed("lead").includes("[Mail]"), "mail notice in lead");
+
+/** 총괄에게 온 우편을 모두 읽고 확인한다 — 보낸 작업자와 종류. 자동 안내를 붙이는 중이면 제출된 뒤 다시 본다(termRig.handleAll 과 같다). */
 async function readAll(): Promise<StopMail[]> {
   const seen: StopMail[] = [];
   for (;;) {
     const mail = await call("lead", { op: "mail-check" });
     if (!mail.ok) throw new Error(mail.message);
     if (mail.data.empty) return seen;
+    if (mail.data.notice !== undefined) continue;
     seen.push(mail.data as StopMail);
     expect(await call("lead", { op: "mail-ack", receipt: mail.data.receipt })).toMatchObject({ ok: true });
   }
@@ -68,7 +72,7 @@ describe.runIf(VERIFIED)("멈춘 작업자 — 보고 없이 끝낸 차례", () 
     const quiet = [];
     for (const agent of TOOLS) quiet.push(await hire(lead, `quiet-${agent}`, agent));
     for (const { name } of quiet) await logged(name, "told finished");
-    await noticed("lead");
+    await woken();
     for (const name of ["shell", "tray"]) await logged(name, "held finished background");
     await sleep(SETTLED_MS);
     for (const { name } of quiet) expect(log(name), name).toEqual(["told finished"]);
@@ -128,7 +132,7 @@ describe.runIf(VERIFIED)("멈춘 작업자 — 승인 창", () => {
     const workers = [];
     for (const agent of TOOLS) workers.push(await hire(lead, `ask-${agent}`, agent, "prompt turn"));
     for (const { name } of workers) await logged(name, "told needs-input");
-    await noticed("lead");
+    await woken();
     await sleep(SETTLED_MS);
     for (const { name } of workers) expect(log(name), name).toEqual(["told needs-input"]);
     const mails = await readAll();
