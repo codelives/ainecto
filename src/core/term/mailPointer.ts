@@ -1,5 +1,5 @@
 import { MAIL_TOOL } from "./mailLaunch";
-import type { InputSight } from "./screen";
+import { wrappedLine, type InputSight } from "./screen";
 
 /**
  * 자동 안내 한 줄(총괄 자동 수신 설계 «2») — 입력칸에는 건수와 안내 번호, 읽는 법만 넣는다. 이름·본문·경로·수령표는 넣지 않는다.
@@ -38,22 +38,10 @@ export type PointerSight = "alone" | "changed" | "absent" | "unreadable";
 
 export function pointerSight(sight: InputSight | undefined, pointer: Pointer): PointerSight {
   if (!sight) return "unreadable";
-  if (sight.end && wrapped(sight.text.split("\n"), pointer.line, 0)) return "alone";
+  if (sight.end && wrappedLine(sight.text.split("\n"), pointer.line)) return "alone";
   if (pointer.tail && sight.end && sight.text.replace(/\s+/g, "").endsWith(pointer.line.replace(/\s+/g, ""))) return "alone";
   if (sight.bare) return "unreadable";
   return sight.text.replace(/\s+/g, "").includes(pointer.noticeId) ? "changed" : "absent";
-}
-
-/**
- * 칸의 줄들이 원문 한 줄을 화면 폭에서 접은 것인가 — 접힌 자리(줄 사이)만 너그럽게 본다: 그 자리의 공백 한 칸은 보이지 않을 수 있다.
- * 그 밖의 공백·글자는 원문과 똑같아야 한다(덧붙인 공백도 «다른 글»이다). 순수 함수.
- */
-function wrapped(rows: readonly string[], line: string, at: number): boolean {
-  const [row, ...rest] = rows;
-  if (row === undefined || !line.startsWith(row, at)) return false;
-  const next = at + row.length;
-  if (rest.length === 0) return next === line.length;
-  return wrapped(rest, line, next) || (line[next] === " " && wrapped(rest, line, next + 1));
 }
 
 /**

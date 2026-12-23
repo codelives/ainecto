@@ -251,7 +251,7 @@ ainecto term restore                              # after a reboot: start again 
   change a worker's task, but never its permissions or what the task forbids.
   Sign-in, trust and permission prompts are left to you. Works with Claude Code, with Codex versions that have
   `--no-daemon` and with Antigravity versions that have `--no-server` (1.6.0 or later; it is woken only between turns
-  and reads its mail with `ainecto term mail check`). Sessions started before this version keep running, but
+  and reads its mail with `ainecto term mail check`; a news card that covers its empty input box is closed with Esc first). Sessions started before this version keep running, but
   new workers cannot be started until you close all terminal sessions and run `ainecto` again.
 - To change a busy worker's direction at once, the coordinator adds `--interrupt` to `ainecto term mail send … --type report
   --attempt <id>` (or `interrupt` in the mail tool). It presses Esc once, waits for the turn to end and submits the mail

@@ -60,6 +60,8 @@ export type DaemonLogRecord =
   /** agy 총괄 임시 정의를 만들거나 지우지 못함(07) — 그 실행은 원래 도구로 연다. */
   | { event: "mail_notice"; name: string; noticeId: string; state: NoticeOutcome["state"]; code?: string }
   | { event: "mail_notice_missed"; name: string; told: boolean }
+  /** 우편 안내를 막던 agy 의 소식 카드에 Esc 를 한 번 눌렀다 — code 가 있으면 누르지 않은 까닭. */
+  | { event: "mail_card_dismiss"; name: string; code?: string }
   | { event: "mail_notice_error"; name: string; message: string }
   /** 끼어들기 한 건의 끝 — 영수증과 같은 값. */
   | { event: "mail_interrupt"; name: string; mailId: string; interrupt: InterruptReceipt["interrupt"]; interruptReason?: string }

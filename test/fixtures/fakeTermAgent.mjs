@@ -7,7 +7,7 @@
 // 실행 인자에 `--no-server` 가 있으면 agy 다 — 우편 도구 없이 agy 모양의 입력칸을 그린다.
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -77,6 +77,8 @@ if (server) {
  * full: 대체 화면에 경고 0개 Codex 처럼 그린다(상태 줄 · 마지막 줄은 빈칸이면 단축키 안내, 글이 들면 빈 줄) · list: full 에서 글이 들면 위 선 바로 위에 완성 목록을 그린다.
  * 칸 속 줄바꿈은 다음 줄로(두 칸 들여) 그린다.
  * agy 는 `> ` 와 하단(빈칸이면 대기 `? for shortcuts` · 작업 중 `esc to cancel` · 글이 들면 사라진다). tray: 하단 위에 뒤에서 도는 작업 목록 한 줄을 그린다(낱말이 바뀌면 다시 그린다).
+ * 빈칸에는 진짜 agy(실측 1.6.2)처럼 회색(ESC[90m) 안내 글을 그린다. $HOME/agent-<세션>.cards 의 수만큼 칸 바로 위에 소식 카드를 그린다 — Esc 하나에 하나가
+ * 사라지고, 입력을 내면 모두 사라진다. sticky: Esc 를 받아도 다시 그리기만 한다 · quiet 이면 그 Esc 에 아무것도 출력하지 않는다.
  * agy 의 $HOME/agent-<세션>.window 가 있으면 입력칸 대신 그 글을 그대로 그린다(묻는 창 — 상태 보고는 바꾸지 않는다. 생기거나 사라지면 다시 그린다).
  */
 const LAG_MS = 2000;
@@ -94,9 +96,25 @@ const mode = () => {
   }
 };
 const has = (word) => mode().split(/\s+/).includes(word);
-const windowed = () => agy && existsSync(file("window"));
+const windowText = () => {
+  try {
+    return agy ? readFileSync(file("window"), "utf8") : undefined;
+  } catch {
+    return undefined;
+  }
+};
+let cards = 0;
+/** 새로 뜬 소식 카드 — 파일은 한 번 읽고 지운다. */
+const news = () => {
+  if (!agy || !existsSync(file("cards"))) return false;
+  cards = Number(readFileSync(file("cards"), "utf8"));
+  rmSync(file("cards"));
+  return true;
+};
+const HINT = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)";
 function draw() {
-  if (windowed()) return void process.stdout.write(`\x1b[H\x1b[2J${readFileSync(file("window"), "utf8")}`);
+  const asking = windowText();
+  if (asking !== undefined) return void process.stdout.write(`\x1b[H\x1b[2J${asking}`);
   const cols = process.stdout.columns ?? 80;
   const width = cols - 3;
   const rows = [];
@@ -106,13 +124,15 @@ function draw() {
   }
   const rule = "─".repeat(cols);
   const body = rows.map((row, index) => `${index === 0 ? `${mark} ` : "  "}${row}`);
-  const top = has("full") ? (process.stdout.rows ?? 24) - rows.length - 3 : 1;
+  if (agy && typed === "") body[0] += `\x1b[90m${HINT.length <= cols - 2 ? HINT : `${HINT.slice(0, cols - 5)}...`}\x1b[m`;
+  const above = Array.from({ length: cards }, (_, index) => [` ┃ News ${index + 1}`, " ┃ \x1b[90mesc to dismiss\x1b[m"]).flat();
+  const top = has("full") ? (process.stdout.rows ?? 24) - rows.length - 3 : 1 + above.length;
   const tray = has("tray") ? ["● [14:12:56] npm run dev running", rule] : [];
   const hint = typed !== "" ? "" : busy ? "esc to cancel" : "? for shortcuts";
   const footer = agy ? [...tray, `${hint.padEnd(Math.max(0, cols - 25))}auto · Model · high`]
     : has("full") ? ["  model-y · /work", typed === "" ? "  ← for agents · ? for shortcuts" : ""] : [];
-  const above = has("full") ? `\x1b[?1049h\x1b[H\x1b[2J${has("list") && typed !== "" ? `\x1b[${top - 1};1H  /new   start a chat` : ""}\x1b[${top};1H` : "\x1b[H\x1b[2J";
-  const frame = `${above}${[rule, ...body, rule, ...footer].join("\r\n")}\x1b[${top + rows.length};${rows.at(-1).length + 3}H`;
+  const start = has("full") ? `\x1b[?1049h\x1b[H\x1b[2J${has("list") && typed !== "" ? `\x1b[${top - 1};1H  /new   start a chat` : ""}\x1b[${top};1H` : "\x1b[H\x1b[2J";
+  const frame = `${start}${[...above, rule, ...body, rule, ...footer].join("\r\n")}\x1b[${top + rows.length};${rows.at(-1).length + 3}H`;
   if (has("lag")) setTimeout(() => process.stdout.write(frame), LAG_MS);
   else process.stdout.write(frame);
 }
@@ -126,10 +146,10 @@ async function useTool(out, input) {
 
 // 도구가 스스로 부르는 자리 — $HOME/agent-<세션>.call 의 `<결과 파일> <인자 파일>`. PTY 에 치지 않으므로 사람의 입력이 아니다.
 // agy 는 우편 도구가 없어 $HOME/agent-<세션>.run 의 셸 명령을 자기 자식으로 돌린다.
-let shown = "false false";
+let shown = "false undefined";
 setInterval(() => {
-  const now = `${has("tray")} ${windowed()}`;
-  if (agy && shown !== now) {
+  const now = `${has("tray")} ${windowText()}`;
+  if (news() || (agy && shown !== now)) {
     shown = now;
     draw();
   }
@@ -164,7 +184,13 @@ process.stdin.on("data", (chunk) => {
     report("idle");
     return;
   }
+  if (text === "\x1b" && agy) {
+    if (cards > 0 && !has("sticky")) cards -= 1;
+    if (!has("quiet")) draw();
+    return;
+  }
   const submit = text.endsWith("\r");
+  if (submit) cards = 0;
   if (text.includes("\x1b[200~")) pasted = true;
   const before = typed;
   for (const char of text.replace(/\x1b\[20[01]~/g, "").replace(/\r$/, "")) {
@@ -216,6 +242,7 @@ process.stdin.on("data", (chunk) => {
   }
   report("idle");
 });
+news();
 draw();
 if (has("asking")) {
   report("blocked:kind=permission");

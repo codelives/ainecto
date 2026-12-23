@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { Mailbox } from "../src/core/term/mailbox";
 import type { NoticeHold, NoticeOutcome, Pointer, PointerSight } from "../src/core/term/mailPointer";
 import { readMailFlow } from "../src/core/term/mailView";
+import { TermError } from "../src/core/term/errors";
 import { MailWake } from "../src/core/term/mailWake";
 import type { SessionOwner } from "../src/core/term/protocol";
 import type { TermSession } from "../src/core/term/session";
@@ -46,7 +47,21 @@ class FakeSession {
   info = () => ({ pid: 1, kind: "user" });
   notifyWatchers = (): void => undefined;
   noticeOpen = (): boolean => this.open;
-  noticeReady = (): boolean => this.open && this.box === "";
+  noticeReady = (): boolean => this.open && this.box === "" && this.cards === 0;
+  /** agy 의 소식 카드 수 · 누른 Esc · 누르기 직전에 끼워 넣을 일. */
+  cards = 0;
+  escapes = 0;
+  beforeEscape: () => void = () => undefined;
+  cardWaiting = (): boolean => this.open && this.box === "" && this.cards > 0;
+  async dismissCard(_origin: unknown, check: () => void): Promise<void> {
+    await tick();
+    this.beforeEscape();
+    check();
+    this.escapes += 1;
+    this.cards -= 1;
+    this.changes += 1;
+    this.onWake();
+  }
   noticeMark = (): string => String(this.changes);
   enterCount = (): number => this.enters;
   others = (): number => 0;
@@ -137,6 +152,7 @@ async function rig(options: { mail?: { cli: true } | { skip: "agy" }; tool?: "cl
   let hears = true;
   const missed: string[] = [];
   const outcomes: string[] = [];
+  const cards: string[] = [];
   const desk: WorkerDesk = new WorkerDesk({
     live: (instance) => {
       const found = sessions.get(instance);
@@ -154,7 +170,7 @@ async function rig(options: { mail?: { cli: true } | { skip: "agy" }; tool?: "cl
   const wake: MailWake = new MailWake({
     sessions: () => [...sessions.values()].map(real), receives: (session) => desk.receives(session), batch: (session) => desk.wakeBatch(session),
     wakes: (session, items) => desk.wakes(session, items), origin: () => (lease ? { source: {}, valid: () => true } : undefined),
-    settled: (_session, _id, outcome) => outcomes.push(outcome.state),
+    settled: (_session, _id, outcome) => outcomes.push(outcome.state), cardDismissed: (_session, code) => cards.push(code ?? "pressed"),
     missed: (session, items) => {
       if (desk.noticeMissed(session, items.find((item) => item.attemptId !== undefined)?.attemptId)) missed.push(session.instance);
     },
@@ -225,7 +241,7 @@ async function rig(options: { mail?: { cli: true } | { skip: "agy" }; tool?: "cl
   const settle = async (): Promise<void> => {
     for (let round = 0; round < 12; round += 1) await tick();
   };
-  return { desk, wake, main, add, as: (session: FakeSession) => void (caller = session), hire, register, letter, letterAs, ask, done, drain, settle, missed, outcomes, context, real, sessions,
+  return { desk, wake, main, add, as: (session: FakeSession) => void (caller = session), hire, register, letter, letterAs, ask, done, drain, settle, missed, outcomes, cards, context, real, sessions,
     set: (change: { linked?: boolean; lease?: boolean; hears?: boolean }) => {
       hears = change.hears ?? hears;
       linked = change.linked ?? linked;
@@ -347,6 +363,48 @@ describe("우편 자동 깨우기 — 깨움 사유와 묶음", () => {
     b.worker.onWake();
     await r.settle();
     expect(b.worker.pasted).toHaveLength(1);
+  });
+
+  it("agy 의 소식 카드 — 알릴 우편이 있을 때만 하나씩 치우고 안내한다 · 누르기 직전에 우편이 처리됐거나 연결이 없으면 누르지 않고, 조건이 그대로면 되풀이하지 않는다", async () => {
+    const r = await rig({ mail: { cli: true } });
+    const [a, b, c] = [await r.hire("a", "agy", false), await r.hire("b", "agy", false), await r.hire("c", "agy", false)];
+    for (const { worker } of [a, b, c]) {
+      worker.cards = 2;
+      worker.onWake();
+    }
+    await r.settle();
+    expect(a.worker.escapes, "우편이 없으면 카드를 그대로 둔다").toBe(0);
+    await r.letter(r.main, a.worker, a.attemptId, "report", "하나");
+    await r.settle();
+    expect([a.worker.escapes, a.worker.pasted.length, a.worker.enters]).toEqual([2, 1, 1]);
+    expect(r.cards).toEqual(["pressed", "pressed"]);
+
+    b.worker.beforeEscape = () => {
+      const mail = b.worker.mailbox.check();
+      if ("receipt" in mail) b.worker.mailbox.ack(mail.receipt);
+    };
+    await r.letter(r.main, b.worker, b.attemptId, "report", "둘");
+    await r.settle();
+    expect([b.worker.escapes, b.worker.pasted.length]).toEqual([0, 0]);
+    expect(r.cards.slice(2)).toEqual(["TERM_MAIL_GONE"]);
+
+    c.worker.dismissCard = async () => {
+      throw new TermError("TERM_AGENT_NOT_FRONT", "another program is in front");
+    };
+    await r.letter(r.main, c.worker, c.attemptId, "report", "셋");
+    for (let round = 0; round < 3; round += 1) {
+      c.worker.onWake();
+      await r.settle();
+    }
+    expect(r.cards.slice(3)).toEqual(["TERM_AGENT_NOT_FRONT"]);
+    r.set({ lease: false });
+    a.worker.cards = 1;
+    await r.letter(r.main, a.worker, a.attemptId, "report", "넷");
+    await r.settle();
+    expect(a.worker.escapes).toBe(2);
+    r.set({ lease: true });
+    await r.settle();
+    expect([a.worker.escapes, a.worker.pasted.length]).toEqual([3, 2]);
   });
 
   it("총괄이 전하는 사용자의 답 — 물은 작업자를 깨우고 질문이 닫힌다 · 거절(바뀐 것 0): 빈 답·작업자가 부름·다른 총괄·다른 시도·이미 답함·끝난 시도 · 보통 답으로는 못 닫는다", async () => {

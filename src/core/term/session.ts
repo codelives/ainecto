@@ -13,7 +13,7 @@ import { compute as builtInCompute, type ComputeModule, type ComputeView, type S
 import { errorCode, inputCancelled, inputExpired, TermError } from "./errors";
 import { InputQueue, type UserInput } from "./inputQueue";
 import { carriesText, pasteBytes } from "./keys";
-import { DAEMON_RESPONSE_TIMEOUT_MS, INPUT_REFLECT_WAIT_MS } from "./limits";
+import { AGY_CARD_DISMISS_MAX, DAEMON_RESPONSE_TIMEOUT_MS, INPUT_REFLECT_WAIT_MS } from "./limits";
 import { Mailbox, type InsertResult } from "./mailbox";
 import type { MailSetup } from "./mailLaunch";
 import { pointerSight, type NoticeHold, type NoticeOutcome, type Pointer, type PointerSight } from "./mailPointer";
@@ -198,6 +198,9 @@ export class TermSession {
   private typedAt = -1;
   /** 그 뒤에 그린 출력이 아직 없는 입력 쓰기에 글이 들었나({@link carriesText}) — 글 없는 키뿐이면 앱이 아무것도 그리지 않는 것이 정상일 수 있다. */
   private textPending = false;
+  /** Esc 로 치운 소식 카드의 수와, 마지막 그 Esc 를 쓴 때의 {@link drawn}({@link cardWaiting}). */
+  private cards = 0;
+  private cardAt = -1;
   /** 헤드리스 화면에 넣은 쓰기마다 «이 덩어리의 질의에 헤드리스가 답하나» — 맨 앞이 지금 그리는 덩어리다. */
   private readonly headlessAnswers: boolean[] = [];
   private exited = false;
@@ -686,6 +689,34 @@ export class TermSession {
    * (12-23 실측 2.1.356·0.178.0 — 프로그램은 끝나지 않는다). check 는 부르는 쪽의 실행권(던지면 누르지 않는다).
    */
   stopTurn(origin: InputOrigin, check: () => void): Promise<void> {
+    return this.pressEscape(origin, () => {
+      const refused = this.stopRefusal(1);
+      if (refused) throw new TermError("TERM_SUBMIT_CHANGED", refused);
+      check();
+    });
+  }
+
+  /**
+   * 우편을 막는 소식 카드 하나를 지금 치워도 되나(agy · 오르카 antigravity-mail-announcement-dismiss) — 앱이 쉬고 · 빈칸 바로 위에 카드만 있고 · 붙은 터미널도 줄 선 입력도 없고 ·
+   * 앞 Esc 뒤에 앱이 다시 그렸고 · 세션마다 정한 횟수 안이다. 묻는 창·도는 차례·쓰던 글이면 화면 판독이 card 라고 하지 않는다.
+   */
+  cardWaiting(): boolean {
+    return this.cards < AGY_CARD_DISMISS_MAX && this.drawn > this.cardAt && this.cardShown();
+  }
+
+  /** 소식 카드에 Esc 한 번 — 쓰기 직전에 전경·상태·화면을 다시 보고, 어긋나면 0바이트로 거절한다. check 는 부르는 쪽의 실행권(던지면 누르지 않는다). */
+  dismissCard(origin: InputOrigin, check: () => void): Promise<void> {
+    return this.pressEscape(origin, () => {
+      if (!this.cardWaiting()) throw new TermError("TERM_SUBMIT_CHANGED", "the notice card is no longer the only thing on the screen; nothing was pressed");
+      check();
+    }, () => {
+      this.cards += 1;
+      this.cardAt = this.drawn;
+    });
+  }
+
+  /** 자동으로 누르는 Esc 한 번 — check 가 던지거나 전경이 그 앱이 아니면 쓰지 않는다. pressing 은 쓰기에 들어서는 순간 한 번. */
+  private pressEscape(origin: InputOrigin, check: () => void, pressing: () => void = () => undefined): Promise<void> {
     const front = this.agentFront();
     const before = this.queue.accepted();
     const written = this.queue.submit({ ...origin, bytes: 1, settle: true, submit: true, reflect: true,
@@ -695,12 +726,13 @@ export class TermSession {
         await this.settled();
       },
       check: () => {
-        const refused = this.stopRefusal(1);
-        if (refused) throw new TermError("TERM_SUBMIT_CHANGED", refused);
         check();
         front.verify();
       },
-      write: () => this.writePty(this.compute().key(this.view(), "escape")!),
+      write: () => {
+        pressing();
+        this.writePty(this.compute().key(this.view(), "escape")!);
+      },
     });
     // 우리 키다 — 사람 입력({@link others})으로 세지 않는다.
     this.notices += this.queue.accepted() - before;
@@ -724,9 +756,10 @@ export class TermSession {
   /**
    * 저절로 닫아도 될 만큼 조용하면 그때의 판, 아니면 undefined(autoClose) — 앱과 그 하위(서브에이전트)가 모두 쉬고 · 빈 입력칸이 확인되고 · 그 아래에 뒤에서 도는 일이
    * 보이지 않고 · 기다리는 입력이 없고 · 붙은 터미널도 화면을 보는 쪽(웹·`term wait`)도 없다. 판이 달라졌으면 그 사이 상태나 입력이 움직였다.
+   * agy 의 빈칸 위에 소식 카드가 떠 있어도 조용한 것이다(닫을 때는 아무 키도 쓰지 않는다).
    */
   quietMark(): string | undefined {
-    if (!this.status.atRest() || this.watchers.size > 0 || !this.noticeReady()) return undefined;
+    if (!this.status.atRest() || this.watchers.size > 0 || !(this.noticeReady() || this.cardShown())) return undefined;
     const below: unknown = this.compute().inspectPrompt?.(this.view(), "status");
     return isStatusSight(below) && !backgroundShown(below) ? `${this.status.revision()}:${this.trouble}:${this.queue.accepted()}` : undefined;
   }
@@ -758,7 +791,17 @@ export class TermSession {
    * 막히지 않게. 쓰기 직전 판정은 입력 실행자의 반영 대기(마지막 쓰기 + INPUT_REFLECT_WAIT_MS) 뒤라, 남는 틈은 그보다 늦게 그리는 이전 입력 불러오기(↑)·자동 채움(Tab)뿐이다.
    */
   private blankInput(): boolean {
-    return (this.drawn > this.typedAt || !this.textPending) && this.inputSight()?.state === "blank";
+    return this.settledSight()?.state === "blank";
+  }
+
+  /** 쉬는 agy 의 빈칸 바로 위에 소식 카드가 떠 있나. */
+  private cardShown(): boolean {
+    return this.noticeOpen() && this.turnEnded() && this.settledSight()?.state === "card";
+  }
+
+  /** 입력칸 — 친 글이 아직 그려지지 않았을 수 있으면 undefined. */
+  private settledSight(): InputSight | undefined {
+    return this.drawn > this.typedAt || !this.textPending ? this.inputSight() : undefined;
   }
 
   /**

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { agyWindows } from "./fixtures/agyWindows";
 import {
   agentFile, attachInPty, call, coordinator, daemonPids, holderPids, inside, LONG, noticed, ok, pastes, personCli, rig, screen, sessions, sleep, tool, typed, until,
   useAgentRig, useTermRig, VERIFIED,
@@ -83,6 +84,50 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — agy(도구 없이 CLI 로 
     mode("w", "");
     await noticed("w", 3);
   }, LONG);
+
+  it("소식 카드가 빈칸을 가려도 깨운다 — Esc 로 하나씩 치운 뒤 안내 한 번 · 권한·질문·신뢰·설문 창이나 도는 차례에는 카드가 함께 보여도 Esc 0", async () => {
+    const lead = await coordinator();
+    const w = await hire(lead, "w", { tool: "agy" });
+    await until(async () => (await screen("w")).join("\n").includes("? for shortcuts"), "w idle");
+    const before = typed("w");
+    const rule = "─".repeat(80);
+    const lure = [" ┃ esc to dismiss", rule, ">", rule, "? for shortcuts"];
+    const show = async (label: string, rows: string[]): Promise<void> => {
+      writeFileSync(agentFile("w", "window.tmp"), [...rows, `창-${label}`].join("\r\n"));
+      renameSync(agentFile("w", "window.tmp"), agentFile("w", "window"));
+      await until(async () => (await screen("w")).join("\n").includes(`창-${label}`), `${label} window`);
+    };
+    let seq = 0;
+    // 앱은 모두 «쉰다»고 알리고 있다 — 화면만으로도 누르지 않아야 한다.
+    for (const [name, rows] of Object.entries(agyWindows(rule))) {
+      await show(name, [...lure, ...rows]);
+      seq += 1;
+      await send("lead", { seq, type: "report", attemptId: w.attemptId, body: `표지-${name}` });
+    }
+    await sleep(QUIET_MS);
+    expect(typed("w")).toBe(before);
+    writeFileSync(agentFile("w", "cards"), "2");
+    rmSync(agentFile("w", "window"));
+    await noticed("w");
+    expect(typed("w").slice(before.length)).toMatch(new RegExp(`^\\x1b\\x1b\\x1b\\[200~\\[Mail\\] ${seq} messages \\(notice [0-9a-f-]{36}\\)\\. Run ainecto term mail check\\x1b\\[201~\\r$`));
+    const log = readFileSync(join(rig.home, ".ainecto/term/holder.log"), "utf8");
+    expect(log.match(/"event":"mail_card_dismiss"/g)).toHaveLength(2);
+
+    // 도는 차례 — 카드가 떠도 끝날 때까지 두고, 끝나면 치우고 알린다.
+    for (let left = seq; left > 0; left -= 1) await inside("w", ["term", "mail", "ack", (await inside("w", ["term", "mail", "check"])).out.data.receipt]);
+    mode("w", "turn");
+    await send("lead", { seq: seq + 1, type: "report", attemptId: w.attemptId, body: "표지-차례" });
+    await noticed("w", 2);
+    const during = typed("w");
+    await until(async () => (await sessions()).some((row) => row.name === "w" && row.agentState === "working"), "w working");
+    writeFileSync(agentFile("w", "cards"), "1");
+    await send("lead", { seq: seq + 2, type: "report", attemptId: w.attemptId, body: "표지-다음" });
+    await sleep(QUIET_MS);
+    expect(typed("w")).toBe(during);
+    mode("w", "");
+    await noticed("w", 3);
+    expect(typed("w").slice(during.length)).toMatch(/^\x1b\x1b\[200~\[Mail\] 1 messages /);
+  }, LONG * 2);
 
   it("총괄 — 작업자의 결과에 깨어난다", async () => {
     const lead = await coordinator("agy");

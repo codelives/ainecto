@@ -2,7 +2,7 @@ import type { MailRef, WakeCandidate } from "./mailbox";
 import { heldStep, mailPointer, type NoticeHold, type NoticeOutcome, type Pointer } from "./mailPointer";
 import type { InputOrigin, TermSession } from "./session";
 import { agentInputResult } from "./agentPaste";
-import { errorMessage, TermError } from "./errors";
+import { errorCode, errorMessage, TermError } from "./errors";
 import { INPUT_REFLECT_WAIT_MS } from "./limits";
 
 /**
@@ -22,6 +22,8 @@ export interface WakeHost {
   origin(): InputOrigin | undefined;
   /** 안내의 결과 한 줄(로그). */
   settled(session: TermSession, noticeId: string, outcome: NoticeOutcome): void;
+  /** 안내를 막던 소식 카드(agy)에 Esc 를 눌렀다 — code 가 있으면 누르지 못한 까닭(로그). */
+  cardDismissed(session: TermSession, code?: string): void;
   /** Enter 를 쓴 안내가 제출됐는지 확인되지 않는다 — 작업자면 총괄에게 한 번 알린다. */
   missed(session: TermSession, items: readonly WakeCandidate[]): void;
   failed(session: TermSession, message: string): void;
@@ -166,7 +168,8 @@ export class MailWake {
   /** 새 묶음 — 선점하고 붙인다. 할 일이 없거나 아직 쓸 수 없으면 undefined. returned = 앱이 도로 내놓은 입력 뒤에 붙일 때(끼어들기 — TermSession.typeNotice). */
   private start(session: TermSession, slot: Slot, returned?: number): Promise<void> | undefined {
     const items = this.host.batch(session);
-    if (items.length === 0 || !this.host.receives(session) || (returned === undefined && !session.noticeReady())) return undefined;
+    if (items.length === 0 || !this.host.receives(session)) return undefined;
+    if (returned === undefined && !session.noticeReady()) return this.clearCard(session, slot);
     if (!rested(session)) return undefined;
     const mark = session.noticeMark();
     const origin = this.host.origin();
@@ -175,6 +178,23 @@ export class MailWake {
     if (noticeId === undefined) return undefined;
     const pointer = mailPointer(session.mailbox.noticeRefs(noticeId).length, noticeId, readsByCli(session));
     return session.typeNotice(pointer, origin, this.hold(session, pointer, items), returned).then((outcome) => this.settle(session, slot, { pointer, items }, outcome, mark));
+  }
+
+  /**
+   * 알릴 우편이 있는데 agy 의 소식 카드가 빈칸을 가리면 Esc 로 하나 치운다(오르카와 같다) — 안내는 앱이 다시 그린 뒤의 변화에서 붙는다. 치울 카드가 없거나 아직 쓸 수
+   * 없으면 undefined.
+   */
+  private clearCard(session: TermSession, slot: Slot): Promise<void> | undefined {
+    if (!session.cardWaiting()) return undefined;
+    const mark = session.noticeMark();
+    const origin = this.host.origin();
+    if (slot.refused === mark || !origin) return undefined;
+    return session.dismissCard(origin, () => {
+      if (!this.host.receives(session) || this.host.batch(session).length === 0) throw new TermError("TERM_MAIL_GONE", "the mail was handled before the notice card was dismissed");
+    }).then(() => this.host.cardDismissed(session), (error: unknown) => {
+      slot.refused = mark;
+      this.host.cardDismissed(session, errorCode(error));
+    });
   }
 
   /** 보류한 안내 — 온전히 남아 있고 막던 것이 풀렸으면 Enter 만, 지워졌으면 정리한다. 붙인 뒤 사람이 손댔으면 누르지 않고 보류로 둔다. */

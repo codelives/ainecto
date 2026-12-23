@@ -44,6 +44,11 @@ export const INPUT_QUEUE_MAX_BYTES = 256 * 1024;
 export const INPUT_REFLECT_WAIT_MS = 300;
 
 /**
+ * 우편을 막는 agy 소식 카드를 Esc 로 치우는 횟수의 끝 — 세션마다. 오르카 v1.4.312 의 값 그대로(MAX_ANNOUNCEMENT_DISMISS_ATTEMPTS · 총괄 결정 2026-12-23).
+ */
+export const AGY_CARD_DISMISS_MAX = 5;
+
+/**
  * 세션 우편함(mailbox.ts)의 용량 — 미확인 우편 128건, 한 건의 자유 글 UTF-8 8KiB(수신함 본문 기준 최대 1MiB · 긴 산출물은 참조로)
  * (Ryan 승인 2026-12-17 · 설계 _workspace/design/ainecto-term-session-mailbox-design.md «12 상수» 우편 용량). 넘으면 저장하지 않고 거절한다.
  */

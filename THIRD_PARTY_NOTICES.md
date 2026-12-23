@@ -70,7 +70,8 @@ SOFTWARE.
 ## Orca
 
 - **Adapted** in `src/core/term/agyPrompt.ts` (and built into `dist/bin/ainecto.js` and `dist/term/compute.js`): the
-  Antigravity composer forms of `src/shared/terminal/input/antigravity-composer.ts`.
+  Antigravity composer forms of `src/shared/terminal/input/antigravity-composer.ts` and the announcement card forms of
+  `src/main/runtime/terminal/wait/antigravity-readiness-screen.ts`.
 - **Copied** into `test/fixtures/agy/` (source repository only, not in the published package): the 15 recorded screens
   `src/main/runtime/__fixtures__/antigravity-*.txt`.
 - Source: https://github.com/stablyai/orca (commit `80aa8574fe1a62ad25249dabfa08a7e0203d0142`) · License: MIT

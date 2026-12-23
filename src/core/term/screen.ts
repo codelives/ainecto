@@ -122,7 +122,8 @@ export type PromptState = "blank" | "draft" | "unknown";
 export interface InputSight {
   kind: "input";
   tool: "claude" | "codex" | "agy";
-  state: "blank" | "draft";
+  /** card = 쉬는 agy 의 빈칸 바로 위에 소식 카드(`esc to dismiss`)가 떠 있다 — 빈칸이지만 카드를 치우기 전에는 쓰지 않는다. 옛 holder 는 이 값을 모르고 판정 불가로 본다. */
+  state: "blank" | "draft" | "card";
   text: string;
   end: boolean;
   /**
@@ -137,7 +138,7 @@ export function isInputSight(value: unknown): value is InputSight {
   if (!value || typeof value !== "object") return false;
   const sight = value as Record<string, unknown>;
   return sight.kind === "input" && (sight.tool === "claude" || sight.tool === "codex" || sight.tool === "agy")
-    && (sight.state === "blank" || sight.state === "draft") && typeof sight.text === "string" && typeof sight.end === "boolean";
+    && (sight.state === "blank" || sight.state === "draft" || sight.state === "card") && typeof sight.text === "string" && typeof sight.end === "boolean";
 }
 
 /**
@@ -181,6 +182,18 @@ export function inputText(screen: StyledScreen, box: InputBox): { text: string; 
   const last = rows.length - 1;
   const text = rows.map((row, index) => (index === 0 ? row.slice(box.start) : row.trimStart())).join("\n");
   return { text, end: cursor?.row === box.top + 1 + last && rows[last] !== "" && cursor.col === rows[last]!.length };
+}
+
+/**
+ * 칸의 줄들이 원문 한 줄을 화면 폭에서 접은 것인가 — 접힌 자리(줄 사이)만 너그럽게 본다: 그 자리의 공백 한 칸은 보이지 않을 수 있다.
+ * 그 밖의 공백·글자는 원문과 똑같아야 한다(덧붙인 공백도 «다른 글»이다). 순수 함수.
+ */
+export function wrappedLine(rows: readonly string[], line: string, at = 0): boolean {
+  const [row, ...rest] = rows;
+  if (row === undefined || !line.startsWith(row, at)) return false;
+  const next = at + row.length;
+  if (rest.length === 0) return next === line.length;
+  return wrappedLine(rest, line, next) || (line[next] === " " && wrappedLine(rest, line, next + 1));
 }
 
 /**

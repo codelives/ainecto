@@ -289,6 +289,7 @@ class Holder {
     wakes: (session, items) => this.desk.wakes(session, items),
     origin: () => (this.lease ? this.origin(this.lease.connection) : undefined),
     settled: (session, noticeId, { state, code }) => this.log.write({ event: "mail_notice", name: session.name, noticeId, state, ...(code !== undefined ? { code } : {}) }),
+    cardDismissed: (session, code) => this.log.write({ event: "mail_card_dismiss", name: session.name, ...(code !== undefined ? { code } : {}) }),
     missed: (session, items) => this.log.write({ event: "mail_notice_missed", name: session.name,
       told: this.desk.noticeMissed(session, items.find((item) => item.attemptId !== undefined)?.attemptId) }),
     failed: (session, message) => this.log.write({ event: "mail_notice_error", name: session.name, message }),

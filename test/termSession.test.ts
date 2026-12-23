@@ -905,10 +905,11 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
   const NOTICE = "0f088a0f-44e8-4ded-9287-39c063c919be";
 
   /** 입력칸을 그리는 가짜 도구 하나. mode = 변형(fakeTermAgent 머리말), tool = 세션이 띄웠다고 적힌 도구. got = 받은 바이트. */
-  async function boxRig(name: string, mode = "", tool = "claude", args: readonly string[] = [], mail?: SessionSpec["mail"]) {
+  async function boxRig(name: string, mode = "", tool = "claude", args: readonly string[] = [], mail?: SessionSpec["mail"], cards = 0) {
     const home = await mkdtemp(join(await realpath(tmpdir()), `term-notice-${name}-`));
     const setMode = (value: string): Promise<void> => writeFile(join(home, `agent-${name}.mode`), value);
     await setMode(mode);
+    if (cards > 0) await writeFile(join(home, `agent-${name}.cards`), String(cards));
     const session = await TermSession.start({ name, cwd: home, command: [tool], launch: [process.execPath, AGENT, ...args], env: { ...ENV, HOME: home },
       createdAt: new Date().toISOString(), cols: tool === "agy" ? 100 : 60, rows: 20, ...(mail ? { mail } : {}) }, () => undefined);
     const calls: string[] = [];
@@ -1104,6 +1105,76 @@ describe("TermSession — 자동 안내(총괄 자동 수신 «2»)", () => {
     expect(await alone.session.commandsDone()).toBe(true);
     expect(alone.session.quietMark()).toBeDefined();
     for (const each of [r, bare, agy, alone]) await each.end();
+  }, 30_000);
+
+  it("agy 의 소식 카드 — Esc 하나에 하나씩 치우고(앱이 다시 그린 뒤에만 다음) 다섯 번까지 · 치운 뒤 안내가 들어간다 · 사람 입력이 아니다 · 카드가 떠 있어도 닫을 만큼 조용하다", async () => {
+    const agy = (name: string, mode: string, cards: number) => boxRig(name, mode, "agy", ["--no-server"], { cli: true }, cards);
+    const [two, sticky, silent, none] = await Promise.all([agy("two", "", 2), agy("sticky", "sticky", 1), agy("silent", "quiet", 1), agy("none", "", 0)]);
+    expect([two.session.noticeReady(), two.session.cardWaiting()]).toEqual([false, true]);
+    expect(two.session.quietMark()).toBeDefined();
+    for (let count = 1; count <= 2; count += 1) {
+      await until(() => two.session.cardWaiting(), `card ${count}`);
+      await two.session.dismissCard(ORIGIN, () => undefined);
+    }
+    await until(() => two.session.noticeReady(), "blank");
+    expect(await two.type()).toEqual({ state: "submitted" });
+    expect(await two.got()).toBe(`\x1b\x1b${two.paste}\r`);
+    expect(two.session.handled()).toBe(0);
+
+    for (let count = 1; count <= 5; count += 1) {
+      await until(() => sticky.session.cardWaiting(), `sticky ${count}`);
+      await sticky.session.dismissCard(ORIGIN, () => undefined);
+    }
+    await silent.session.dismissCard(ORIGIN, () => undefined);
+    await sleep(600);
+    // 다섯 번을 다 썼다 · 앞 Esc 뒤에 다시 그리지 않았다 · 카드가 없다.
+    for (const r of [sticky, silent, none]) {
+      expect(r.session.cardWaiting()).toBe(false);
+      await expect(r.session.dismissCard(ORIGIN, () => undefined)).rejects.toMatchObject({ code: "TERM_SUBMIT_CHANGED" });
+    }
+    expect([await sticky.got(), await silent.got(), await none.got()]).toEqual(["\x1b".repeat(5), "\x1b", ""]);
+    for (const r of [two, sticky, silent, none]) await r.end();
+  }, 30_000);
+
+  it("소식 카드가 보여도 Esc 를 누르지 않는다(0바이트) — 앱이 일하는 중·묻는 중·오류·상태 모름 · 쓰던 글 · 붙은 터미널 · 실행권 상실 · 누르기 직전에 차례가 시작됨", async () => {
+    const home = await mkdtemp(join(await realpath(tmpdir()), "term-card-"));
+    const rule = "─".repeat(80);
+    await writeFile(join(home, "card"), `\x1b[?2004h\x1b[H\x1b[2J ┃ News\r\n ┃ esc to dismiss\r\n${rule}\r\n> \r\n${rule}\r\n? for shortcuts\x1b[4;3H`);
+    /** 화면은 늘 같은 카드이고 앱이 알리는 상태만 다르다 · after = 첫 바이트를 받은 뒤 하는 일. */
+    const show = async (name: string, state: string, after = "") => {
+      const out = join(home, name);
+      const script = `stty raw -echo; cat '${home}/card'; ${state === "" ? "" : `printf '\\033]7501;state=${state}\\007';`} ${after ? `dd bs=1 count=1 of='${out}' 2>/dev/null; ${after};` : ""} cat >> '${out}'`;
+      const session = await TermSession.start({ name, cwd: home, command: ["agy"], launch: ["/bin/sh", "-c", script], role: "sub", mail: { cli: true }, env: ENV,
+        createdAt: new Date().toISOString(), cols: 80, rows: 24 }, () => undefined);
+      await until(async () => (await session.read({ scrollback: false })).includes("? for shortcuts") && session.info().agentState === (state || "unknown"), name);
+      return { session, got: async () => await readFile(out, "utf8").catch(() => "") };
+    };
+    const press = (session: TermSession, check = (): void => undefined): Promise<unknown> => session.dismissCard(ORIGIN, check).then(() => "pressed", (error: TermError) => error.code);
+    const [idle, working, blocked, failed, silent, draft, attached, lost, started] = await Promise.all([show("idle", "idle"), show("working", "working"), show("blocked", "blocked"),
+      show("error", "error"), show("silent", ""), show("draft", "idle"), show("attached", "idle"), show("lost", "idle"), show("started", "idle", "printf '\\033]7501;state=working\\007'")]);
+    expect(idle.session.cardWaiting(), "견줄 화면").toBe(true);
+    expect(await press(idle.session)).toBe("pressed");
+    await until(async () => (await idle.got()) === "\x1b", "one Esc");
+
+    for (const r of [working, blocked, failed, silent]) {
+      expect(r.session.cardWaiting()).toBe(false);
+      expect(await press(r.session)).toBe("TERM_SUBMIT_CHANGED");
+    }
+    await draft.session.send("글", false, ORIGIN);
+    attached.session.attach(new RecordingSink(), 80, 24);
+    for (const r of [draft, attached]) expect(await press(r.session)).toBe("TERM_SUBMIT_CHANGED");
+    expect(await press(lost.session, () => {
+      throw new TermError("TERM_MAIL_GONE", "read");
+    })).toBe("TERM_MAIL_GONE");
+    // 키 하나가 차례를 시작시킨다 — 줄을 설 때는 카드였지만 누르기 직전에는 아니다.
+    const typed = started.session.key("ctrl-u", ORIGIN);
+    const late = press(started.session);
+    await typed;
+    expect(await late).toBe("TERM_SUBMIT_CHANGED");
+    await sleep(300);
+    expect(await Promise.all([working, blocked, failed, silent, draft, attached, lost, started].map((r) => r.got()))).toEqual(["", "", "", "", "글", "", "", "\x15"]);
+    for (const r of [idle, working, blocked, failed, silent, draft, attached, lost, started]) r.session.kill();
+    await rm(home, { recursive: true, force: true });
   }, 30_000);
 
   it("agy — 빈칸에 붙이고 Enter 한 번(접혀도) · 작업 중(`esc to cancel`)인 칸도 빈칸으로 읽되 차례는 끝나지 않았다", async () => {

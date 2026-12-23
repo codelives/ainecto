@@ -1,10 +1,10 @@
-import { isDeepStrictEqual } from "node:util";
-import { inputText, type InputBox, type InputSight, type StyledScreen } from "./screen";
+import { inputText, wrappedLine, type InputBox, type InputSight, type StyledScreen } from "./screen";
 
 /**
  * Antigravity(agy) 입력란 판독(총괄 자동 수신 설계 «4») — 두 `─` 경계선 사이의 ASCII `>` · 커서 · 실제 글과 이어진 줄 · 하단을 함께 본다. 일반·대체 화면이 같은 함수를 쓴다.
  * 양식은 Orca(MIT · THIRD_PARTY_NOTICES.md)의 antigravity-composer.ts 를 참고해 우리 화면 관찰({@link StyledScreen}) 위에 다시 썼다. 고정 화면 15개로 확인한다.
  * 하단의 `? for shortcuts` = 대기, `esc to cancel` = 작업 중. 둘 다 없거나(초안을 치면 사라진다) 모르는 줄이 끼면 빈칸이라 하지 않는다.
+ * 빈칸에 앱이 그리는 모드 안내는 색으로 가르지 않는다(판마다 흐림·회색으로 다르다 — 실측 1.6.2 는 회색) — 정해진 글과 `>` 에 놓인 커서로 가른다.
  * 자동 안내(mailWake)와 저절로 닫기(autoClose)가 이 판독을 쓴다 — 판정 불가면 쓰지도 닫지도 않는다.
  */
 const RULE = /^─{8,}(?: ctx (?:<?\d{1,3}(?:\.\d+)?%|\d+(?:\.\d+)?[kKmM]?\/\d+(?:\.\d+)?[kKmM]?) ─+)?$/;
@@ -13,15 +13,23 @@ const IDLE = /^\? for shortcuts/;
 const WORKING = /^esc to cancel/;
 /** 하단 작업 목록의 줄 — `● [시각] 명령 상태` · `● Agent(…)` · 넷을 넘으면 `↑ N more`·`↓ N more`(오르카 antigravity.json composer_ready_background_tasks_overflow). */
 const TASK = /^(?:[●○]\s+\S|[↑↓]\s+\d+\s+more$)/;
-/** 입력란이 보여도 답을 기다리는 화면 — 소식 창(esc to dismiss)·설문·신뢰·로그인. */
-const ASKING = /esc to dismiss|enter\s+(?:select|confirm)|tab\s+complete|do you trust|signing in|not signed in/i;
+/** 입력란이 보여도 답을 기다리는 화면 — 설문·신뢰·로그인·선택 창. */
+const ASKING = /enter\s+(?:select|confirm)|tab\s+complete|do you trust|signing in|not signed in/i;
+/** 쉬는 하단에 없는 줄 — 도는 차례·고르는 창·돌림표. */
+const BUSY = /esc to cancel|↑\/↓|^[\u2800-\u28ff]/i;
+/** 소식 카드의 말과, 그 카드의 마지막 줄(`┃ esc to dismiss`)·테두리의 모양. */
+const NEWS = /esc to dismiss/i;
+const NEWS_END = /^(?:[┃│║|]\s*)?(?:press\s+)?(?:enter\/)?esc to dismiss(?:\s*[┃│║|])?$/i;
+const NEWS_BORDER = /^[╰└─╯┘╚═╝]+$/;
 const PLACEHOLDERS = [
-  "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
-  "Accept-edits mode: file edits auto-approved (shift+tab to cycle)",
-  "Plan mode: research & plan only (shift+tab to cycle)",
-  "Request-review mode: file edits need approval (shift+tab to cycle)",
-  "Best-of-n mode: parallel arms, /model to pick models (shift+tab to cycle)",
+  "> auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+  "> accept-edits mode: file edits auto-approved (shift+tab to cycle)",
+  "> plan mode: research & plan only (shift+tab to cycle)",
+  "> request-review mode: file edits need approval (shift+tab to cycle)",
+  "> best-of-n mode: parallel arms, /model to pick models (shift+tab to cycle)",
 ];
+/** 모드 안내가 접히는 줄 수의 끝(폭 20칸에서 다섯 줄 — 오르카 값). */
+const PLACEHOLDER_ROWS_MAX = 5;
 
 /** 신뢰 창의 마지막 줄 — 상태줄은 그 바로 아래에 그려진다(12-22 실측 1.6.1 · 폭 48·60·120). */
 const DIALOG_KEYS = /^\s*↑\/↓ Navigate · enter Confirm$/;
@@ -40,17 +48,21 @@ function agyFrame({ lines, cursor }: StyledScreen): InputBox | undefined {
 /** 경계선 아래의 글이 든 줄. */
 const under = (screen: StyledScreen, box: InputBox): string[] => screen.lines.slice(box.bottom + 1).map((text) => text.trim()).filter((text) => text !== "");
 
-/** agy 입력란의 관찰 — 입력란을 확실히 알아보지 못하면 undefined. */
+/** agy 입력란의 관찰 — 입력란을 확실히 알아보지 못하면 undefined. 소식 카드가 보이면 쉬는 빈칸 바로 위에 있을 때만 card 다. */
 export function agyInput(screen: StyledScreen): (InputSight & { turn?: "idle" | "working" }) | undefined {
   const { lines, cursor } = screen;
   const box = agyFrame(screen);
   if (cursor === undefined || box === undefined) return undefined;
   const { top, bottom } = box;
-  if (lines.slice(0, top).concat(lines.slice(bottom + 1)).some((text) => ASKING.test(text))) return undefined;
+  const around = lines.slice(0, top).concat(lines.slice(bottom + 1));
+  if (around.some((text) => ASKING.test(text))) return undefined;
   const turn = footerTurn(under(screen, box));
   const { text, end } = inputText(screen, box);
   const parked = cursor.row === top + 1 && cursor.col === 2;
-  const blank = parked && turn !== undefined && (text === "" || (bottom === top + 2 && placeholder(screen, top + 1, text)));
+  const blank = parked && turn !== undefined && (text === "" || placeholder(lines.slice(top + 1, bottom)));
+  if (around.some((text) => NEWS.test(text))) {
+    return blank && turn === "idle" && newsAbove(lines.slice(0, top)) ? { kind: "input", tool: "agy", state: "card", text: "", end, turn } : undefined;
+  }
   return { kind: "input", tool: "agy", state: blank ? "blank" : "draft", text: blank ? "" : text, end, ...(turn ? { turn } : {}) };
 }
 
@@ -85,18 +97,28 @@ function footerHint(rows: string[]): string | undefined {
   return rows[at];
 }
 
-/** 하단의 대기·작업 중 안내 — 모르는 줄이면 undefined. */
+/** 하단의 대기·작업 중 안내 — 모르는 줄이거나, 대기 안내 곁에 창이나 도는 차례의 줄이 있으면 undefined. */
 function footerTurn(rows: string[]): "idle" | "working" | undefined {
   const hint = footerHint(rows) ?? "";
-  return IDLE.test(hint) ? "idle" : WORKING.test(hint) ? "working" : undefined;
+  if (IDLE.test(hint)) return rows.some((text) => BUSY.test(text)) ? undefined : "idle";
+  return WORKING.test(hint) ? "working" : undefined;
 }
 
-/** 모드 안내인가 — 글이 정확히 같고 줄 끝까지 흐린 글자 하나일 때만. 같은 말을 직접 쓴 초안은 흐리지 않다. */
-function placeholder(screen: StyledScreen, row: number, text: string): boolean {
-  if (!PLACEHOLDERS.includes(text)) return false;
-  const runs = screen.runs[row] ?? [];
-  for (let index = 0; index + 2 < runs.length; index += 3) {
-    if (runs[index] === 2 && runs[index + 1] === (screen.lines[row] ?? "").length) return isDeepStrictEqual(screen.styles[runs[index + 2] ?? -1], { dim: true });
-  }
-  return false;
+/** 입력란 바로 위(빈 줄·테두리는 건너뛴다)가 소식 카드의 마지막 줄인가. */
+function newsAbove(above: string[]): boolean {
+  const rows = above.map((text) => text.trim()).filter((text) => text !== "");
+  if (NEWS_BORDER.test(rows.at(-1) ?? "")) rows.pop();
+  return NEWS_END.test(rows.at(-1) ?? "");
+}
+
+/**
+ * 칸의 줄들이 앱이 그린 모드 안내인가(오르카 isOfficialAntigravityModePlaceholder) — 정해진 글 하나를 접은 것이거나, 좁은 폭에서 `...` 로 줄인 한 줄. 줄인 글은 모드 이름을
+ * 지나야 한다(`> plan...` 같은 짧은 글은 쓰던 글이다). 커서가 시작점인지는 부르는 쪽이 본다 — 같은 말을 치거나 붙여넣은 칸은 커서가 글 끝에 있다.
+ */
+function placeholder(body: string[]): boolean {
+  const rows = body.map((row) => row.trim().replace(/\s+/g, " ").toLowerCase());
+  const [first = "", ...rest] = rows;
+  if (rows.length > PLACEHOLDER_ROWS_MAX || !first.startsWith("> ") || rest.some((row) => row === "" || CARET.test(row))) return false;
+  const kept = rest.length === 0 && first.endsWith("...") ? first.slice(0, -3).trimEnd() : undefined;
+  return PLACEHOLDERS.some((line) => wrappedLine(rows, line) || (kept !== undefined && kept.length > line.indexOf(" mode") + 1 && line.startsWith(kept)));
 }
