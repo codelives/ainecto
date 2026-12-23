@@ -241,7 +241,7 @@ ainecto term restore                              # after a reboot: start again 
   terminal. A session cannot do this to itself: ending it also ends the command that would start it again. On the
   web, a new Claude Code or Antigravity session starts as a coordinator when this PC supports it and the coordinator
   rules option stays on.
-- Mail between a coordinator and its workers (`ainecto term mail`): a worker's question, result or exit wakes the
+- Mail between a coordinator and its workers (`ainecto term mail`): a worker's question, result, exit or stop wakes the
   coordinator, and the coordinator's answer or next instruction wakes the worker. When the input box is empty and
   nothing blocks it, one line saying how many messages wait is typed and submitted; progress alone wakes nobody. What
   you are typing is never replaced. A result closes that task without a review step (`mail review` is gone), and
@@ -261,9 +261,11 @@ ainecto term restore                              # after a reboot: start again 
 - When a worker stops without a result, its coordinator gets one mail from the terminal (`source: holder`, `stop`): the turn
   ended without a result or an open question (1.5 seconds later), the tool reported an error, its screen shows a usage limit,
   it waits on a permission, question or sign-in prompt, or the task was typed in but no turn started within 30 seconds.
-  Another mail follows when that prompt closes. Nothing is sent while the worker waits for an answer or for mail that is about
-  to wake it, or while a command it started still runs. The mail never contains what is on the worker's screen, and prompts are
-  still answered only by you. Sessions you start yourself are not watched.
+  When that prompt closes, another mail follows if the coordinator has read the first; otherwise the first is taken back.
+  Nothing is sent while the worker waits for an answer or for mail that is about to wake it, or while a command it started
+  still runs. The mail never contains what is on the worker's screen, and prompts are still answered only by you. Sessions
+  you start yourself are not watched. If sessions started before this version are still open, close all terminal sessions
+  and run `ainecto` again to get these mails.
 - Finished workers close on their own: after a worker reports its result, the coordinator has handled it and finished
   its turn, and the worker is idle. Its result stays in `ainecto term mail status`. A worker stays open while it is still
   working, someone is watching it or has typed into it since the report, or mail is unread. To keep one open, start it
