@@ -148,6 +148,8 @@ export interface CheckedMail extends MailExtras {
   from: string;
   replyTo?: string;
   data: MailData;
+  /** 연결한 상대의 질문에만 — 받은 쪽이 할 일({@link ANSWER_PEER}). 상대의 글이 아니라 holder 의 안내다. */
+  next?: string;
   /** 이번 한 건을 뺀 대기 수. */
   remaining: number;
 }
@@ -326,6 +328,10 @@ function isDroppable(mail: Mail): boolean {
 /** 안내의 Enter 뒤 제출이 확인되지 않았을 때의 고정 안내(holder 출처 question). */
 const NOTICE_UNCONFIRMED = "A mail notice for this worker was typed and Enter was pressed, but it was not confirmed as submitted; it may still be in the worker's input box. "
   + "The mail itself is stored. Check status --attempt first. If the worker does not take it, ask the user to look at its screen. Do not send the same instruction again.";
+
+/** 연결한 상대의 질문 곁에 늘 싣는다 — 연결 알림을 잊었거나(대화 압축) 규칙을 조심스럽게 읽은 앱이 «답해도 되나»를 사용자에게 되묻고 멈춘다(실물 12-24 Codex 0.178.0). */
+const ANSWER_PEER = "The user connected this session with the sender, so do not ask whether to answer. Do it now within what this session may already do, and send a report to the sender with "
+  + "this mailId as the reply target. If you may not or could not do it, say so in that report.";
 
 /** 보고 없는 종료의 고정 안내(holder 출처 report). */
 const MISSING_RESULT = "The worker ended before sending a result. Exit does not prove success; treat the task as unconfirmed and check its records.";
@@ -962,7 +968,8 @@ function resultMail(mailId: string, ref: ResultRef): Omit<Mail, "receipt" | "unr
 /** 읽는 쪽에 주는 한 건(남은 수 제외) — check 와 take 가 같은 모양을 준다. */
 function checkedOf(mail: Omit<Mail, "unread" | "version">): Omit<CheckedMail, "remaining"> {
   return { kind: mail.kind, mailId: mail.mailId, receipt: mail.receipt, trusted: false, from: mail.from,
-    ...(mail.replyTo !== undefined ? { replyTo: mail.replyTo } : {}), ...extrasOf(mail), data: dataOf(mail) };
+    ...(mail.replyTo !== undefined ? { replyTo: mail.replyTo } : {}), ...extrasOf(mail), data: dataOf(mail),
+    ...(mail.pairId !== undefined && mail.kind === "question" ? { next: ANSWER_PEER } : {}) };
 }
 
 function dataOf(mail: Pick<Mail, "data" | "body" | "pointer">): MailData {

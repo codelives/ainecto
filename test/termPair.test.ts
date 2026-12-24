@@ -165,6 +165,7 @@ describe("세션 연결 — 묻고 답하기", () => {
       const asked = await r.ask(from, to, seq(from), `질문 ${round}`);
       await settle();
       const { mail } = await r.take(to) as unknown as { mail: { mailId: string; receipt: string } };
+      expect(mail, "답해도 되는지 되묻지 않게 — 할 일은 상대의 글(data) 밖에").toMatchObject({ next: expect.stringContaining("do not ask whether to answer") });
       expect(mail).toMatchObject({ kind: "question", from: from.instance, fromName: from.name, mailId: asked.mailId, data: { body: `질문 ${round}` } });
       await expect(r.flow(to, { kind: "ack", receipt: mail.receipt })).rejects.toMatchObject({ code: "TERM_MAIL_UNANSWERED" });
       const number = seq(to);
@@ -175,6 +176,7 @@ describe("세션 연결 — 묻고 답하기", () => {
       await settle();
       const back = await r.take(from) as unknown as { mail: { receipt: string } };
       expect(back.mail).toMatchObject({ kind: "report", replyTo: mail.mailId, fromName: to.name });
+      expect(back.mail).not.toHaveProperty("next");
       await r.flow(from, { kind: "ack", receipt: back.mail.receipt });
       expect([a.mailbox.status().pending, b.mailbox.status().pending]).toEqual([0, 0]);
     }
