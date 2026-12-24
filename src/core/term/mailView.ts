@@ -168,6 +168,12 @@ export function mailAnswer(sent: { opId: string; session: string; instance: stri
   };
 }
 
+/** 연결 조작의 봉인 답 본문 — done: 그렇게 됐다(이미 그랬어도) · refused: 이을 수 없어 바뀐 것이 없다 · unknown: 답을 못 받아 모른다(화면이 진실이다). */
+export function pairAnswer(sent: { opId: string; session: string; instance: string; n: number; action: "pair" | "unpair" }, outcome: "done" | "refused" | "unknown"): Record<string, unknown> {
+  return { kind: "mail", opId: sent.opId, session: sent.session, instance: sent.instance, ok: outcome === "done",
+    result: { action: sent.action, requestN: sent.n, outcome } };
+}
+
 const VIEW_KEYS = ["revision", "pending", "needsUser", "droppableCount", "reason", "canInsert", "canDrop"];
 
 /**

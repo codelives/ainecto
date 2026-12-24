@@ -1,0 +1,44 @@
+{
+  "about": "두 세션 연결의 봉인 계약(화면 mailPair · 조작 kind=mail 의 pair·unpair · 답) — ainecto-cli·ainecto-front 시험이 같은 파일을 바이트 그대로 쓴다. 고치면 두 곳을 함께 고친다.",
+  "view": {
+    "valid": [
+      { "why": "이어진 상대 하나와 고를 수 있는 상대 하나", "mailPair": { "tool": "ready", "peers": [
+        { "instance": "11111111-1111-4111-8111-111111111111", "name": "tester", "label": "TESTER", "tool": "codex", "ready": true, "pairId": "33333333-3333-4333-8333-333333333333", "waiting": 1, "note": "unhandled" },
+        { "instance": "22222222-2222-4222-8222-222222222222", "name": "gem", "tool": "agy", "ready": false } ] } },
+      { "why": "상대 없음 · 우편 도구가 아직 등록 전", "mailPair": { "tool": "starting", "peers": [] } },
+      { "why": "이 판의 도구에는 우편을 붙일 수 없음", "mailPair": { "tool": "manual", "reason": "unsupported", "peers": [] } }
+    ],
+    "invalid": [
+      { "why": "모르는 칸(본문)", "mailPair": { "tool": "ready", "peers": [], "body": "x" } },
+      { "why": "상대의 모르는 칸", "mailPair": { "tool": "ready", "peers": [ { "instance": "11111111-1111-4111-8111-111111111111", "name": "a", "tool": "claude", "ready": true, "owner": "u" } ] } },
+      { "why": "이어지지 않은 상대에 안내", "mailPair": { "tool": "ready", "peers": [ { "instance": "11111111-1111-4111-8111-111111111111", "name": "a", "tool": "claude", "ready": true, "note": "decision" } ] } },
+      { "why": "이어진 상대에 안 읽은 수가 없음", "mailPair": { "tool": "ready", "peers": [ { "instance": "11111111-1111-4111-8111-111111111111", "name": "a", "tool": "claude", "ready": true, "pairId": "33333333-3333-4333-8333-333333333333" } ] } },
+      { "why": "주소가 UUID 가 아님", "mailPair": { "tool": "ready", "peers": [ { "instance": "a", "name": "a", "tool": "claude", "ready": true } ] } },
+      { "why": "manual 인데 사유 없음", "mailPair": { "tool": "manual", "peers": [] } }
+    ]
+  },
+  "request": {
+    "valid": [
+      { "session": "dev", "opId": "44444444-4444-4444-8444-444444444444", "instance": "55555555-5555-4555-8555-555555555555", "action": "pair", "peer": "11111111-1111-4111-8111-111111111111" },
+      { "session": "dev", "opId": "44444444-4444-4444-8444-444444444444", "instance": "55555555-5555-4555-8555-555555555555", "action": "unpair", "peer": "11111111-1111-4111-8111-111111111111" }
+    ],
+    "invalid": [
+      { "why": "상대 없음", "body": { "session": "dev", "opId": "44444444-4444-4444-8444-444444444444", "instance": "55555555-5555-4555-8555-555555555555", "action": "pair" } },
+      { "why": "이름은 받지 않는다", "body": { "session": "dev", "opId": "44444444-4444-4444-8444-444444444444", "instance": "55555555-5555-4555-8555-555555555555", "action": "pair", "peer": "tester" } },
+      { "why": "모르는 칸(지시)", "body": { "session": "dev", "opId": "44444444-4444-4444-8444-444444444444", "instance": "55555555-5555-4555-8555-555555555555", "action": "pair", "peer": "11111111-1111-4111-8111-111111111111", "body": "확인해" } }
+    ]
+  },
+  "answer": {
+    "sent": { "opId": "44444444-4444-4444-8444-444444444444", "session": "dev", "instance": "55555555-5555-4555-8555-555555555555", "n": 4, "action": "pair" },
+    "valid": [
+      { "outcome": "done", "body": { "kind": "mail", "opId": "44444444-4444-4444-8444-444444444444", "session": "dev", "instance": "55555555-5555-4555-8555-555555555555", "ok": true, "result": { "action": "pair", "requestN": 4, "outcome": "done" } } },
+      { "outcome": "refused", "body": { "kind": "mail", "opId": "44444444-4444-4444-8444-444444444444", "session": "dev", "instance": "55555555-5555-4555-8555-555555555555", "ok": false, "result": { "action": "pair", "requestN": 4, "outcome": "refused" } } },
+      { "outcome": "unknown", "body": { "kind": "mail", "opId": "44444444-4444-4444-8444-444444444444", "session": "dev", "instance": "55555555-5555-4555-8555-555555555555", "ok": false, "result": { "action": "pair", "requestN": 4, "outcome": "unknown" } } }
+    ],
+    "invalid": [
+      { "why": "다른 조작의 답", "body": { "kind": "mail", "opId": "44444444-4444-4444-8444-444444444444", "session": "dev", "instance": "55555555-5555-4555-8555-555555555555", "ok": true, "result": { "action": "unpair", "requestN": 4, "outcome": "done" } } },
+      { "why": "성공인데 ok 가 거짓", "body": { "kind": "mail", "opId": "44444444-4444-4444-8444-444444444444", "session": "dev", "instance": "55555555-5555-4555-8555-555555555555", "ok": false, "result": { "action": "pair", "requestN": 4, "outcome": "done" } } },
+      { "why": "다른 번호", "body": { "kind": "mail", "opId": "44444444-4444-4444-8444-444444444444", "session": "dev", "instance": "55555555-5555-4555-8555-555555555555", "ok": true, "result": { "action": "pair", "requestN": 5, "outcome": "done" } } }
+    ]
+  }
+}

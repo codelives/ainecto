@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { mailAnswer, mailFailure, mailReasonOf, mailView, readMailResult, readMailView, type MailFacts } from "../src/core/term/mailView";
+import { mailAnswer, mailFailure, mailReasonOf, mailView, pairAnswer, readMailPair, readMailResult, readMailView, type MailFacts } from "../src/core/term/mailView";
 import { frameBudget } from "../src/core/term/remoteFrame";
 import { sealedCommand, type WireCommand } from "../src/core/term/remoteChannel";
 import { listing, uploadSessions } from "../src/core/term/remoteSessions";
@@ -97,6 +97,24 @@ describe("우편 화면 자료(05c · 설계 6.1) — 순수", () => {
     expect(uploadSessions(listed.sessions.slice(0, 1), false)).toEqual(withoutMail!.body.sessions);
     const missing = listing([row({ name: "worker", instance: "22222222-2222-4222-8222-222222222222", owner })], [], "dest");
     expect(uploadSessions(missing.sessions, true), "값 없는 묶인 줄 — 통째로 뺀다").toEqual([]);
+  });
+});
+
+describe("두 세션 연결의 봉인 계약 — front 와 같은 예시", () => {
+  const pairs = JSON.parse(readFileSync(new URL("./fixtures/mail-pair-contract.json", import.meta.url), "utf8")) as {
+    view: { valid: { why: string; mailPair: object }[]; invalid: { why: string; mailPair: object }[] };
+    request: { valid: Record<string, string>[]; invalid: { why: string; body: Record<string, string> }[] };
+    answer: { sent: Parameters<typeof pairAnswer>[0]; valid: { outcome: Parameters<typeof pairAnswer>[1]; body: object }[] };
+  };
+
+  it("화면 칸은 맞는 모양만 · 조작은 정의한 칸만 · 답은 바이트 그대로", () => {
+    for (const { mailPair } of pairs.view.valid) expect(readMailPair({ mailPair })).toEqual(mailPair);
+    for (const { why, mailPair } of pairs.view.invalid) expect(readMailPair({ mailPair }), why).toBeUndefined();
+    const command = (body: Record<string, string>) => sealedCommand({ channelId: "c", n: 1, c: "x", kind: "mail", session: body.session, opId: body.opId },
+      new TextEncoder().encode(JSON.stringify(body)));
+    for (const body of pairs.request.valid) expect(command(body)).toEqual({ kind: "mail", ...body });
+    for (const { why, body } of pairs.request.invalid) expect(command(body), why).toBeUndefined();
+    for (const { outcome, body } of pairs.answer.valid) expect(pairAnswer(pairs.answer.sent, outcome)).toEqual(body);
   });
 });
 

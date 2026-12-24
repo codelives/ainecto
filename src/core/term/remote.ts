@@ -11,8 +11,9 @@ import { AGENT_EXECUTABLES, installedAgents } from "./agentLaunchRun";
 import { inputCancelled, TermError } from "./errors";
 import { isUuid, webSessionFolder, type TermPaths } from "./paths";
 import { AGENT_OPS, appliedSize, listedEnded, listedSessions, RETRY_CODE, sessionInstance, type SessionOwner, type TermRequestBody } from "./protocol";
-import { agyMainReady, outdatedHolder, outerCaps, relays, relaysFully, supportsRulesIntent, type OuterCaps, type OutdatedHolder } from "./holderTalk";
-import { RULES_SKIPS, type RulesSkip, type TermRulesInfo } from "./termRules";
+import { agyMainReady, outdatedHolder, outerCaps, relays, relaysFully, supportsPairs, supportsRulesIntent, type OuterCaps, type OutdatedHolder } from "./holderTalk";
+import { pairsWork } from "./pairDesk";
+import { plainTool, RULES_SKIPS, type RulesSkip, type TermAgentTool, type TermRulesInfo } from "./termRules";
 import { NotifyPump, notifyView } from "./webNotify";
 import { WEB_MAIN_TOOLS, type WebMainTool } from "./webLaunch";
 import {
@@ -26,16 +27,17 @@ import {
   type CommandKind,
   type HelloTrust,
   type ImageSkip,
+  type PairCommand,
   type WireCommand,
 } from "./remoteChannel";
 import { pruneImages, saveImage, type ImagePrune } from "./remoteImage";
 import { CALL_TIMEOUT_MS, retryWait } from "./remoteLimits";
 import { endedThatFit, listing, sessionsKey, uploadSessions, type Listing, type WireEnded } from "./remoteSessions";
-import { mailAnswer, mailFailure, readMailResult, type MailResult } from "./mailView";
+import { mailAnswer, mailFailure, pairAnswer, readMailResult, type MailResult } from "./mailView";
 import { PC_SESSION_NAME } from "./protocol";
 import { DAEMON_RESPONSE_TIMEOUT_MS, DAEMON_START_ATTEMPTS, INPUT_REFLECT_WAIT_MS } from "./limits";
 import { RemoteViewer, type ViewerLink } from "./remoteViewer";
-import { shellLineCommand } from "../os/launch";
+import { resolveCommand, shellLineCommand } from "../os/launch";
 import { ensurePrivateDir } from "../fs/privateFiles";
 import { existsSync, rmdirSync } from "node:fs";
 import { isAgentId } from "../agent/agents";
@@ -1512,6 +1514,7 @@ class CommandRunner {
    * ★다시 보내지 않는다 — 답을 못 받았으면 unknown(같은 opId 의 두 번째 실행은 holder 표 소비가 막는다). 로그에 본문 없음.
    */
   private async mail(wire: WireCommand, command: Extract<ChannelCommand, { kind: "mail" }>, polledAt: number): Promise<void> {
+    if ("peer" in command) return await this.pair(wire, command, polledAt);
     this.deps.log.write({ event: "remote_command", type: "mail", channelId: wire.channelId, n: wire.n, session: command.session, opId: command.opId,
       ...(wire.requestId ? { requestId: wire.requestId } : {}) });
     const deadline = wire.answerMs === undefined ? undefined : polledAt + wire.answerMs;
@@ -1543,6 +1546,32 @@ class CommandRunner {
     const body = mailAnswer({ opId: command.opId, session: command.session, instance: command.instance, n: wire.n }, result);
     const ok = body.ok === true;
     await this.sendResult(wire, "mail", command.session, command.opId, body, ok, ok ? undefined : code ?? result.outcome, true);
+  }
+
+  /** 두 세션 잇기·끊기 한 건 — 누구의 세션인지·이을 수 있는지는 holder 가 본다. 거절의 까닭은 로그에 남고 웹은 다음 화면을 본다. */
+  private async pair(wire: WireCommand, command: PairCommand, polledAt: number): Promise<void> {
+    this.deps.log.write({ event: "remote_command", type: "mail", channelId: wire.channelId, n: wire.n, session: command.session, opId: command.opId,
+      ...(wire.requestId ? { requestId: wire.requestId } : {}) });
+    let code: string | undefined;
+    if (this.remote() !== "on") code = "REMOTE_OFF";
+    else if (this.hooks.refuses(command.session, false)) code = "TERM_NO_SESSION";
+    else if (!this.hooks.mailOn()) code = "TERM_MAIL_UNSUPPORTED";
+    else if (wire.answerMs !== undefined && Date.now() >= polledAt + wire.answerMs) code = "TERM_SUBMIT_EXPIRED";
+    else {
+      try {
+        const result = await termRequestAfterCaps(this.deps.paths, this.control().connect(), (caps) => {
+          if (!caps || !supportsPairs(caps)) throw new TermError("TERM_MAIL_UNSUPPORTED", "The running term service cannot connect sessions yet; nothing was changed.");
+          return { op: "mail-pair", holder: caps.holder, web: true, action: { kind: command.action, a: command.instance, b: command.peer } };
+        });
+        if (!result.daemon) code = "TERM_DAEMON_GONE";
+      } catch (error) {
+        code = errorCode(error);
+        this.deps.log.write({ event: "remote_daemon_error", op: "mail-pair", session: command.session, code });
+      }
+    }
+    const outcome = code === undefined ? "done" : resultUnknown(code) ? "unknown" : "refused";
+    const body = pairAnswer({ opId: command.opId, session: command.session, instance: command.instance, n: wire.n, action: command.action }, outcome);
+    await this.sendResult(wire, "mail", command.session, command.opId, body, outcome === "done", code, true);
   }
 
   /**
@@ -1698,16 +1727,21 @@ class CommandRunner {
         this.hooks.resized(command.session, applied);
         return instance;
       }
-      case "create":
-        return await this.created(command, command.cwd, (cwd, project) => control.request({
-          op: "new",
-          name: command.name,
-          cwd,
-          command: command.command === undefined ? null : shellLineCommand(command.command, this.deps.sessionEnv),
-          env: this.deps.sessionEnv,
-          ...(project !== undefined ? { project } : {}),
-          kind: "user",   // 웹이 만드는 세션도 사람의 세션(리뷰 0.16.6 P1-4)
-        }));
+      case "create": {
+        const direct = this.directTool(command.argv);
+        const deadline = wire.answerMs === undefined ? undefined : polledAt + wire.answerMs;
+        return await this.created(command, command.cwd, async (cwd, project) => {
+          const at = { name: command.name, cwd, env: this.deps.sessionEnv, ...(project !== undefined ? { project } : {}) };
+          const inShell = { op: "new" as const, ...at, command: command.command === undefined ? null : shellLineCommand(command.command, this.deps.sessionEnv),
+            kind: "user" as const };   // 웹이 만드는 세션도 사람의 세션(리뷰 0.16.6 P1-4)
+          if (!direct) return await control.request(inShell);
+          const result = await termRequestAfterCaps(this.deps.paths, control.connect(), (caps) => (caps && supportsPairs(caps)
+            ? { op: "rules-new", holder: caps.holder, ...at, tool: direct.tool, ...(deadline !== undefined ? { deadline } : {}), intent: { kind: "plain", args: direct.args } }
+            : inShell));
+          if (!result.daemon) throw new TermError("TERM_DAEMON_GONE", "No term daemon is running.");
+          return result.data;
+        });
+      }
       case "create-main": {
         // ★만들 때마다 다시 본다(«5.2» 4) — 이 링크가 지금 그 도구를 알리고, 기한·요청 id 가 있고 아직 안 지났을 때만. 기한은 웹이 기다리는 끝과
         //   데몬 응답 기한 중 빠른 쪽(holder 도 이 기한으로 시작 직전을 본다).
@@ -1763,6 +1797,15 @@ class CommandRunner {
         return checked(result.data);
       }
     }
+  }
+
+  /**
+   * 셸 없이 바로 띄워 우편 준비를 붙일 수 있는 만들기인가(세션 연결 설계 «3») — 아는 옵션만 쓴 도구 명령이고 그 도구가 이 연결의 PATH 에 있을 때만. 로그인 셸에서만 찾히는
+   * 도구는 지금처럼 셸로 연다(그 세션은 다른 세션과 잇지 못한다).
+   */
+  private directTool(argv: readonly string[] | undefined): { tool: TermAgentTool; args: string[] } | undefined {
+    const tool = argv && pairsWork() ? plainTool(argv) : undefined;
+    return tool !== undefined && resolveCommand(tool, this.deps.sessionEnv) !== undefined ? { tool, args: argv!.slice(1) } : undefined;
   }
 
   /**

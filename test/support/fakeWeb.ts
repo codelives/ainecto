@@ -25,6 +25,7 @@ export interface OpenedFrame {
   mail?: Record<string, unknown>;
   /** 총괄·작업자의 우편 진행 칸(총괄 자동 수신) — 봉인 본문 그대로. */
   mailFlow?: Record<string, unknown>;
+  mailPair?: { tool: string; peers: Array<Record<string, unknown>> };
   instance: string;
   executedThrough: number;
 }
@@ -126,7 +127,7 @@ export class WebChannel {
   }
 
   /** 만들기 — {opId, requestId, meta}. */
-  async create(body: { name: string; projectUuid?: string; cwd?: string; command?: string }): Promise<Crud> {
+  async create(body: { name: string; projectUuid?: string; cwd?: string; command?: string; argv?: string[] }): Promise<Crud> {
     const opId = randomUUID();
     const requestId = randomUUID();
     const meta = { session: body.name, opId, ...(body.projectUuid ? { projectUuid: body.projectUuid } : {}) };
@@ -203,6 +204,14 @@ export class WebChannel {
     return { opId, requestId, meta: { session, opId } };
   }
 
+  /** 두 세션 잇기·끊기(세션 연결 설계 «10») — 선 위는 우편 조작과 같고 봉인 본문은 {opId, session, instance, action, peer}. */
+  async pair(session: string, instance: string, action: "pair" | "unpair", peer: string): Promise<Crud> {
+    const opId = randomUUID();
+    const requestId = randomUUID();
+    await this.send("mail", { opId, session, instance, action, peer }, { session, opId }, requestId);
+    return { opId, requestId, meta: { session, opId } };
+  }
+
   /** 이미지 붙여넣기(계약 §1) — kill 과 같은 선 위 칸 · 봉인 본문 {opId, session, instance, mime, d}. */
   async image(session: string, instance: string, mime: string, bytes: Uint8Array): Promise<ImageCrud> {
     return await this.imageFields(session, instance, { mime, d: Buffer.from(bytes).toString("base64") });
@@ -248,6 +257,7 @@ export class WebChannel {
         ...(body.check ? { check: body.check as { no: number; needed: boolean } } : {}),
         ...(body.mail ? { mail: body.mail as Record<string, unknown> } : {}),
         ...(body.mailFlow ? { mailFlow: body.mailFlow as Record<string, unknown> } : {}),
+        ...(body.mailPair ? { mailPair: body.mailPair as NonNullable<OpenedFrame["mailPair"]> } : {}),
         instance: String(body.instance),
         executedThrough: Number(body.executedThrough),
       });

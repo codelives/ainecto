@@ -99,7 +99,8 @@ export type ChannelCommand =
   | { kind: "input"; session: string; instance: string; bytes: Buffer }
   | { kind: "key"; session: string; instance: string; key: string }
   | { kind: "resize"; session: string; instance: string; cols: number; rows: number }
-  | { kind: "create"; opId: string; name: string; projectUuid?: string; cwd?: string; command?: string }
+  /** argv = command 와 같은 뜻의 인자 배열 — 우편 준비를 붙여 셸 없이 바로 띄울 수 있을 때만 쓴다(세션 연결 설계 «3»). 옛 다리는 이 칸을 읽지 않고 command 로 연다. */
+  | { kind: "create"; opId: string; name: string; projectUuid?: string; cwd?: string; command?: string; argv?: string[] }
   /**
    * 웹 표준 선택을 총괄로(총괄 웹·resume «3.1») — 체크한 선택에만. 봉인 본문은 정확히 {@link CREATE_MAIN_KEYS} 안의 칸 · 도구·옵션은 webLaunch 가 검증한다.
    * 명령·argv·폴더·환경·소유자·재개·첫 입력은 받지 않는다(칸이 있으면 명령이 아니다).
@@ -132,7 +133,11 @@ export type ChannelCommand =
    * check = 3저장소 공통 계약의 칸 — 0.21.6 holder 는 보지 않고, 다리는 0.21.5 이하 holder(필수로 읽는다)를 위해 그대로 넘긴다.
    */
   | ({ kind: "mail"; opId: string; session: string; instance: string; revision: number; check: number }
-    & ({ action: "insert" } | { action: "drop"; droppableCount: number }));
+    & ({ action: "insert" } | { action: "drop"; droppableCount: number }))
+  /** 이 세션과 peer(같은 소유자의 세션 인스턴스)를 잇거나 끊는다 — 두 번 해도 결과가 같아 표가 없다. 답 {@link pairAnswer}. */
+  | PairCommand;
+
+export type PairCommand = { kind: "mail"; opId: string; session: string; instance: string; action: "pair" | "unpair"; peer: string };
 
 /** device 명령의 봉인 안 action. T 는 32바이트. */
 export type DeviceAction =
@@ -486,8 +491,10 @@ export function sealedCommand(wire: WireCommand, plaintext: Uint8Array): Channel
       const command = body.command;
       if (!name || !opId || wire.session !== name || wire.opId !== opId || wire.projectUuid !== projectUuid) return undefined;
       if (command !== undefined && typeof command !== "string") return undefined;
+      const { argv } = body;
       return { kind: "create", opId, name, ...(projectUuid ? { projectUuid } : {}), ...(cwd ? { cwd } : {}),
-        ...(typeof command === "string" ? { command } : {}) };
+        ...(typeof command === "string" ? { command } : {}),
+        ...(command && Array.isArray(argv) && argv.every((word): word is string => typeof word === "string") ? { argv } : {}) };
     }
     case "create-main":
       return createMain(wire, body);
@@ -580,6 +587,12 @@ function agentCreate(wire: WireCommand, body: Record<string, unknown>): Extract<
 /** 봉인 우편 조작 본문(순수 — 계약 D) — 정의한 칸만, 수는 0 이상 정수, 버리기 건수는 1 이상. 선 위 칸 대조는 부르는 쪽(targets)이 이미 했다. */
 function mailCommand(body: Record<string, unknown>): Extract<ChannelCommand, { kind: "mail" }> | undefined {
   const keys = Object.keys(body);
+  if (body.action === "pair" || body.action === "unpair") {
+    const { opId, session, instance, peer, action } = body;
+    if (keys.length !== PAIR_KEYS.length || !keys.every((key) => PAIR_KEYS.includes(key)) || typeof opId !== "string" || typeof session !== "string"
+      || !isUuid(String(instance)) || !isUuid(String(peer))) return undefined;
+    return { kind: "mail", opId, session, instance: String(instance), action, peer: String(peer) };
+  }
   const expected = body.action === "insert" ? MAIL_INSERT_KEYS : body.action === "drop" ? MAIL_DROP_KEYS : undefined;
   if (!expected || keys.length !== expected.length || !keys.every((key) => expected.includes(key))) return undefined;
   const count = (value: unknown, min: number): value is number => Number.isSafeInteger(value) && (value as number) >= min;
@@ -592,6 +605,7 @@ function mailCommand(body: Record<string, unknown>): Extract<ChannelCommand, { k
 
 const MAIL_INSERT_KEYS = ["opId", "session", "instance", "revision", "check", "action"];
 const MAIL_DROP_KEYS = [...MAIL_INSERT_KEYS, "droppableCount"];
+const PAIR_KEYS = ["opId", "session", "instance", "action", "peer"];
 
 /** 봉인 본문의 d(표준 base64 — url 글자도 받는다) → 바이트(순수). 문자열이 아니거나 글자가 틀리면 undefined. */
 function base64Bytes(value: unknown): Buffer | undefined {
