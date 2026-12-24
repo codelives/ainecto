@@ -3,8 +3,8 @@ import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { agyWindows } from "./fixtures/agyWindows";
 import {
-  agentFile, attachInPty, call, coordinator, daemonPids, holderPids, inside, LONG, mode, noticed, ok, pastes, personCli, rig, screen, sessions, sleep, tool, typed, until,
-  useAgentRig, useTermRig, VERIFIED,
+  agentFile, attachInPty, call, coordinator, daemonPids, holderPids, inside, LONG, mode, noticed, ok, pastes, personCli, rig, runsLine, screen, sessions, sleep, tool, typed, until,
+  useAgentRig, USER_CLIS, userCli, useTermRig, VERIFIED,
 } from "./termRig";
 import { replaceFile } from "./support/replaceFile";
 
@@ -143,6 +143,33 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — agy(도구 없이 CLI 로 
     await noticed("lead");
     expect(await readOne("lead")).toMatchObject({ kind: "done", data: { result: "표지-결과" } });
   }, LONG);
+
+  it.each(USER_CLIS)("총괄도 작업자도 agy — 사용자의 ainecto 가 %s 여도 `ainecto …` 로 줄여 친 우편이 양쪽에서 된다 · 작업자는 총괄의 원래 PATH 를 물려받는다", async (version) => {
+    userCli(version);
+    const lead = await coordinator("agy");
+    const w = await hire(lead, "w", { tool: "agy" });
+    const mail = async (session: string, line: string, stdin = ""): Promise<any> => {
+      const { code, text } = await runsLine(session, `ainecto term mail ${line}`, stdin);
+      expect({ session, line, code, text }).toMatchObject({ code: 0 });
+      return JSON.parse(text);
+    };
+    const asked = await mail("w", `send --to ${lead} --seq 1 --type question --attempt ${w.attemptId} --stdin`, "표지-질문");
+    await noticed("lead");
+    const question = await mail("lead", "check");
+    expect(question).toMatchObject({ kind: "question", mailId: asked.mailId, data: { body: "표지-질문" } });
+    await mail("lead", `send --to ${w.instance} --seq 1 --type report --attempt ${w.attemptId} --reply-to ${asked.mailId} --stdin`, "표지-답");
+    await mail("lead", `ack ${question.receipt}`);
+    mode("w", "");
+    await noticed("w");
+    expect(await mail("w", "check")).toMatchObject({ data: { body: "표지-답" } });
+    await mail("w", `send --to ${lead} --seq 2 --type done --attempt ${w.attemptId} --outcome succeeded --stdin`, JSON.stringify({ result: "표지-결과", evidence: "근거" }));
+    await noticed("lead", 2);
+    expect(await mail("lead", "check")).toMatchObject({ kind: "done", data: { result: "표지-결과" } });
+
+    const paths = await Promise.all(["lead", "w"].map(async (session) => (await runsLine(session, 'echo "$PATH"')).text.trim().split(":")));
+    expect(paths[1], "작업자의 PATH 도 앞자리는 하나").toEqual(paths[0]);
+    expect(paths[0]!.slice(1).join(":")).toBe(rig.env.PATH);
+  }, LONG * 2);
 });
 
 describe.runIf(VERIFIED)("우편 자동 깨우기 — 여러 작업자의 한 바퀴", () => {

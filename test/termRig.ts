@@ -388,13 +388,32 @@ export async function runs(session: string, body: object): Promise<Reply> {
 
 /** 그 세션의 agy 가 스스로 진짜 CLI 한 번을 돌린다(--json) — {@link runs} 처럼 사람의 입력이 아니다. 성공이면 표준 출력, 아니면 표준 오류의 JSON. */
 export async function runsCli(session: string, argv: string[], stdin = ""): Promise<any> {
+  return JSON.parse((await runsLine(session, [process.execPath, ...rig.nodeArgs, "--json", ...argv].map(quote).join(" "), stdin)).text);
+}
+
+/** 그 세션의 agy 가 셸 한 줄을 그대로 돌린다 — 모델이 `ainecto …` 로 줄여 치는 자리. 종료 코드와 나온 글(오류 포함). */
+export async function runsLine(session: string, line: string, stdin = ""): Promise<{ code: number; text: string }> {
   counter += 1;
   const file = (suffix: string): string => join(rig.home, `own-${counter}.${suffix}`);
   writeFileSync(file("in"), stdin);
-  const line = [process.execPath, ...rig.nodeArgs, "--json", ...argv].map(quote).join(" ");
-  replaceFile(agentFile(session, "run"), `${line} < ${quote(file("in"))} > ${quote(file("tmp"))} 2>&1; mv ${quote(file("tmp"))} ${quote(file("out"))}`);
-  await until(() => existsSync(file("out")), `${argv.slice(0, 3).join(" ")} run by ${session}`);
-  return JSON.parse(readFileSync(file("out"), "utf8"));
+  replaceFile(agentFile(session, "run"), `(${line}) < ${quote(file("in"))} > ${quote(file("text"))} 2>&1; echo $? > ${quote(file("tmp"))}; mv ${quote(file("tmp"))} ${quote(file("code"))}`);
+  await until(() => existsSync(file("code")), `${line.slice(-60)} run by ${session}`);
+  return { code: Number(readFileSync(file("code"), "utf8")), text: readFileSync(file("text"), "utf8") };
+}
+
+/** 사용자의 PATH 에 있는 `ainecto` — 0.7.0 은 `term` 을 모르고, 0.25.0·0.26.0 은 연결 우편의 `--peer` 만 모른다. none 은 설치하지 않은 PC(npx 만 쓴다). */
+export const USER_CLIS = ["0.7.0", "0.25.0·0.26.0", "none"] as const;
+
+/** 그 판의 `ainecto` 만 사용자의 PATH 에 둔다(빈칸이 든 폴더) — {@link useAgentRig} 다음, 세션을 열기 전에. `term` 이 아닌 명령에는 받은 인자와 PATH 를 적는다. */
+export function userCli(version: (typeof USER_CLIS)[number]): void {
+  const folder = join(rig.home, "user bin");
+  rig.env.PATH = `${join(rig.home, "bin")}:${folder}:/usr/bin:/bin`;
+  if (version === "none") return;
+  mkdirSync(folder);
+  const term = version === "0.7.0" ? `echo 'Error: Unknown command "term".'; exit 1`
+    : `for arg in "$@"; do [ "$arg" = --peer ] && { echo "TERM_USAGE: Unknown option --peer."; exit 1; }; done; exec ${[process.execPath, ...rig.nodeArgs].map(quote).join(" ")} "$@"`;
+  writeFileSync(join(folder, "ainecto"), `#!/bin/sh\n[ "$1" = term ] && { ${term}; }\necho "user ainecto: $*"; echo "$PATH"\n`);
+  chmodSync(join(folder, "ainecto"), 0o755);
 }
 
 /** 관리 PTY 밖(이 시험 프로세스)에서 한 번 — 사용자가 연 표준 새 실행 자리. */

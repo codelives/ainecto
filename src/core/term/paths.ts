@@ -49,6 +49,8 @@ export interface TermPaths {
   holderImages: string;
   /** holder 가 불러온 계산 모듈 사본 `<computeDir>/<내용 지문>/compute.mjs`(세션 유지 구조 3-2) — holder 가 뜰 때 비운다. */
   computeDir: string;
+  /** 우편을 명령으로 읽는 세션(agy)의 PATH 맨 앞 자리(mailBin.ts) — holder 가 뜰 때 제 것으로 바꿔 쓴다. */
+  mailBin: string;
   /** 웹 터미널에 붙여넣은 이미지(0700 · 파일 0600) — 원격 다리가 쓰고 24시간 지나면 지운다(remoteImage.ts). */
   images: string;
 }
@@ -136,6 +138,7 @@ export function termPaths(home: string = homedir(), platform: NodeJS.Platform = 
     outerLockFile: join(dir, "outer.lock"),
     holderImages: join(dir, "holder"),
     computeDir: join(dir, "compute"),
+    mailBin: join(dir, "bin"),
     outerAbstractLockName: `\0ainecto-term-${process.getuid?.() ?? "na"}-${createHash("sha256").update(dir).digest("hex")}-outer.lock`,
     images: join(dir, "images"),
   };

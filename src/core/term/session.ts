@@ -60,6 +60,8 @@ export interface SessionSpec {
   rules?: TermRulesInfo;
   /** 우편 도구 준비(총괄 자동 수신) — 역할이 있는 생성에만. */
   mail?: MailSetup;
+  /** 이 세션의 PATH 맨 앞에 둘 폴더(mailBin.ts). ★env 에는 넣지 않는다 — 작업자가 총괄의 env 를 물려받는다. */
+  bin?: string;
 }
 
 /** 세션이 계산 모듈을 얻는 곳 — holder 가 자기 자리(computeSlot)를 넘긴다. */
@@ -262,7 +264,7 @@ export class TermSession {
     beforeSpawn?.();
     const pty = ptyModule.spawn(plan.pty.file, plan.pty.commandLine, {
       cwd: spec.cwd,
-      env: { ...spec.env, [SESSION_ENV]: spec.name },
+      env: { ...spec.env, ...(spec.bin !== undefined ? { PATH: [spec.bin, spec.env.PATH].filter(Boolean).join(":") } : {}), [SESSION_ENV]: spec.name },
       ...(spec.cols && spec.rows ? { cols: spec.cols, rows: spec.rows } : {}),
     });
     const screen = new headless.Terminal({ cols: pty.cols, rows: pty.rows, allowProposedApi: true });

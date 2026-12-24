@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAILBOX_MAX_ITEMS } from "../src/core/term/limits";
-import { agentFile, call, firstArgs, inside, LONG, mode, noticed, ok, pastes, personCli, ROOT, runs, runsCli, sessions, sleep, tool, typed, until, useAgentRig, useTermRig,
-  VERIFIED } from "./termRig";
+import { agentFile, call, firstArgs, inside, LONG, mode, noticed, ok, pastes, personCli, ROOT, rig, runs, runsCli, runsLine, sessions, sleep, tool, typed, until,
+  useAgentRig, USER_CLIS, userCli, useTermRig, VERIFIED } from "./termRig";
 
 /**
  * 두 세션 연결 — 진짜 CLI·바깥·holder·PTY 와 가짜 도구 셋(claude·codex·agy 자리). 판정표는 termPair.test.ts, 실제 모델의 왕복은 docs/term-mail-wake-field-results.md 의 몫이다.
@@ -243,4 +243,34 @@ describe.runIf(VERIFIED)("두 세션 연결 — 진짜 PTY", () => {
     expect(source.match(/this\.sessions\.(?:delete|clear)\(/g)).toEqual(["this.sessions.delete("]);
     expect(source.match(/this\.pairs\.ended\(/g)).toHaveLength(1);
   });
+
+  it.each(USER_CLIS)("agy 가 `ainecto …` 로 줄여 쳐도 — 사용자의 ainecto 가 %s 일 때, 읽고 답하고 먼저 묻는다 · 나머지 명령은 사용자의 것이 받는다", async (version) => {
+    userCli(version);
+    const dev = await open("dev", "claude", "--continue");
+    const gem = await open("gem", "agy", "--dangerously-skip-permissions", "--continue");
+    await link("dev", "gem");
+    await greeted("dev");
+    await noticed("gem");
+    const mail = async (line: string, stdin = ""): Promise<any> => {
+      const { code, text } = await runsLine("gem", `ainecto term mail ${line}`, stdin);
+      expect({ line, code, text }).toMatchObject({ code: 0 });
+      return JSON.parse(text);
+    };
+    const hello = await mail("check");
+    expect(hello).toMatchObject({ link: "paired", from: dev });
+    await mail(`ack ${hello.receipt}`);
+
+    const asked = await tool("dev", { action: "send", to: gem, seq: 1, type: "question", body: "표지-질문" }, true);
+    await noticed("gem", 2);
+    expect(await mail("check")).toMatchObject({ mailId: asked.mailId, data: { body: "표지-질문" } });
+    expect(await mail(`send --peer --to ${dev} --seq ${(await mail("status")).nextSeq} --type report --reply-to ${asked.mailId} --stdin`, "근거")).toMatchObject({ status: "stored" });
+    expect((await tool("dev", { action: "take", noticeId: await noticed("dev", 2) }, true)).mail).toMatchObject({ kind: "report", replyTo: asked.mailId, data: { body: "근거" } });
+    expect(await mail(`send --peer --to ${dev} --seq 2 --type question --stdin`, "표지-되물음")).toMatchObject({ status: "stored" });
+    expect((await tool("dev", { action: "take", noticeId: await noticed("dev", 3) }, true)).mail).toMatchObject({ kind: "question", data: { body: "표지-되물음" } });
+
+    // 우편이 아닌 명령은 사용자의 ainecto 가, 사용자의 PATH 그대로 받는다 — 거기서 연 세션에 이 폴더가 물려 가지 않는다.
+    const other = await runsLine("gem", "ainecto open 'a  b'");
+    expect(other).toEqual(version === "none" ? { code: 127, text: expect.stringContaining("not found") }
+      : { code: 0, text: `user ainecto: open a  b\n${rig.env.PATH}\n` });
+  }, LONG * 2);
 });

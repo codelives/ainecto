@@ -41,6 +41,7 @@ import { mailReasonOf, type MailResult, type MailView } from "./mailView";
 import { ComputeSlot } from "./computeSlot";
 import { runningCommand, runningImage, sweepHolderImages } from "./holderImage";
 import { TermSession, type InputOrigin, type SessionCompute, type SessionInfo, type SessionSink, type SessionSpec } from "./session";
+import { writeMailBin } from "./mailBin";
 import { MailWake } from "./mailWake";
 import { NotifyDesk } from "./notifyDesk";
 import { PairDesk } from "./pairDesk";
@@ -141,7 +142,14 @@ export async function runHolder(options: HolderOptions): Promise<number> {
     // 옛 사본이 남을 뿐이다(내용마다 경로가 달라 새 모듈을 막지 않는다) — 이유는 남긴다.
     log.write({ event: "compute_error", what: "clear", message: errorMessage(error) });
   }
-  const holder = new Holder(paths, log, info, manifest, ended, endedUnread, pending.length > 0, compute);
+  let mailBin: string | undefined;
+  try {
+    mailBin = await writeMailBin(paths, runningCommand());
+  } catch (error) {
+    // agy 가 친 `ainecto` 가 사용자의 판으로 갈 뿐이다(세션은 열린다) — 이유는 남긴다.
+    log.write({ event: "mail_bin_error", message: errorMessage(error) });
+  }
+  const holder = new Holder(paths, log, info, manifest, ended, endedUnread, pending.length > 0, compute, mailBin);
   await holder.listen();
   log.write({ event: "holder_start", pid: process.pid, version: options.version, holder: info.holder, socket: holder.address });
   process.on("SIGTERM", () => void holder.shutdown("SIGTERM"));
@@ -346,6 +354,8 @@ class Holder {
     private endedPendingFile: boolean,
     /** 계산 모듈 자리(설계 3-2) — 열린 세션이 계산할 때마다 지금 모듈을 쓴다. */
     private readonly compute: ComputeSlot,
+    /** 우편을 명령으로 읽는 세션의 PATH 맨 앞 자리({@link writeMailBin}) — 못 썼으면 없음. */
+    private readonly mailBin: string | undefined,
   ) {
     this.server = createServer((socket) => this.accept(socket));
   }
@@ -1434,8 +1444,9 @@ class Holder {
       failed: (what, error) => this.log.write({ event: "compute_error", what: `${entry.name}: ${what}`, message: errorMessage(error) }),
     };
     const { beforeSpawn, ...launch } = role ?? {};
+    const byCommand = launch.mail !== undefined && "cli" in launch.mail && this.mailBin !== undefined;
     return await TermSession.start(
-      { ...entry, env, cols, rows, ...launch },
+      { ...entry, env, cols, rows, ...launch, ...(byCommand ? { bin: this.mailBin } : {}) },
       (ended, exitCode, signal) => this.sessionEnded(ended, exitCode, signal),
       computing,
       undefined,
