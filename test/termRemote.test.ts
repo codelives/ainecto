@@ -974,7 +974,12 @@ describe("원격 다리 E2E — 실 데몬 + 서버 대역 + 시험 브라우저
     await other.input("a", otherFrame.instance, "still-on\r");
     await frameWhere(other, "a", (f) => lines(f.text).includes("still-on"), "other channel still works");
     const broken = await other.channel.seal("key", { session: "a", instance: otherFrame.instance, key: "enter" }, { session: "a" });
-    other.push({ ...broken, c: `${broken.c.slice(0, -2)}AA` });
+    // 태그의 마지막 바이트를 뒤집는다 — 고정한 글자로 바꾸면 우연히 원본과 같을 수 있다.
+    const bytes = Buffer.from(broken.c, "base64url");
+    bytes[bytes.length - 1]! ^= 0xff;
+    const flipped = bytes.toString("base64url");
+    expect(flipped).not.toBe(broken.c);
+    other.push({ ...broken, c: flipped });
     await until(() => other.closedReason() !== undefined, "broken tag closes");
     expect(other.closedReason()).toBe("DECRYPT_FAILED");
     run.stop.abort();
