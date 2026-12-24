@@ -271,9 +271,12 @@ ainecto term restore                              # after a reboot: start again 
   `ainecto term mail send --peer`. It can be connected only when it is started with `--dangerously-skip-permissions`: in its
   other modes it asks you before each of these commands or runs them in a sandbox that cannot reach the mailbox. Not
   available on Windows yet.
-- In an Antigravity session that uses mail (also a coordinator or a worker), `ainecto term mail` always runs the version
-  that opened the session, even when the `ainecto` on your PATH is older or missing. Every other `ainecto` command there
-  runs your own.
+- An Antigravity session that uses mail (also a coordinator or a worker) has a small `ainecto` first on its PATH. It runs
+  `ainecto term mail` with the version of the running terminal service, even when your own `ainecto` is older or missing,
+  and passes every other command to your own. It is skipped when `ainecto` is called by its full path or through `npx`,
+  or when the shell puts another one first (an alias, a function, a startup file that rebuilds the PATH). The terminal
+  service writes this file, `~/.ainecto/term/bin/ainecto`, each time it starts. If it cannot, your own `ainecto` reads the
+  mail; without one, the session gets no mail notices and cannot be connected.
 - To change a busy worker's direction at once, the coordinator adds `--interrupt` to `ainecto term mail send … --type report
   --attempt <id>` (or `interrupt` in the mail tool). It presses Esc once, waits for the turn to end and submits the mail
   notice. Nothing is pressed while a prompt is open, text is in the input box, or the state is unknown; the mail then
