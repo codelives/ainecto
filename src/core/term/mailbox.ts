@@ -25,7 +25,8 @@ import type { WorkerStop } from "./workerStops";
  *         본문·수령표는 take 가 제출된 묶음에서 한 건씩 준다(수령 기록). check 가 먼저 본 건은 수동으로 넘긴다. 보류 결과의 수령은 승격 뒤에도 같은 표로 잇는다.
  *         수신함에 넣는 곳은 deliver 한 곳이다. 시도 상태는 holder(workerAttempt)가 갖고, 여기는 guard·results 로만 묻는다.
  *   세션 연결(원본은 pairDesk.ts): 사람이 이은 두 세션 사이의 글은 pairId 를 달고 자동 안내된다. 질문은 답을 저장하는
- *         순간 닫힌다(답 없이는 ack 하지 못한다). 답은 그 질문이 온 연결이 살아 있는 동안에만 받는다. 연결이 끝나면 표시만 떼어 일반 우편으로 남긴다(unlink).
+ *         순간 닫힌다(답 없이는 ack 하지 못한다). 물을 때 답 한 건의 자리도 물은 쪽에 잡는다(asked) — 두 함이 질문으로 차도 답은 들어간다.
+ *         답은 그 질문이 온 연결이 살아 있는 동안에만 받는다. 연결이 끝나면 표시만 떼어 일반 우편으로 남긴다(unlink).
  *   웹 알림(06): 알림마다 받을 때의 PC 연결 주체(owner)를 붙인다. 연결이 다른 주체로 바뀐 동안은 막힌다(relink) — 이미 붙인 안내로도 못 읽고 세지도 않는다.
  */
 export type MailType = "report" | "question";
@@ -359,6 +360,8 @@ export class Mailbox {
   results: ResultSource | undefined;
   /** 자동 안내 번호 → 고정한 건·진행·직전 수령. at = 처음 제출이 확인된 때 · reminded = 한 번 더 알렸다. 유효한 건이 없어지면 지운다. */
   private readonly notices = new Map<string, { refs: MailRef[]; state: NoticeState; last?: string; recalled?: true; at?: number; reminded?: true }>();
+  /** 연결한 상대에게 묻고 아직 답을 받지 못한 질문 → 그 연결. 답 한 건씩의 자리를 잡아 둔다({@link room}) — 두 함이 질문으로 차도 서로 답할 수 있다. */
+  private readonly asked = new Map<string, string>();
   /** 마지막으로 다 처리한 안내 — 뒤따르는 take 에 done 으로 답한다. */
   private finishedNotice: string | undefined;
   /** 시도 → 그 시도의 글 중 이 세션에 본문이 닿은 수({@link give}). */
@@ -412,8 +415,13 @@ export class Mailbox {
       else checkPeerReply(question, peer?.pairId);
     }
     const notice = letter.type === "done" ? recipient.nextNotice() : undefined;
-    if (!notice && recipient.items.length >= MAILBOX_MAX_ITEMS) {
-      throw new TermError("TERM_MAIL_FULL", `The session ${letter.to} already has ${MAILBOX_MAX_ITEMS} unread mails; nothing was stored. Try again after it reads some.`);
+    // 연결한 상대의 답은 물을 때 잡아 둔 자리에 들어간다.
+    const reserved = "replyTo" in letter && letter.replyTo !== undefined && recipient.asked.has(letter.replyTo);
+    if (!notice && !reserved && recipient.room() === 0) {
+      throw new TermError("TERM_MAIL_FULL", `The mailbox of ${letter.to} is full (${MAILBOX_MAX_ITEMS} mails, counting the answers it waits for); nothing was stored. Try again after it reads some.`);
+    }
+    if (peer && letter.type === "question" && this.room() === 0) {
+      throw new TermError("TERM_MAIL_FULL", "Your own mailbox has no room for the answer; nothing was stored. Read and handle some mail first.");
     }
     guard?.(notice);
     let receipt: StoredReceipt;
@@ -423,10 +431,12 @@ export class Mailbox {
       receipt = { status: "stored", mailId: notice.mailId, to: letter.to, seq: letter.seq, attemptId: letter.attemptId,
         delivery: notice.delivery === "deferred" ? "deferred" : "queued" };
     } else {
+      if (reserved && "replyTo" in letter) recipient.asked.delete(letter.replyTo!);
       const mailId = recipient.deliver("needsUser" in letter
         ? { kind: "question", from: this.address, body: letter.body, needsUser: true, decision: "open", taskId: letter.taskId, attemptId: letter.attemptId }
         : { kind: letter.type, from: this.address, body: letter.body, ...(letter.replyTo !== undefined ? { replyTo: letter.replyTo } : {}), ...letter.attempt,
           ...(peer?.pairId !== undefined ? { pairId: peer.pairId, fromName: peer.fromName, ...(peer.asksUser ? { needsUser: true as const } : {}) } : {}) });
+      if (peer?.pairId !== undefined && letter.type === "question") this.asked.set(mailId, peer.pairId);
       const attempt = "attempt" in letter ? letter.attempt : undefined;
       receipt = { status: "stored", mailId, to: letter.to, seq: letter.seq, ...(attempt ? { attemptId: attempt.attemptId } : {}) };
       const question = "replyTo" in letter && letter.replyTo !== undefined ? this.items.find((item) => item.mailId === letter.replyTo) : undefined;
@@ -474,31 +484,31 @@ export class Mailbox {
    * holder 의 전달 확인 질문(총괄 자동 수신 설계 «2» Enter 뒤) — 작업자의 말도 사람 결정도 아니다. 자리가 없거나 닫혔으면 넣지 않고 거짓(부르는 쪽이 기록한다).
    */
   deliverCheck(ref: Pick<ResultRef, "from" | "taskId" | "attemptId">): boolean {
-    if (this.closed || this.items.length >= MAILBOX_MAX_ITEMS) return false;
+    if (this.closed || this.room() === 0) return false;
     this.deliver({ kind: "question", source: "holder", ...ref, body: NOTICE_UNCONFIRMED });
     return true;
   }
 
   /** 멈춘 작업자 알림 한 건(workerStops) — 넣은 우편의 ID. 자리가 없거나 닫혔으면 넣지 않고 undefined. */
   deliverStop(ref: Pick<ResultRef, "from" | "taskId" | "attemptId">, stop: WorkerStop, body: string): string | undefined {
-    if (this.closed || this.items.length >= MAILBOX_MAX_ITEMS) return undefined;
+    if (this.closed || this.room() === 0) return undefined;
     return this.deliver({ kind: stop === "prompt-closed" ? "report" : "question", source: "holder", stop, ...ref, body });
   }
 
-  /** 이 세션이 그 세션과 이어졌다는 알림 한 건(pairDesk). 자리가 없거나 닫혔으면 넣지 않고 거짓. */
-  deliverLink(pairId: string, peer: { address: string; name: string }, body: string): boolean {
-    if (this.closed || this.items.length >= MAILBOX_MAX_ITEMS) return false;
+  /** 이 세션이 그 세션과 이어졌다는 알림 한 건 — 부르는 쪽(pairDesk)이 양쪽의 자리({@link room})를 먼저 본다. */
+  deliverLink(pairId: string, peer: { address: string; name: string }, body: string): void {
     this.deliver({ kind: "report", source: "holder", link: "paired", pairId, from: peer.address, fromName: peer.name, body });
-    return true;
   }
 
   /**
    * 연결이 끝났다 — 아직 안 읽은 연결 알림은 없애고, 나머지는 일반 우편으로 남긴다(저절로 안내하지 않고, 답 없이 확인할 수 있다). 이미 안내에 실렸으면 뺀다({@link recall}).
-   * ended = 해제가 아니라 상대 세션이 끝났다 — 이미 온 답은 계속 안내한다(물은 쪽이 끝없이 기다리지 않게).
+   * 그 연결에 물은 답의 자리도 놓는다. ended = 해제가 아니라 상대 세션이 끝났다 — 이미 온 답은 계속 안내한다(물은 쪽이 끝없이 기다리지 않게).
    */
   unlink(pairId: string, ended: boolean): void {
     const linked = this.items.filter((item) => item.pairId === pairId && !(ended && item.kind === "report" && item.link === undefined));
-    if (linked.length === 0) return;
+    const waitedFor = [...this.asked].filter(([, asked]) => asked === pairId);
+    if (linked.length === 0 && waitedFor.length === 0) return;
+    for (const [mailId] of waitedFor) this.asked.delete(mailId);
     for (const item of linked) {
       this.recall(item);
       delete item.pairId;
@@ -586,7 +596,7 @@ export class Mailbox {
         throw new TermError("TERM_MAIL_NO_RECIPIENT", `The worker ${question.from} is not running; close the question with --dismiss instead.`);
       }
       checkBody(action.body);
-      if (worker.items.length >= MAILBOX_MAX_ITEMS) {
+      if (worker.room() === 0) {
         throw new TermError("TERM_MAIL_FULL", `The worker ${question.from} already has ${MAILBOX_MAX_ITEMS} unread mails; the question stays open.`);
       }
       replyId = worker.deliver({ kind: "report", source, from: this.address, replyTo: mailId, attemptId, body: action.body });
@@ -609,9 +619,9 @@ export class Mailbox {
     return replyId === undefined ? { mailId, status: "dismissed" } : { mailId, status: "answered", replyId };
   }
 
-  /** 웹 알림이 쓸 수 있는 빈자리 — 다리는 이만큼만 읽는다. */
+  /** 새 글이 쓸 수 있는 빈자리 — 용량에서 가진 글과 기다리는 답({@link asked})의 자리를 뺀 것. ★용량 판정은 모두 여기 한 곳이다. 웹 알림의 다리는 이만큼만 읽는다. */
   room(): number {
-    return Math.max(0, MAILBOX_MAX_ITEMS - this.items.length);
+    return Math.max(0, MAILBOX_MAX_ITEMS - this.items.length - this.asked.size);
   }
 
   /** 웹 알림 한 쪽(06) — 부르는 쪽이 자리({@link room})를 먼저 본다. owner = 받은 PC 연결의 주체. 안 읽은 같은 알림은 새 판으로 바꿔 맨 뒤로(옛 수령표·실행권은 무효). */
@@ -667,7 +677,7 @@ export class Mailbox {
 
   /** 다음 결과 참조 — 바꾸지 않고 계산만(배정은 {@link placeResult}). */
   private nextNotice(): Notice {
-    return { mailId: randomUUID(), order: this.orders + 1, delivery: this.items.length < MAILBOX_MAX_ITEMS ? "queued" : "deferred" };
+    return { mailId: randomUUID(), order: this.orders + 1, delivery: this.room() > 0 ? "queued" : "deferred" };
   }
 
   /** 배정을 확정한다 — 자리가 있었으면 넣고, 없으면 보류(시도에만)로 판만 올린다. */
@@ -689,7 +699,7 @@ export class Mailbox {
   private freed(): void {
     if (!this.results) return;
     for (const { notice, ref } of [...this.results.deferred()].sort((a, b) => a.notice.order - b.notice.order)) {
-      if (this.items.length >= MAILBOX_MAX_ITEMS) return;
+      if (this.room() === 0) return;
       // 보류 중에 선점·수령했으면 그 표시를 잇는다 — 안내가 고정한 판도 항목 판(1)으로 옮긴다.
       const marks = this.early.get(notice.mailId);
       this.early.delete(notice.mailId);
@@ -947,6 +957,7 @@ export class Mailbox {
     this.lastAck = undefined;
     this.closedDecisions = [];
     this.notices.clear();
+    this.asked.clear();
     this.early.clear();
     this.heardCounts.clear();
     this.finishedNotice = undefined;

@@ -218,7 +218,7 @@ export class PairDesk {
     return session;
   }
 
-  /** 이을 수 없는 까닭 — 후보 목록과 맺기가 같은 판정({@link mismatched})을 쓰고, 맺을 때는 양쪽의 우편 준비까지 본다. */
+  /** 이을 수 없는 까닭 — 후보 목록과 맺기가 같은 판정({@link mismatched})을 쓰고, 맺을 때는 양쪽의 우편 준비와 알림이 들어갈 자리까지 본다. */
   private problem(a: TermSession, b: TermSession): string | undefined {
     if (!pairsWork()) return "Connecting sessions does not work on Windows yet, because the app in front of a session cannot be checked there";
     const mismatch = this.mismatched(a, b);
@@ -229,6 +229,7 @@ export class PairDesk {
       if (tool.state === "manual") {
         return `"${shownName(session)}" was not opened with mail (${tool.reason}); save it, close it and open the same conversation again as a claude, codex or agy session`;
       }
+      if (session.mailbox.room() === 0) return `The mailbox of "${shownName(session)}" is full; let it handle some mail, then try again`;
     }
     return undefined;
   }

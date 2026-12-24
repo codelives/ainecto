@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAIL_ESCALATE_AFTER_MS, MAIL_REMIND_AFTER_MS } from "../src/core/term/limits";
+import { MAIL_ESCALATE_AFTER_MS, MAIL_REMIND_AFTER_MS, MAILBOX_MAX_ITEMS } from "../src/core/term/limits";
 import { MailWake } from "../src/core/term/mailWake";
 import { readMailPair } from "../src/core/term/mailView";
 import { PairDesk, PEER_RULES } from "../src/core/term/pairDesk";
@@ -297,7 +297,78 @@ describe("세션 연결 — 해제와 끝남", () => {
   });
 });
 
+/** 함에 일반 우편을 찰 때까지 넣는다 — 넣은 수. */
+function fill(from: FakeSession, to: FakeSession): number {
+  for (let count = 0; ; count += 1) {
+    try {
+      from.mailbox.send(to.mailbox, { to: to.instance, seq: from.mailbox.status().nextSeq, type: "report", body: "일반" });
+    } catch (error) {
+      expect(error).toMatchObject({ code: "TERM_MAIL_FULL" });
+      return count;
+    }
+  }
+}
 const next = (session: FakeSession): number => session.mailbox.status().nextSeq;
+
+describe("세션 연결 — 함이 찼을 때", () => {
+  it("서로 묻다가 양쪽 함이 차도 답은 모두 들어간다 — 물을 때 답의 자리도 잡고, 다른 우편은 그 자리를 쓰지 못한다", async () => {
+    const r = rig();
+    const [a, b, c] = [await r.open("a"), await r.open("b"), await r.open("c")];
+    await connected(r, a, b);
+    a.open = false;
+    b.open = false;
+    const asked: Array<[FakeSession, FakeSession, string]> = [];
+    const tries = async (from: FakeSession, to: FakeSession): Promise<boolean> => {
+      const seq = next(from);
+      try {
+        asked.push([to, from, (await r.ask(from, to, seq)).mailId]);
+        return true;
+      } catch (error) {
+        expect(error).toMatchObject({ code: "TERM_MAIL_FULL" });
+        expect(next(from), "거절된 질문은 번호를 쓰지 않는다").toBe(seq);
+        return false;
+      }
+    };
+    while (await tries(a, b) || await tries(b, a));
+    expect(asked.length).toBeGreaterThan(2);
+    for (const session of [a, b]) fill(c, session);
+    for (const [from, to, question] of asked) expect(await r.answer(from, to, next(from), question)).toMatchObject({ status: "stored" });
+    for (const session of [a, b]) {
+      expect(session.mailbox.status().pending).toBeLessThanOrEqual(MAILBOX_MAX_ITEMS);
+      for (let mail = session.mailbox.check(); "receipt" in mail; mail = session.mailbox.check()) session.mailbox.ack(mail.receipt);
+      expect(session.mailbox.room(), "다 처리하면 빈 함이다").toBe(MAILBOX_MAX_ITEMS);
+    }
+  });
+
+  it("답을 받을 자리가 없으면 묻지 못하고 까닭을 말한다 · 해제하거나 상대가 끝나면 잡아 둔 자리를 놓는다", async () => {
+    for (const how of ["해제", "끝남"] as const) {
+      const r = rig();
+      const [a, b, c] = [await r.open("a"), await r.open("b"), await r.open("c")];
+      await connected(r, a, b);
+      b.open = false;
+      await r.ask(a, b, 1);
+      expect(a.mailbox.room()).toBe(MAILBOX_MAX_ITEMS - 1);
+      expect(fill(c, a)).toBe(MAILBOX_MAX_ITEMS - 1);
+      await expect(r.ask(a, b, 2)).rejects.toMatchObject({ code: "TERM_MAIL_FULL", message: expect.stringContaining("Your own mailbox") });
+      if (how === "해제") r.pairs.unpair(a.instance, b.instance);
+      else r.end(b);
+      expect(fill(c, a), how).toBe(1);
+    }
+  });
+
+  it("한쪽 함이라도 차 있으면 잇지 않는다 — 어느 쪽도 바뀌지 않고, 자리가 나면 양쪽이 안내를 받는다", async () => {
+    const r = rig();
+    const [a, b, c] = [await r.open("a"), await r.open("b"), await r.open("c")];
+    fill(c, b);
+    expect(() => r.pairs.pair(a.instance, b.instance)).toThrowError(expect.objectContaining({ code: "TERM_PAIR_REFUSED", message: expect.stringContaining('"b"') }));
+    expect([r.pairs.list(), a.mailbox.status().pending]).toEqual([[], 0]);
+    const mail = b.mailbox.check() as { receipt: string };
+    b.mailbox.ack(mail.receipt);
+    expect(r.pairs.pair(a.instance, b.instance).created).toBe(true);
+    await settle();
+    expect([a.pasted.length, b.pasted.length]).toEqual([1, 1]);
+  });
+});
 
 describe("세션 연결 — 끊긴 연결의 질문과 안내", () => {
   /** 그 질문에 아무 길로도 답할 수 없다 — 저장 0 · 번호 그대로 · 질문은 남아 답 없이 처리할 수 있다. */
