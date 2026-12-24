@@ -879,10 +879,11 @@ class Holder {
 
   /**
    * 두 세션의 연결을 맺고·끊고·본다 — 사람만: PC 명령은 바깥이 확인한 소유자가 관리 PTY 밖에서 부른 것({@link ownerCheck} — 세션 안의 AI 가 스스로 잇지 못한다),
-   * 웹은 등록된 다리의 표로 연 연결이 자기 소유자의 세션에만(우편 조작과 같은 경계).
+   * 웹은 지금 등록된 «사람» 다리가 낸 요청({@link assertWebCaller} — 웹 총괄과 같다)이 자기 소유자의 세션에만.
    */
   private async mailPair(connection: HolderConnection, { action, web, owner, caller }: Extract<TermRequest, { op: "mail-pair" }>): Promise<unknown> {
-    if (!web) await this.ownerCheck(owner, caller);
+    if (web) await this.assertWebCaller(connection, this.remoteLink, caller);
+    else await this.ownerCheck(owner, caller);
     if (action.kind === "list") {
       if (web) throw new TermError("TERM_BAD_REQUEST", "The web reads connections from each session's screen.");
       return { pairs: this.pairs.list() };
@@ -1130,7 +1131,7 @@ class Holder {
   }
 
   /**
-   * 웹 총괄 요청의 출처(총괄 웹·resume «3.2» 3·4) — 이 연결이 지금 등록된 «사람» 다리의 표로 열렸고, 바깥이 잰 호출자가 등록 때의 그 살아 있는
+   * 웹에서 사람만 할 수 있는 요청(웹 총괄·두 세션 연결)의 출처(총괄 웹·resume «3.2» 3·4) — 이 연결이 지금 등록된 «사람» 다리의 표로 열렸고, 바깥이 잰 호출자가 등록 때의 그 살아 있는
    * pc-bridge 세션(같은 객체·인스턴스)이다. 로컬 범위("all")·범위 없음·다른 표·일반 PTY·끊긴 계보·PID 재사용·동명 다리 교체는 모두 거절한다.
    * ★일반 실행으로 낮추지 않는다.
    */
@@ -1691,7 +1692,7 @@ interface RemoteLink {
 
 /** 웹 총괄 요청의 자격 거절 — 일반 실행으로 낮추지 않는다. */
 function webRefusal(why: string): TermError {
-  return new TermError("TERM_BAD_REQUEST", `A coordinator can be started from the web only through this PC's own connection (${why}); no session was started.`);
+  return new TermError("TERM_BAD_REQUEST", `From the web, only you can do this, through this PC's own connection (${why}); nothing was started or changed.`);
 }
 
 /** 웹 총괄이 없는 도구(Codex) — rules-new 웹 갈래와 agent-create 가 같은 문구로 거절한다. */

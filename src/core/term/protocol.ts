@@ -264,8 +264,8 @@ export type TermWorkerRequestBody =
   /** 총괄이 전하는 사용자의 답 — 자기 작업자의 결정 질문(replyTo = 질문의 mailId)에. userAnswer = 사용자가 한 말 그대로. */
   | { op: "worker-relay"; holder: string; attemptId: string; replyTo: string; userAnswer: string; caller?: LineageEntry[]; deadline?: number }
   /**
-   * 두 세션 연결(설계 ainecto-term-pair-link-design «4») — 맺고 끊는 것은 사람만: PC 명령이면 바깥이 붙인 소유자 확인으로, web 이면 등록된 다리의 표로 연 연결이
-   * 자기 소유자의 세션만. 답 = {@link PairList}(list) · {pairId}(pair) · {unpaired}(unpair).
+   * 두 세션 연결(설계 ainecto-term-pair-link-design «4») — 맺고 끊는 것은 사람만: PC 명령이면 바깥이 붙인 소유자 확인으로, web 이면 지금 등록된 사람의 다리가 낸
+   * 요청으로 자기 소유자의 세션만. 답 = {@link PairList}(list) · {pairId}(pair) · {unpaired}(unpair).
    */
   | { op: "mail-pair"; holder: string; action: PairAction; web?: true; caller?: LineageEntry[]; owner?: OwnerProof; deadline?: number }
   /** 0.22.0 holder 의 사람 검토(가 P0-4) — 바깥이 그 holder 에 중계만 한다. 이 판 holder 는 말에 없고 받으면 거절한다. */

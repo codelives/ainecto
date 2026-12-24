@@ -606,7 +606,7 @@ class CliLink {
   /**
    * 총괄의 직접 위임(term 우편함 07 · 설계 «4.1»·«5.1») — ★holder 가 그 op 를 모르면 보내지 않고 거절한다(미실행 확정). 응답 기한을 싣고(구 CLI 면 지금부터),
    * 호출자 계보를 덮어쓰고, 사람 전용 op(결정·--owner 조회·PC 명령의 연결 관리)에는 소유자 확인 결과를 붙인다. CLI 가 실은 caller·owner 는 버린다.
-   * rules-new 는 계보를 못 재도 보낸다 — holder 가 원래 명령의 plain 으로 연다(새 총괄 권한 없음). 단 웹 intent 는 계보가 증거라 못 재면 거절한다.
+   * rules-new 는 계보를 못 재도 보낸다 — holder 가 원래 명령의 plain 으로 연다(새 총괄 권한 없음). 단 웹 intent 와 웹의 연결 관리는 계보가 증거라 못 재면 거절한다.
    * ★intent 를 모르는 holder 에는 intent 요청을 넘기지 않는다(총괄 웹·resume 설계 «5.1» — 칸이 버려져 다른 뜻으로 실행되지 않게).
    * ★끼어들기 칸을 모르는 holder 에도 같다 — 칸이 버려져 보통 우편이 되면 보낸 쪽은 멈춘 줄 안다.
    * ★종결 계약(workerV2)을 선언하지 않은 holder(0.22.0)에는 새 위임(worker-start·worker-continue)을 보내지 않는다 — 이미 맡긴 시도의 결과·조회·질문·결정·검토만 잇는다(가 P0-4).
@@ -621,11 +621,10 @@ class CliLink {
         message: `${outdatedHolderText(this.outer.holder.version)} Nothing was started or changed.` } }, startedAt);
       return;
     }
-    const fromWeb = request.op === "mail-pair" && request.web === true;
-    const person = (request.op === "mail-pair" && !fromWeb) || request.op === "worker-decide" || request.op === "worker-review" || (request.op === "worker-status" && request.query.ownerMain !== undefined);
+    const person = (request.op === "mail-pair" && !request.web) || request.op === "worker-decide" || request.op === "worker-review" || (request.op === "worker-status" && request.query.ownerMain !== undefined);
     const { owner: _owner, ...rest } = request as TermWorkerRequestBody & { id: string; owner?: unknown };
     this.forwardWithCaller(stampDeadline(rest as TermWorkerRequestBody & { id: string }, startedAt + DAEMON_RESPONSE_TIMEOUT_MS), startedAt,
-      { person, optional: fromWeb || (request.op === "rules-new" && intent?.kind !== "web") });
+      { person, optional: request.op === "rules-new" && intent?.kind !== "web" });
   }
 
   /**
