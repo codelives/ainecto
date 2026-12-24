@@ -43,6 +43,7 @@ import { runningCommand, runningImage, sweepHolderImages } from "./holderImage";
 import { TermSession, type InputOrigin, type SessionCompute, type SessionInfo, type SessionSink, type SessionSpec } from "./session";
 import { MailWake } from "./mailWake";
 import { NotifyDesk } from "./notifyDesk";
+import { PairDesk } from "./pairDesk";
 import { newMailServer, withMailTool, type MailLaunchFacts } from "./mailLaunch";
 import { mainCommand, planMainLaunch, type MainFacts, type MainStart, type TermAgentTool, type TermRulesInfo } from "./termRules";
 import { probeAgy, probeCodexNoDaemon, probeSnapshotOff } from "./snapshotProbe";
@@ -250,9 +251,18 @@ class Holder {
   private readonly processStarts = new WeakMap<TermSession, { pid: number; probe: Promise<{ started?: string; reason?: string }> }>();
   /** 책을 못 읽은 동안 ack 한 instance — 다시 읽은 파일에서 되살리지 않는다. */
   private readonly endedAcked = new Set<string>();
+  /** 사람이 이은 두 세션(메모리만) — 맺고 끊는 증명은 {@link mailPair} 가 본다. */
+  private readonly pairs: PairDesk = new PairDesk({
+    sessions: () => this.sessions.values(),
+    live: (instance) => this.live(instance),
+    mailTool: (session) => this.desk.mailTool(session),
+    linked: (session) => this.linked(session),
+    noted: (event, { pairId, ends }) => this.log.write({ event: `mail_${event}`, pairId, sessions: ends }),
+  });
   /** 07 장부 — 작업 슬롯·시도·작업자 수명·총괄 결과 참조(메모리만). */
   private readonly desk: WorkerDesk = new WorkerDesk({
-    live: (instance) => [...this.sessions.values()].find((session) => session.instance === instance),
+    live: (instance) => this.live(instance),
+    peers: this.pairs,
     caller: (lineage) => this.mailCaller(lineage),
     nameTaken: (name) => this.sessions.has(name) || this.starting.has(name) || this.manifest.some((entry) => entry.name === name),
     claimName: (name) => this.starting.add(name),
@@ -261,7 +271,7 @@ class Holder {
       kind: "user", ...(spec.project !== undefined ? { project: spec.project } : {}) }, main.spec.env, spec.cols, spec.rows, { owner: main.owner },
     { launch: spec.launch, role: "sub", rules: spec.rules, mail: spec.mail, beforeSpawn }),
     mailFacts: (tool, at, context) => this.mailFacts(tool, at, context),
-    linked: (session) => session.owner === undefined || (this.remoteLink !== undefined && this.remoteLink.bridge.alive && sameOwner(this.remoteLink.owner, session.owner)),
+    linked: (session) => this.linked(session),
     discard: (worker) => this.killSession(worker),
     owner: (proof, caller) => this.ownerCheck(proof, caller),
     hears: (session) => this.notify.hears(session),
@@ -275,6 +285,7 @@ class Holder {
       this.notifySessions();
       this.wake.all();
       this.stops.all();
+      this.pairs.refresh();
     },
   });
   /** 고른 세션의 웹 알림 구독(06) — 세션과 함께 사라진다. */
@@ -294,6 +305,7 @@ class Holder {
     cardDismissed: (session, code) => this.log.write({ event: "mail_card_dismiss", name: session.name, ...(code !== undefined ? { code } : {}) }),
     missed: (session, items) => this.log.write({ event: "mail_notice_missed", name: session.name,
       told: this.desk.noticeMissed(session, items.find((item) => item.attemptId !== undefined)?.attemptId) }),
+    overdue: () => this.pairs.refresh(),
     failed: (session, message) => this.log.write({ event: "mail_notice_error", name: session.name, message }),
   });
   /** 멈춘 작업자를 총괄에게 알리기 — 세션의 변화(session.onWake)와 장부의 변화(all)에서만 본다. */
@@ -677,7 +689,9 @@ class Holder {
           const { screen, modes } = await session.readStyled(range, connection);
           const mail = request.channel === undefined ? undefined : this.mailFor(connection, session, request.channel);
           const mailFlow = mail && this.desk.flowView(session);
-          return { data: { name: request.name, instance: session.instance, ...screen, modes, ...(mail ? { mail } : {}), ...(mailFlow ? { mailFlow } : {}) } };
+          const mailPair = mail && this.pairs.view(session);
+          return { data: { name: request.name, instance: session.instance, ...screen, modes, ...(mail ? { mail } : {}), ...(mailFlow ? { mailFlow } : {}),
+            ...(mailPair ? { mailPair } : {}) } };
         }
         const lines = await session.read(range, connection);
         return { data: { name: request.name, instance: session.instance, lines, modes: await session.modes() } };
@@ -767,6 +781,11 @@ class Holder {
       }
       case "mail-send": {
         const session = await this.mailCaller(request.caller);
+        // 연결한 상대에게 가는 질문과 그 답은 상대를 깨운다 — 우편 도구가 없는 세션(agy)도 이 명령으로 묻고 답한다.
+        if (this.pairs.carries(session, request)) {
+          const { to, seq, body, replyTo } = request;
+          return { data: this.pairs.send(session, replyTo === undefined ? { to, seq, body, type: "question" } : { to, seq, body, type: "report", replyTo }) };
+        }
         // ★둘 다 일반이거나 같은 소유자일 때만 받는 세션이 있다 — 한쪽만 묶였거나 소유자가 다르면 «받을 세션 없음»(번호 소모·저장 0 · 05a).
         const recipient = [...this.sessions.values()].find((candidate) => candidate.instance === request.to
           && (candidate.owner === undefined ? session.owner === undefined : session.owner !== undefined && sameOwner(candidate.owner, session.owner)));
@@ -842,6 +861,9 @@ class Holder {
       case "worker-relay":
         this.assertHolder(request.holder);
         return { data: await this.desk.relay(request, this.deskContext(connection, request)) };
+      case "mail-pair":
+        this.assertHolder(request.holder);
+        return { data: await this.mailPair(connection, request) };
       case "worker-review":
         // 0.22.0 holder 로의 중계 op — 이 판 holder 는 말에 싣지 않아 바깥이 보내지 않는다.
         throw new TermError("TERM_MAIL_UNSUPPORTED", "This term holder has no person review; nothing was changed.");
@@ -853,6 +875,36 @@ class Holder {
     const deadline = request.deadline ?? Date.now() + DAEMON_RESPONSE_TIMEOUT_MS;
     return { requestId: request.id, ...(request.caller ? { caller: request.caller } : {}), ...("owner" in request && request.owner ? { owner: request.owner } : {}),
       deadline, signal: connection.gone.signal, origin: () => this.origin(connection, deadline) };
+  }
+
+  /**
+   * 두 세션의 연결을 맺고·끊고·본다 — 사람만: PC 명령은 바깥이 확인한 소유자가 관리 PTY 밖에서 부른 것({@link ownerCheck} — 세션 안의 AI 가 스스로 잇지 못한다),
+   * 웹은 등록된 다리의 표로 연 연결이 자기 소유자의 세션에만(우편 조작과 같은 경계).
+   */
+  private async mailPair(connection: HolderConnection, { action, web, owner, caller }: Extract<TermRequest, { op: "mail-pair" }>): Promise<unknown> {
+    if (!web) await this.ownerCheck(owner, caller);
+    if (action.kind === "list") {
+      if (web) throw new TermError("TERM_BAD_REQUEST", "The web reads connections from each session's screen.");
+      return { pairs: this.pairs.list() };
+    }
+    const viewer = this.viewer(connection);
+    for (const instance of web ? [action.a, action.b] : []) {
+      const session = this.live(instance);
+      if (viewer === undefined || viewer === "all" || !session?.owner || !sameOwner(viewer, session.owner)) {
+        throw new TermError("TERM_NO_SESSION", `No session of this account has the address ${instance}; nothing was changed.`);
+      }
+    }
+    return action.kind === "pair" ? this.pairs.pair(action.a, action.b) : { unpaired: this.pairs.unpair(action.a, action.b) };
+  }
+
+  /** 지금 표에 등록된 살아 있는 세션 — 인스턴스로. */
+  private live(instance: string): TermSession | undefined {
+    return [...this.sessions.values()].find((session) => session.instance === instance);
+  }
+
+  /** 묶인 세션이면 지금 등록된 PC 연결이 같은 소유자의 것인가 — 묶이지 않은 세션은 늘 참. */
+  private linked(session: TermSession): boolean {
+    return session.owner === undefined || (this.remoteLink !== undefined && this.remoteLink.bridge.alive && sameOwner(this.remoteLink.owner, session.owner));
   }
 
   /** 새 세션 하나(new) — 기본 Agent 를 설정 없이 만드는 길({@link agentCreate})도 여기다. */
@@ -1399,6 +1451,7 @@ class Holder {
     void this.processStart(session, session.info().pid);
     this.notifySessions();
     this.log.write({ event: "session_start", name: entry.name, pid: session.info().pid, cwd: entry.cwd, shell: entry.command === null, role: session.role });
+    this.pairs.refresh();
   }
 
   /**
@@ -1415,6 +1468,7 @@ class Holder {
     }
     // ★07 — current 검사 «앞에서» 인스턴스별로(kill 로 표에서 먼저 빠진 작업자·총괄도 실제 끝에서 한 번).
     this.desk.ended(session);
+    this.pairs.ended(session);
     const agy = this.agyRules.get(session.instance);
     if (agy) {
       this.agyRules.delete(session.instance);

@@ -283,6 +283,14 @@
       "subscription",
       "change",
       "names"
+    ],
+    "mail-pair": [
+      "holder",
+      "action",
+      "web",
+      "caller",
+      "owner",
+      "deadline"
     ]
   }
 }

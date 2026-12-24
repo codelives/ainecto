@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agyMainReady, delegationRefusal, HOLDER_TALK, holderCaps, keepOpenRoute, OUTER_TALK, outdatedHolder, outerWorkerMarks, relays, supportsInterrupt, supportsRulesIntent, supportsWorkerV1, supportsWorkerV2, type HolderCaps,
+import { agyMainReady, delegationRefusal, HOLDER_TALK, holderCaps, keepOpenRoute, OUTER_TALK, outdatedHolder, outerWorkerMarks, relays, supportsInterrupt, supportsRulesIntent, supportsWorkerV1, supportsPairs, supportsWorkerV2, type HolderCaps,
   type OuterCaps } from "../src/core/term/holderTalk";
 import { parseClientMessage } from "../src/core/term/protocol";
 
@@ -35,6 +35,7 @@ const SAMPLE_BY_OP: Record<string, Record<string, unknown>> = {
   "worker-status": { owner: OWNER_PROOF },
   "worker-decide": { owner: OWNER_PROOF, action: { kind: "dismiss" } },
   "mail-flow": { action: { kind: "letter", to: "00000000-0000-4000-8000-000000000004", seq: 1, type: "report", attemptId: "00000000-0000-4000-8000-000000000008", body: "b" }, interrupt: true },
+  "mail-pair": { action: { kind: "pair", a: "00000000-0000-4000-8000-000000000004", b: "00000000-0000-4000-8000-000000000006" }, web: true, owner: OWNER_PROOF },
   "agent-create": { selection: { context: "00000000-0000-4000-8000-00000000000c", model: "m", effort: "low" } },
 };
 
@@ -71,6 +72,13 @@ describe("07 작업자 기능 판정 — 바깥 표지와 실제 holder 말이 �
     else talk[op] = talk[op]!.filter((item) => item !== field);
     return talk;
   };
+
+  it("두 세션 연결 — 양쪽 말에 mail-pair 가 있어야 하고, 없어도 07 위임은 그대로다", () => {
+    expect(supportsPairs(full)).toBe(true);
+    for (const old of [{ ...full, talk: without("mail-pair") }, { ...full, outerTalk: without("mail-pair") }, { ...full, talk: without("rules-new", "intent") }]) {
+      expect([supportsPairs(old), supportsWorkerV2(old)]).toEqual([false, true]);
+    }
+  });
 
   it("workerV2 표지 + 03·04·07 필수 op·칸이 모두 있으면 지원", () => {
     expect(supportsWorkerV2(full)).toBe(true);

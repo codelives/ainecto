@@ -3,12 +3,12 @@ import { heldStep, mailPointer, type NoticeHold, type NoticeOutcome, type Pointe
 import type { InputOrigin, TermSession } from "./session";
 import { agentInputResult } from "./agentPaste";
 import { errorCode, errorMessage, TermError } from "./errors";
-import { INPUT_REFLECT_WAIT_MS } from "./limits";
+import { INPUT_REFLECT_WAIT_MS, MAIL_ESCALATE_AFTER_MS, MAIL_REMIND_AFTER_MS } from "./limits";
 
 /**
  * 우편 자동 깨우기(총괄 자동 수신 설계 «2») — 알릴 건이 생기거나 막던 조건이 풀리면 그 세션의 빈 입력칸에 안내 한 줄을 넣는다.
  * 무엇이 깨움 사유인지·누구에게 갈 수 있는지는 WorkerDesk 가 정한다({@link WakeHost}). 여기는 세션마다 한 번에 한 쓰기와 보류한 안내만 안다.
- * ★주기 조회·타이머·횟수 제한이 없다 — 세션과 holder 가 변화를 알릴 때({@link look}·{@link all})만 다시 본다.
+ * ★주기 조회·횟수 제한이 없다 — 세션과 holder 가 변화를 알릴 때({@link look}·{@link all})만 다시 본다. 타이머는 연결한 상대의 우편을 제출한 뒤 두 번뿐이다({@link watch}).
  */
 export interface WakeHost {
   sessions(): Iterable<TermSession>;
@@ -26,6 +26,8 @@ export interface WakeHost {
   cardDismissed(session: TermSession, code?: string): void;
   /** Enter 를 쓴 안내가 제출됐는지 확인되지 않는다 — 작업자면 총괄에게 한 번 알린다. */
   missed(session: TermSession, items: readonly WakeCandidate[]): void;
+  /** 연결한 상대의 우편을 알린 지 오래됐다 — 아직 안 읽었으면 화면이 그렇게 보인다. */
+  overdue(session: TermSession): void;
   failed(session: TermSession, message: string): void;
 }
 
@@ -41,11 +43,17 @@ export interface InterruptReceipt {
 const normalMail = (interruptReason: string): InterruptReceipt => ({ interrupt: "normal-mail", interruptReason });
 const unconfirmed = (interruptReason: string): InterruptReceipt => ({ interrupt: "unknown", interruptReason });
 
+/** 붙였고 아직 Enter 를 누르지 않은 안내 — again = 이미 제출했던 안내를 한 번 더(우편함의 진행 표시는 건드리지 않는다). */
+interface Held {
+  pointer: Pointer;
+  items: readonly WakeCandidate[];
+  again?: true;
+}
+
 interface Slot {
   scheduled: boolean;
   busy: boolean;
-  /** 붙였고 아직 Enter 를 누르지 않은 안내. */
-  held?: { pointer: Pointer; items: readonly WakeCandidate[] };
+  held?: Held;
   /** 쓰기 직전에 거절된 때의 입력 조건(session.noticeMark) — 그대로면 다시 시도하지 않는다. */
   refused?: string;
   /** 쓰는 중(busy)에 온 변화의 수 · 그 다음 변화를 기다리는 끼어들기({@link MailWake.nextChange}). */
@@ -165,7 +173,7 @@ export class MailWake {
       return;
     }
     if (!session.alive) return;
-    const work = slot.held ? this.resume(session, slot, slot.held) : this.start(session, slot);
+    const work = slot.held ? this.resume(session, slot, slot.held) : this.start(session, slot) ?? this.remind(session, slot);
     if (!work) return;
     slot.busy = true;
     void work.catch((error: unknown) => this.host.failed(session, errorMessage(error))).finally(() => {
@@ -186,8 +194,25 @@ export class MailWake {
     if (slot.refused === mark || !origin) return undefined;
     const noticeId = session.mailbox.claimNotice(items);
     if (noticeId === undefined) return undefined;
-    const pointer = mailPointer(session.mailbox.noticeRefs(noticeId).length, noticeId, readsByCli(session));
-    return session.typeNotice(pointer, origin, this.hold(session, pointer, items), returned).then((outcome) => this.settle(session, slot, { pointer, items }, outcome, mark));
+    const held = { pointer: mailPointer(session.mailbox.noticeRefs(noticeId).length, noticeId, readsByCli(session)), items };
+    return session.typeNotice(held.pointer, origin, this.hold(session, held), returned).then((outcome) => this.settle(session, slot, held, outcome, mark));
+  }
+
+  /** 연결한 상대의 우편을 알렸는데 오래 안 읽었다 — 차례가 끝난 빈칸에 같은 안내를 한 번만 더 넣는다. 어느 도구든 쉬는 중에만. */
+  private remind(session: TermSession, slot: Slot): Promise<void> | undefined {
+    const noticeId = session.mailbox.reminder();
+    if (noticeId === undefined || !this.host.receives(session) || !session.turnEnded() || !session.noticeReady()) return undefined;
+    const mark = session.noticeMark();
+    const origin = this.host.origin();
+    if (slot.refused === mark || !origin) return undefined;
+    const held: Held = { pointer: mailPointer(session.mailbox.noticeRefs(noticeId).length, noticeId, readsByCli(session)), items: [], again: true };
+    return session.typeNotice(held.pointer, origin, this.hold(session, held)).then((outcome) => this.settle(session, slot, held, outcome, mark));
+  }
+
+  /** 처음 제출한 연결 우편 — 한 번 더 알릴 때와 화면에 남길 때 한 번씩 다시 본다. 그 전에 읽었으면 그때 할 일이 없다. */
+  private watch(session: TermSession): void {
+    setTimeout(() => this.look(session), MAIL_REMIND_AFTER_MS).unref();
+    setTimeout(() => this.host.overdue(session), MAIL_ESCALATE_AFTER_MS).unref();
   }
 
   /**
@@ -208,8 +233,8 @@ export class MailWake {
   }
 
   /** 보류한 안내 — 온전히 남아 있고 막던 것이 풀렸으면 Enter 만, 지워졌으면 정리한다. 붙인 뒤 사람이 손댔으면 누르지 않고 보류로 둔다. */
-  private resume(session: TermSession, slot: Slot, held: NonNullable<Slot["held"]>): Promise<void> | undefined {
-    const { pointer, items } = held;
+  private resume(session: TermSession, slot: Slot, held: Held): Promise<void> | undefined {
+    const { pointer } = held;
     const step = heldStep(session.pointerSight(pointer), pointer, session.enterCount(), session.noticeTouched(pointer));
     if (step === "wait") return undefined;
     if (step === "release") {
@@ -222,37 +247,41 @@ export class MailWake {
     }
     const mark = session.noticeMark();
     const origin = this.host.origin();
-    if (!rested(session) || !session.noticeOpen() || !this.host.receives(session) || this.idle(session, pointer) || slot.refused === mark || !origin) return undefined;
-    return session.pressNotice(pointer, origin, this.hold(session, pointer, items, true)).then((outcome) => this.settle(session, slot, held, outcome, mark));
+    if (!rested(session, held) || !session.noticeOpen() || !this.host.receives(session) || this.idle(session, held) || slot.refused === mark || !origin) return undefined;
+    return session.pressNotice(pointer, origin, this.hold(session, held, true)).then((outcome) => this.settle(session, slot, held, outcome, mark));
   }
 
-  /** 거둔 알림뿐인 안내(웹 알림의 주체가 바뀌었거나 껐다 · 멈췄던 작업자가 풀렸다)인가 — 누르지 않는다. 알릴 다른 우편이 있으면 누른다: 읽을 것이 없는 줄이 그 우편을 막지 않게. */
-  private idle(session: TermSession, pointer: Pointer): boolean {
-    return session.mailbox.recalled(pointer.noticeId) && this.host.batch(session).length === 0;
+  /** 거둔 알림뿐인 안내(웹 알림의 주체가 바뀌었거나 껐다 · 멈췄던 작업자가 풀렸다 · 연결을 끊었다)이거나, 그 사이 읽은 우편을 한 번 더 알리는 줄인가 — 누르지 않는다. 알릴 다른 우편이 있으면 누른다: 읽을 것이 없는 줄이 그 우편을 막지 않게. */
+  private idle(session: TermSession, { pointer, again }: Held): boolean {
+    return (again ? !session.mailbox.untaken(pointer.noticeId) : session.mailbox.recalled(pointer.noticeId)) && this.host.batch(session).length === 0;
   }
 
   /** 두 쓰기 직전의 관계 재확인과 시도 기록. 붙인 뒤에는 사유가 사라졌어도 그 줄의 Enter 는 이어 간다(take 는 유효한 것만 준다) — 거둔 알림뿐이면({@link idle}) 아니다. */
-  private hold(session: TermSession, pointer: Pointer, items: readonly WakeCandidate[], typed = false): NoticeHold {
+  private hold(session: TermSession, held: Held, typed = false): NoticeHold {
     const { mailbox } = session;
+    const { pointer, items, again } = held;
     return {
       check: () => {
         if (!this.host.receives(session)) throw new TermError("TERM_MAIL_NOT_ACCEPTED", "the session can no longer receive this mail");
-        if (!rested(session)) throw new TermError("TERM_SUBMIT_CHANGED", "the app started working again; the notice waits for its turn to end");
-        if (!typed && !this.host.wakes(session, valid(items, mailbox.noticeRefs(pointer.noticeId)))) {
+        if (!rested(session, held)) throw new TermError("TERM_SUBMIT_CHANGED", "the app started working again; the notice waits for its turn to end");
+        if (!typed && !(again ? mailbox.reminder() === pointer.noticeId : this.host.wakes(session, valid(items, mailbox.noticeRefs(pointer.noticeId))))) {
           throw new TermError("TERM_MAIL_GONE", "the mail was handled before the notice was typed");
         }
-        if (typed && this.idle(session, pointer)) throw new TermError("TERM_MAIL_GONE", "everything in this notice was taken back before it was read");
+        if (typed && this.idle(session, held)) throw new TermError("TERM_MAIL_GONE", "everything in this notice was taken back before it was read");
       },
       typed: () => {
         typed = true;
-        mailbox.markNotice(pointer.noticeId, "held");
+        if (again) mailbox.markReminded(pointer.noticeId);
+        else mailbox.markNotice(pointer.noticeId, "held");
       },
       // 확인되기 전까지는 «모름» — 앱이 확인보다 먼저 take 하면 우편함이 submitted 로 올린다.
-      pressing: () => mailbox.markNotice(pointer.noticeId, "unknown"),
+      pressing: () => {
+        if (!again) mailbox.markNotice(pointer.noticeId, "unknown");
+      },
     };
   }
 
-  private settle(session: TermSession, slot: Slot, held: NonNullable<Slot["held"]>, outcome: NoticeOutcome, mark?: string): void {
+  private settle(session: TermSession, slot: Slot, held: Held, outcome: NoticeOutcome, mark?: string): void {
     const { mailbox } = session;
     const { noticeId } = held.pointer;
     this.host.settled(session, noticeId, outcome);
@@ -267,14 +296,21 @@ export class MailWake {
     delete slot.held;
     if (outcome.state === "not-sent") {
       if (refused !== undefined) slot.refused = refused;
-      mailbox.releaseNotice(noticeId);
+      if (!held.again) mailbox.releaseNotice(noticeId);
       return;
     }
+    if (held.again) return;
     // 이미 도구가 받아 갔거나 다 처리했으면 제출된 것이다.
     const state = mailbox.noticeViews().find((view) => view.noticeId === noticeId)?.state;
-    if (state === undefined || state === "submitted") return;
-    mailbox.markNotice(noticeId, outcome.state);
-    if (outcome.state !== "submitted") this.host.missed(session, held.items);
+    if (state === undefined) return;
+    if (state !== "submitted") {
+      mailbox.markNotice(noticeId, outcome.state);
+      if (outcome.state !== "submitted") {
+        this.host.missed(session, held.items);
+        return;
+      }
+    }
+    if (mailbox.untaken(noticeId)) this.watch(session);
   }
 }
 
@@ -284,9 +320,9 @@ function readsByCli(session: TermSession): boolean {
   return mail !== undefined && "cli" in mail;
 }
 
-/** 지금 써도 되는 차례인가 — agy 에는 쉴 때만 쓴다(오르카 antigravity-mail-readiness 와 같다). Claude·Codex 는 작업 중에도 쓴다. */
-function rested(session: TermSession): boolean {
-  return !readsByCli(session) || session.turnEnded();
+/** 지금 써도 되는 차례인가 — agy 에는 쉴 때만 쓴다(오르카 antigravity-mail-readiness 와 같다). Claude·Codex 는 작업 중에도 쓴다. 한 번 더 알리는 것은 모두 쉴 때만. */
+function rested(session: TermSession, held?: Held): boolean {
+  return (!readsByCli(session) && !held?.again) || session.turnEnded();
 }
 
 /** 그 우편의 안내가 제출됐나 — 이미 받아 처리했으면 안내도 후보도 남지 않는다. */

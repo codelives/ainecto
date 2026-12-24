@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { TermError } from "./errors";
-import { MAIL_MAX_BYTES, MAILBOX_MAX_ITEMS } from "./limits";
+import { MAIL_ESCALATE_AFTER_MS, MAIL_MAX_BYTES, MAIL_REMIND_AFTER_MS, MAILBOX_MAX_ITEMS } from "./limits";
 import { sameOwner, type SessionOwner } from "./protocol";
 import type { WebPointer } from "./webNotify";
 import type { WorkerStop } from "./workerStops";
@@ -24,6 +24,8 @@ import type { WorkerStop } from "./workerStops";
  *   자동 안내(총괄 자동 수신 설계 «2»): 시도 관계의 글만 claimNotice 로 ID·항목 판을 묶어 선점한다 — 웹 넣기와 같은 insert 표시라 둘이 같은 건을 쓰지 못한다.
  *         본문·수령표는 take 가 제출된 묶음에서 한 건씩 준다(수령 기록). check 가 먼저 본 건은 수동으로 넘긴다. 보류 결과의 수령은 승격 뒤에도 같은 표로 잇는다.
  *         수신함에 넣는 곳은 deliver 한 곳이다. 시도 상태는 holder(workerAttempt)가 갖고, 여기는 guard·results 로만 묻는다.
+ *   세션 연결(원본은 pairDesk.ts): 사람이 이은 두 세션 사이의 글은 pairId 를 달고 자동 안내된다. 질문은 답을 저장하는
+ *         순간 닫힌다(답 없이는 ack 하지 못한다). 연결이 끝나면 표시만 떼어 일반 우편으로 남긴다(unlink).
  *   웹 알림(06): 알림마다 받을 때의 PC 연결 주체(owner)를 붙인다. 연결이 다른 주체로 바뀐 동안은 막힌다(relink) — 이미 붙인 안내로도 못 읽고 세지도 않는다.
  */
 export type MailType = "report" | "question";
@@ -43,6 +45,8 @@ export interface Letter {
   attempt?: { taskId: string; attemptId: string };
   /** 끼어들기로 보냈다 — 재전송 판정에만 쓴다(같은 번호로 이 칸만 바꾸면 다른 글). 실제로 끼어드는 것은 MailWake. */
   interrupt?: true;
+  /** 사람이 이은 상대에게(pairDesk) — 연결 번호와 받는 쪽에 보일 보낸 세션의 이름. asksUser = 사람의 판단이 필요하다는 표시(화면용). */
+  pair?: { pairId: string; fromName: string; asksUser?: true };
 }
 
 /** 작업자의 사람 결정 질문(07) — 시도 메타데이터는 holder 가 찾은 값. */
@@ -173,8 +177,9 @@ export interface WakeCandidate extends MailRef, Omit<MailExtras, "taskId" | "att
   kind: MailKind;
   from: string;
   replyTo?: string;
-  /** 웹 알림에는 없다. */
+  /** 웹 알림·연결한 상대의 글에는 없다. */
   attemptId?: string;
+  pairId?: string;
 }
 
 /** 봉인 화면에 싣는 수 — 한 건은 저장·알림·수령 중 하나이고, 진행·결과는 그것과 겹쳐 센다. */
@@ -232,6 +237,9 @@ interface MailExtras {
   outcome?: Outcome;
   /** 이 질문에 이미 저장한 답의 ID(시도 관계) — 응답 유실 뒤 같은 답을 다시 만들지 않게. */
   answeredBy?: string;
+  /** 연결한 상대의 이름(표시용 — 주소는 from) · 연결됐다는 holder 의 알림. */
+  fromName?: string;
+  link?: "paired";
 }
 
 /** 열린 결정 질문 한 건(status --decisions) — 읽음은 바꾸지 않는다. */
@@ -281,6 +289,8 @@ interface Mail extends Omit<MailExtras, "decision">, Marks {
   owner?: SessionOwner;
   /** PC 가 지금 다른 주체로 연결돼 있다 — 읽히지도 안내되지도 세어지지도 않는다({@link Mailbox.relink}). */
   blocked?: true;
+  /** 사람이 이은 연결의 글 — 연결이 끝나면 뗀다({@link Mailbox.unlink}). */
+  pairId?: string;
   /** check 로 먼저 읽었다 — 자동 안내에서 뺀다(수동 처리). */
   manual?: true;
   /** 본문이 이 세션에 닿았다({@link Mailbox.give}) — 안내에 실린 것만으로는 아니다. */
@@ -300,6 +310,9 @@ const unsent = (state: NoticeState): boolean => state === "claimed" || state ===
 /** 읽을 수 있는 미확인 — 다른 주체의 웹 알림은 없는 것과 같다. */
 const waiting = (mail: Mail): boolean => mail.unread && !mail.blocked;
 
+/** 웹의 넣기·버리기가 다루는 미확인 — 연결한 상대의 글은 뺀다: 본문만 넣거나 버리면 물은 쪽이 끝없이 기다린다. */
+const byHand = (mail: Mail): boolean => waiting(mail) && mail.pairId === undefined;
+
 /** 결과 참조(작업자 done·보고 없는 종료) — 시도의 근거라 버리지 않는다. */
 function isResult(mail: Mail): boolean {
   return mail.kind === "done" || mail.source === "holder";
@@ -307,7 +320,7 @@ function isResult(mail: Mail): boolean {
 
 /** 폐기가 지우는 글 — 미확인 일반 글 중 넣는 중이 아닌 것. 결과 참조·열린 결정 질문은 지우지 않는다. */
 function isDroppable(mail: Mail): boolean {
-  return waiting(mail) && !isResult(mail) && mail.decision !== "open" && (mail.insert === undefined || mail.insert.result !== undefined);
+  return byHand(mail) && !isResult(mail) && mail.decision !== "open" && (mail.insert === undefined || mail.insert.result !== undefined);
 }
 
 /** 안내의 Enter 뒤 제출이 확인되지 않았을 때의 고정 안내(holder 출처 question). */
@@ -331,8 +344,8 @@ export class Mailbox {
   private orders = 0;
   /** 총괄 우편함이면 holder 의 시도 기록(07c 가 단다) — 빈자리 승격·읽음 알림. */
   results: ResultSource | undefined;
-  /** 자동 안내 번호 → 고정한 건·진행·직전 수령. 유효한 건이 없어지면 지운다. */
-  private readonly notices = new Map<string, { refs: MailRef[]; state: NoticeState; last?: string; recalled?: true }>();
+  /** 자동 안내 번호 → 고정한 건·진행·직전 수령. at = 처음 제출이 확인된 때 · reminded = 한 번 더 알렸다. 유효한 건이 없어지면 지운다. */
+  private readonly notices = new Map<string, { refs: MailRef[]; state: NoticeState; last?: string; recalled?: true; at?: number; reminded?: true }>();
   /** 마지막으로 다 처리한 안내 — 뒤따르는 take 에 done 으로 답한다. */
   private finishedNotice: string | undefined;
   /** 시도 → 그 시도의 글 중 이 세션에 본문이 닿은 수({@link give}). */
@@ -360,6 +373,7 @@ export class Mailbox {
     const data = letter.type === "done" ? parseResultBody(letter.body) : undefined;
     const fingerprint = createHash("sha256").update(JSON.stringify([letter.to, letter.type, "replyTo" in letter ? letter.replyTo ?? null : null,
       "needsUser" in letter ? true : null, "attemptId" in letter ? letter.attemptId : "attempt" in letter ? letter.attempt?.attemptId ?? null : null, letter.type === "done" ? letter.outcome : null, "interrupt" in letter,
+      "pair" in letter ? [letter.pair?.pairId, letter.pair?.asksUser === true] : null,
       data ? [data.result, data.evidence] : letter.body])).digest("hex");
     const earlier = this.admit(letter.seq, fingerprint);
     if (earlier) return earlier;
@@ -391,14 +405,24 @@ export class Mailbox {
     } else {
       const mailId = recipient.deliver("needsUser" in letter
         ? { kind: "question", from: this.address, body: letter.body, needsUser: true, decision: "open", taskId: letter.taskId, attemptId: letter.attemptId }
-        : { kind: letter.type, from: this.address, body: letter.body, ...(letter.replyTo !== undefined ? { replyTo: letter.replyTo } : {}), ...letter.attempt });
+        : { kind: letter.type, from: this.address, body: letter.body, ...(letter.replyTo !== undefined ? { replyTo: letter.replyTo } : {}), ...letter.attempt,
+          ...(letter.pair ? { pairId: letter.pair.pairId, fromName: letter.pair.fromName, ...(letter.pair.asksUser ? { needsUser: true as const } : {}) } : {}) });
       const attempt = "attempt" in letter ? letter.attempt : undefined;
       receipt = { status: "stored", mailId, to: letter.to, seq: letter.seq, ...(attempt ? { attemptId: attempt.attemptId } : {}) };
-      const question = attempt && "replyTo" in letter ? this.items.find((item) => item.mailId === letter.replyTo) : undefined;
-      if (question) question.answeredBy = mailId;
+      const question = "replyTo" in letter && letter.replyTo !== undefined ? this.items.find((item) => item.mailId === letter.replyTo) : undefined;
+      if (question && attempt) question.answeredBy = mailId;
+      if (question && "pair" in letter && letter.pair) this.answered(question);
     }
     this.sent = { seq: letter.seq, fingerprint, receipt };
     return receipt;
+  }
+
+  /** 연결한 상대의 질문은 답을 저장하는 순간 닫힌다(오르카와 같다) — 습관으로 뒤따르는 ack 에는 처리했다고 답한다. */
+  private answered(question: Mail): void {
+    this.items = this.items.filter((item) => item !== question);
+    this.changed();
+    this.freed();
+    this.lastAck = { receipt: question.receipt, result: { status: "acked", mailId: question.mailId, remaining: this.unread() } };
   }
 
   /** 송신 번호 판정(04) — 같은 번호·같은 지문이면 처음 영수증(대상 재조회 전), 다른 지문·과거·건너뜀은 던진다, 새 번호면 undefined. */
@@ -441,6 +465,57 @@ export class Mailbox {
     return this.deliver({ kind: stop === "prompt-closed" ? "report" : "question", source: "holder", stop, ...ref, body });
   }
 
+  /** 이 세션이 그 세션과 이어졌다는 알림 한 건(pairDesk). 자리가 없거나 닫혔으면 넣지 않고 거짓. */
+  deliverLink(pairId: string, peer: { address: string; name: string }, body: string): boolean {
+    if (this.closed || this.items.length >= MAILBOX_MAX_ITEMS) return false;
+    this.deliver({ kind: "report", source: "holder", link: "paired", pairId, from: peer.address, fromName: peer.name, body });
+    return true;
+  }
+
+  /**
+   * 연결이 끝났다 — 아직 안 읽은 연결 알림은 없애고, 나머지는 일반 우편으로 남긴다(저절로 안내하지 않고, 답 없이 확인할 수 있다). 이미 안내에 실렸으면 뺀다({@link recall}).
+   * ended = 해제가 아니라 상대 세션이 끝났다 — 이미 온 답은 계속 안내한다(물은 쪽이 끝없이 기다리지 않게).
+   */
+  unlink(pairId: string, ended: boolean): void {
+    const linked = this.items.filter((item) => item.pairId === pairId && !(ended && item.kind === "report" && item.link === undefined));
+    if (linked.length === 0) return;
+    for (const item of linked) {
+      this.recall(item);
+      delete item.pairId;
+    }
+    this.items = this.items.filter((item) => !(linked.includes(item) && item.link !== undefined && !item.given));
+    this.changed();
+    this.freed();
+  }
+
+  /** 그 연결의 상대가 보낸 미확인 — 수 · 사람의 판단이 필요하다는 표시 · 알리고 {@link MAIL_ESCALATE_AFTER_MS} 가 지나도 안 읽은 것이 있나(화면·`term mail pairs`). */
+  fromPeer(pairId: string): { waiting: number; asksUser: boolean; overdue: boolean } {
+    const mails = this.items.filter((item) => waiting(item) && item.pairId === pairId && item.link === undefined);
+    return { waiting: mails.length, asksUser: mails.some((item) => item.needsUser === true), overdue: mails.some((item) => {
+      const at = item.taken || item.manual || !item.insert ? undefined : this.notices.get(item.insert.opId)?.at;
+      return at !== undefined && Date.now() - at >= MAIL_ESCALATE_AFTER_MS;
+    }) };
+  }
+
+  /** 그 안내에 아직 받아 가지 않은 연결 우편이 있나. */
+  untaken(noticeId: string): boolean {
+    return this.noticeRefs(noticeId).some(({ mailId }) => this.items.some((item) => item.mailId === mailId && item.pairId !== undefined && !item.taken));
+  }
+
+  /** 지금 한 번 더 알릴 안내 — 처음 제출하고 {@link MAIL_REMIND_AFTER_MS} 가 지났고 {@link MAIL_ESCALATE_AFTER_MS} 전이며 아직 다시 알리지 않은 연결 우편. */
+  reminder(): string | undefined {
+    return [...this.notices].find(([noticeId, { at, reminded }]) => {
+      const waited = at === undefined || reminded ? 0 : Date.now() - at;
+      return waited >= MAIL_REMIND_AFTER_MS && waited < MAIL_ESCALATE_AFTER_MS && this.untaken(noticeId);
+    })?.[0];
+  }
+
+  /** 그 안내를 한 번 더 알렸다 — 결과와 상관없이 다시 하지 않는다. */
+  markReminded(noticeId: string): void {
+    const notice = this.notices.get(noticeId);
+    if (notice) notice.reminded = true;
+  }
+
   /** 까닭이 사라진 멈춤 알림을 거둔다 — 본문이 아직 닿지 않았을 때만. 안내에 이미 실렸으면 그 안내에서도 뺀다({@link recall}). 거뒀으면 참. */
   withdraw(mailId: string): boolean {
     const mail = this.items.find((item) => item.mailId === mailId && item.stop !== undefined && !item.given);
@@ -461,7 +536,7 @@ export class Mailbox {
     const states = [...this.notices.values()].map((notice) => notice.state);
     const stuck = (["leftover", "unknown", "held"] as const).find((state) => states.includes(state));
     return { stored: marks.filter((mark) => !mark?.insert && !mark?.taken).length, notified: marks.filter((mark) => mark?.insert && !mark.taken).length,
-      taken: marks.filter((mark) => mark?.taken).length, progress: open.filter((item) => item.kind === "report" && item.reason === undefined).length,
+      taken: marks.filter((mark) => mark?.taken).length, progress: open.filter((item) => item.kind === "report" && item.reason === undefined && item.pairId === undefined).length,
       results, decisions: this.decisions().length, ...(stuck ? { notice: stuck } : {}) };
   }
 
@@ -630,14 +705,14 @@ export class Mailbox {
     return { ...checkedOf(mail), remaining };
   }
 
-  /** 자동 안내의 후보 — 시도 관계의 미확인과 웹 알림 중 아무도 선점·수동 처리하지 않은 것. 수신 순서 그대로, 보류 결과는 그 뒤에 배정 순서로. */
+  /** 자동 안내의 후보 — 시도 관계의 미확인·연결한 상대의 글·웹 알림 중 아무도 선점·수동 처리하지 않은 것. 수신 순서 그대로, 보류 결과는 그 뒤에 배정 순서로. */
   candidates(): WakeCandidate[] {
     const open = this.items.filter((item) => waiting(item) && !item.insert && !item.manual).map((item) => ({ mail: item, version: item.version }));
     const deferred = this.deferredMails().filter(({ mail }) => !this.early.has(mail.mailId));
     return [...open, ...deferred].flatMap(({ mail, version }) => {
       const { taskId: _task, attemptId, ...extras } = extrasOf(mail);
-      return attemptId === undefined && mail.kind !== "notification" ? [] : [{ mailId: mail.mailId, version, kind: mail.kind, from: mail.from,
-        ...(attemptId !== undefined ? { attemptId } : {}),
+      return attemptId === undefined && mail.pairId === undefined && mail.kind !== "notification" ? [] : [{ mailId: mail.mailId, version, kind: mail.kind, from: mail.from,
+        ...(attemptId !== undefined ? { attemptId } : {}), ...(mail.pairId !== undefined ? { pairId: mail.pairId } : {}),
         ...(mail.replyTo !== undefined ? { replyTo: mail.replyTo } : {}), ...extras }];
     });
   }
@@ -669,6 +744,7 @@ export class Mailbox {
     const notice = this.notices.get(noticeId);
     if (!notice || notice.state === state) return;
     notice.state = state;
+    if (state === "submitted") notice.at ??= Date.now();
     for (const ref of this.noticeRefs(noticeId)) {
       const insert = this.marksOf(ref.mailId)?.insert;
       if (!insert) continue;
@@ -711,6 +787,7 @@ export class Mailbox {
     notice.last = mail.mailId;
     // 도구가 받았다 — 입력칸에서 확인하지 못했어도 제출된 것이다.
     notice.state = "submitted";
+    notice.at ??= Date.now();
     const given = checkedOf({ ...mail, ...marks });
     this.changed();
     return { status: "mail", noticeId, mail: given, remaining: open.length - 1 };
@@ -739,6 +816,10 @@ export class Mailbox {
     if (this.lastAck?.receipt === receipt) return this.lastAck.result;
     const mail = this.items.find((item) => item.unread && item.receipt === receipt);
     if (!mail) return this.ackDeferred(receipt);
+    if (mail.pairId !== undefined && mail.kind === "question") {
+      throw new TermError("TERM_MAIL_UNANSWERED", "A connected session is waiting for your answer to this question. Send it a report with this mailId as the reply target "
+        + "(say so if you could not do it); storing the answer closes the question. Nothing was changed.");
+    }
     // 열린 결정 질문은 미확인만 해제하고 남긴다(같은 항목·본문).
     if (mail.decision === "open") mail.unread = false;
     else this.items = this.items.filter((item) => item !== mail);
@@ -767,7 +848,7 @@ export class Mailbox {
    */
   claim(revision: number, opId: string): ClaimResult {
     if (revision !== this.revisionValue) return { ok: false, reason: "revision" };
-    const mail = this.peekPending();
+    const mail = this.items.find(byHand);
     if (!mail) return { ok: false, reason: "empty" };
     if (mail.insert?.written) return { ok: false, reason: "inserted" };
     if (mail.insert) return { ok: false, reason: "busy" };
@@ -798,10 +879,10 @@ export class Mailbox {
     this.changed();
   }
 
-  /** 폐기 확인·웹 화면용(05c) — 지금 판·미확인 수·버릴 수 있는 수 · 맨 앞 건의 넣기 상태(넣는 중 sending · 이미 넣은 결과 · 없으면 칸 없음). */
+  /** 폐기 확인·웹 화면용(05c) — 지금 판·미확인 수(연결한 상대의 글은 뺀다 — {@link byHand})·버릴 수 있는 수 · 맨 앞 건의 넣기 상태(넣는 중 sending · 이미 넣은 결과 · 없으면 칸 없음). */
   snapshot(): MailSnapshot {
-    const head = this.peekPending()?.insert;
-    return { revision: this.revisionValue, pending: this.unread(), droppable: this.items.filter(isDroppable).length,
+    const head = this.items.find(byHand)?.insert;
+    return { revision: this.revisionValue, pending: this.items.filter(byHand).length, droppable: this.items.filter(isDroppable).length,
       // 쓰기에 들어선 건만 결과가 남는다 — 그 결과가 not-sent 일 수는 없지만(쓴 뒤 실패는 partial·unknown) 혹시 있으면 모르는 쪽으로 본다.
       ...(head ? { head: head.result === undefined ? "sending" : head.result === "not-sent" ? "unknown" : head.result } : {}) };
   }
@@ -816,7 +897,7 @@ export class Mailbox {
     return { status: "dropped", count, remaining: this.unread() };
   }
 
-  /** check·claim 이 같이 보는 맨 앞 미확인 건. */
+  /** check 가 보는 맨 앞 미확인 건. */
   private peekPending(): Mail | undefined {
     return this.items.find(waiting);
   }
@@ -890,10 +971,11 @@ function dataOf(mail: Pick<Mail, "data" | "body" | "pointer">): MailData {
 }
 
 function extrasOf(mail: Omit<Mail, "unread" | "version" | "receipt">): MailExtras {
-  const { source, reason, stop, needsUser, taskId, attemptId, outcome, answeredBy } = mail;
+  const { source, reason, stop, needsUser, taskId, attemptId, outcome, answeredBy, fromName, link } = mail;
   return { ...(source ? { source } : {}), ...(reason ? { reason } : {}), ...(stop ? { stop } : {}), ...(needsUser ? { needsUser } : {}),
     ...(mail.decision === "closed" ? { decision: "closed" as const } : {}), ...(taskId ? { taskId } : {}), ...(attemptId ? { attemptId } : {}),
-    ...(outcome ? { outcome } : {}), ...(answeredBy ? { answeredBy } : {}) };
+    ...(outcome ? { outcome } : {}), ...(answeredBy ? { answeredBy } : {}),
+    ...(fromName !== undefined ? { fromName } : {}), ...(link ? { link } : {}) };
 }
 
 /** 짝 없는 서로게이트가 없는 글인가 — UTF-8 로 옮길 수 있다(잘못된 UTF-8 을 받은 흔적이 없다). 과제·결과가 같이 쓴다. */

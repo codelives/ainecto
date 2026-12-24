@@ -114,6 +114,8 @@ export function permissionNote(tool: TermAgentTool, wanted: string, opened: stri
 }
 
 const MAIL_USAGE = "term mail status [--attempt <attemptUUID> | --decisions] [--owner <coordinatorUUID>] | check | ack <receipt>"
+  + " | pair <session> <session> | unpair <session> <session> | pairs"
+  + " | send --to <uuid> --seq N --type report --reply-to <mailId> --needs-user --stdin"
   + " | send --to <uuid> --seq N --type report|question [--attempt <attemptUUID>] [--reply-to <mailId>] --stdin"
   + " | send --to <workerUUID> --seq N --type report --attempt <attemptUUID> [--reply-to <mailId>] --interrupt --stdin"
   + " | send --to <coordinatorUUID> --seq N --type question --needs-user --attempt <attemptUUID> --stdin"
@@ -128,6 +130,11 @@ export type MailCommand =
   | { op: "mail-check" }
   | { op: "mail-ack"; receipt: string }
   | { op: "mail-send"; to: string; seq: number; type: "report" | "question"; replyTo?: string }
+  /** 두 세션 연결 — sessions = 사람이 적은 두 이름이나 UUID(보내기 전에 지금 목록에서 푼다). */
+  | { op: "mail-pair"; action: "list" }
+  | { op: "mail-pair"; action: "pair" | "unpair"; sessions: [string, string] }
+  /** 연결한 상대에게 «사람의 판단이 필요하다»고 답한다 — 연결이 없으면 holder 가 거절한다. */
+  | { op: "mail-peer"; to: string; seq: number; replyTo: string }
   | { op: "mail-flow"; to: string; seq: number; type: "report" | "question"; attemptId: string; replyTo?: string; interrupt?: true }
   | { op: "worker-status"; query: WorkerQuery }
   | { op: "worker-question"; to: string; seq: number; attemptId: string }
@@ -183,12 +190,22 @@ export function parseMailCommand(args: ParsedTermArgs): MailCommand {
         if (replyTo !== undefined || flags.outcome !== undefined) throw usage(MAIL_USAGE);
         return { op: "worker-question", to, seq: number, attemptId: uuidFlag("--attempt", flags.attempt) };
       }
+      if (flags.type === "report" && flags["needs-user"] === true && replyTo !== undefined && flags.attempt === undefined && flags.outcome === undefined && flags.interrupt !== true) {
+        return { op: "mail-peer", to, seq: number, replyTo: uuidFlag("--reply-to", replyTo) };
+      }
       if ((flags.type !== "report" && flags.type !== "question") || flags["needs-user"] === true || flags.outcome !== undefined) throw usage(MAIL_USAGE);
       const type: "report" | "question" = flags.type;
       const letter = { to, seq: number, type, ...(replyTo !== undefined ? { replyTo: uuidFlag("--reply-to", replyTo) } : {}) };
       return flags.attempt === undefined ? { op: "mail-send", ...letter }
         : { op: "mail-flow", ...letter, attemptId: uuidFlag("--attempt", flags.attempt), ...(flags.interrupt === true ? { interrupt: true } : {}) };
     }
+    case "pair":
+    case "unpair":
+      only([], 2);
+      return { op: "mail-pair", action, sessions: [rest[0]!, rest[1]!] };
+    case "pairs":
+      only([]);
+      return { op: "mail-pair", action: "list" };
     case "decide":
       only(["to", "stdin", "dismiss"], 1);
       if ((flags.stdin === true) === (flags.dismiss === true)) throw usage(MAIL_USAGE);

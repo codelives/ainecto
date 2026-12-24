@@ -7,6 +7,7 @@ import { parseResultBody, type DecideAction, type DecisionSource, type MailType,
 import { withMailTool, type MailLaunchFacts, type MailSetup, type MailSkip } from "./mailLaunch";
 import type { MailFlowView } from "./mailView";
 import type { InterruptReceipt } from "./mailWake";
+import type { PairDesk } from "./pairDesk";
 import { sameOwner, type MailFlowAction, type OwnerProof, type TermWorkerRequestBody, type WorkerQuery } from "./protocol";
 import type { InputOrigin, TermSession } from "./session";
 import { assertSessionName } from "./sessionName";
@@ -55,6 +56,8 @@ export interface DeskHost {
   hears(session: TermSession): boolean;
   /** 방금 저장한 우편으로 그 작업자의 차례에 끼어든다(MailWake.interrupt) — 저장과 같은 동기 구간에서 부른다. */
   interrupt(worker: TermSession, mailId: string, deadline: number): Promise<InterruptReceipt>;
+  /** 사람이 이은 상대들(pairDesk) — status 에 더할 칸 · 이어진 세션인가 · 상대에게 한 건. */
+  peers: Pick<PairDesk, "peers" | "has" | "send">;
   /** 장부 변화(관계 생김·끝)를 목록 구독자에게. */
   changed(): void;
 }
@@ -263,7 +266,7 @@ export class WorkerDesk {
   private statusOf(session: TermSession, query: WorkerQuery): unknown {
     const notices = session.mailbox.noticeViews();
     const base = { ...session.mailbox.status(), ...(notices.length > 0 ? { notices } : {}), name: session.name, role: session.role,
-      mailTool: this.mailTool(session), ...(session.spec.rules ? { rules: session.spec.rules } : {}) };
+      mailTool: this.mailTool(session), ...(session.spec.rules ? { rules: session.spec.rules } : {}), ...this.host.peers.peers(session) };
     if (session.role === "main") {
       if (query.kind === "decisions") return session.mailbox.decisionLog();
       if (query.kind === "attempt") return this.attemptView(this.ownAttempt(query.attemptId, session.instance));
@@ -381,6 +384,10 @@ export class WorkerDesk {
       return this.exchange({ ...mail, ...urgent }, context);
     }
     const session = await this.host.caller(context.caller);
+    if (action.kind === "peer") {
+      const { kind: _kind, ...mail } = action;
+      return this.host.peers.send(session, mail);
+    }
     const child = context.caller?.[0];
     const key = child ? `${child.pid} ${child.started}` : "";
     const { mail } = session.spec;
@@ -431,9 +438,9 @@ export class WorkerDesk {
     return { state: children.some((key) => processAlive(Number(key.split(" ")[0]))) ? "ready" : "starting" };
   }
 
-  /** 봉인 화면의 우편 진행 — 총괄·작업자에게만. */
+  /** 봉인 화면의 우편 진행 — 총괄·작업자·이어진 세션에게만. */
   flowView(session: TermSession): MailFlowView | undefined {
-    if (session.role !== "main" && session.role !== "sub") return undefined;
+    if (session.role !== "main" && session.role !== "sub" && !this.host.peers.has(session)) return undefined;
     const tool = this.mailTool(session);
     return { tool: tool.state, ...(tool.state === "manual" ? { reason: tool.reason } : {}), ...session.mailbox.flow() };
   }
@@ -441,7 +448,7 @@ export class WorkerDesk {
   /** 자동 안내를 쓸 수 있는 관계인가(총괄 자동 수신 «2») — 준비된 도구·같은 소유자의 연결. 작업자는 첫 과제 전달이 끝난 뒤에만(끼어들지 않는다). */
   receives(session: TermSession): boolean {
     if (this.mailTool(session).state !== "ready" || !this.host.linked(session)) return false;
-    if (session.role === "main") return true;
+    if (session.role !== "sub") return true;
     const dispatch = this.currentOf(session.instance)?.dispatch.state;
     return dispatch === "submitted" || dispatch === "partial" || dispatch === "unknown";
   }
@@ -459,22 +466,22 @@ export class WorkerDesk {
     });
   }
 
-  /** 지금 알릴 묶음 — 깨움 사유가 있을 때만, 진행까지 수신 순서로. 작업자에게는 진행 중인 시도의 글과 구독한 웹 알림만. */
+  /** 지금 알릴 묶음 — 깨움 사유가 있을 때만, 진행까지 수신 순서로. 작업자에게는 진행 중인 시도의 글과 구독한 웹 알림만. 연결한 상대의 글도 여기로 온다. */
   wakeBatch(session: TermSession): WakeCandidate[] {
     const current = session.role === "sub" ? this.currentOf(session.instance) : undefined;
     const hears = this.host.hears(session);
     const items = session.mailbox.candidates().filter((item) => (item.kind === "notification" ? hears
-      : session.role === "main" || (current?.stage === "running" && item.attemptId === current.attemptId)));
+      : session.role !== "sub" || (current?.stage === "running" && item.attemptId === current.attemptId)));
     return this.wakes(session, items) ? items : [];
   }
 
   /**
-   * 이 건들에 깨움 사유가 있나 — 총괄: 결과·웹 알림·보고 없는 종료·전달 확인·열린 사람 판단·진행 중인 시도의 답하지 않은 질문. 작업자: 총괄의 답·지시와 사람의 답·웹 알림.
+   * 이 건들에 깨움 사유가 있나 — 연결한 상대의 글은 늘 · 총괄: 결과·웹 알림·보고 없는 종료·전달 확인·열린 사람 판단·진행 중인 시도의 답하지 않은 질문. 작업자: 총괄의 답·지시와 사람의 답·웹 알림.
    * 진행만 있거나 이미 끝난 시도의 일반 질문만 있으면 깨우지 않는다.
    */
   wakes(session: TermSession, items: readonly WakeCandidate[]): boolean {
     if (session.role === "sub") return items.length > 0;
-    return items.some((item) => item.kind === "done" || item.kind === "notification" || item.source === "holder"
+    return items.some((item) => item.pairId !== undefined || item.kind === "done" || item.kind === "notification" || item.source === "holder"
       || (item.kind === "question" && item.decision !== "closed" && item.answeredBy === undefined
         && (item.needsUser === true || (item.attemptId !== undefined && this.attempts.get(item.attemptId)?.stage === "running"))));
   }

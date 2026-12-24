@@ -261,13 +261,22 @@ export type TermWorkerRequestBody =
       deadline?: number }
   /** 총괄이 전하는 사용자의 답 — 자기 작업자의 결정 질문(replyTo = 질문의 mailId)에. userAnswer = 사용자가 한 말 그대로. */
   | { op: "worker-relay"; holder: string; attemptId: string; replyTo: string; userAnswer: string; caller?: LineageEntry[]; deadline?: number }
+  /**
+   * 두 세션 연결(설계 ainecto-term-pair-link-design «4») — 맺고 끊는 것은 사람만: PC 명령이면 바깥이 붙인 소유자 확인으로, web 이면 등록된 다리의 표로 연 연결이
+   * 자기 소유자의 세션만. 답 = {@link PairList}(list) · {pairId}(pair) · {unpaired}(unpair).
+   */
+  | { op: "mail-pair"; holder: string; action: PairAction; web?: true; caller?: LineageEntry[]; owner?: OwnerProof; deadline?: number }
   /** 0.22.0 holder 의 사람 검토(가 P0-4) — 바깥이 그 holder 에 중계만 한다. 이 판 holder 는 말에 없고 받으면 거절한다. */
   | { op: "worker-review"; holder: string; attemptId: string; decision: "accept" | "rework" | "close"; caller?: LineageEntry[]; owner?: OwnerProof;
       deadline?: number };
 
+/** a·b = 두 세션의 인스턴스 UUID(순서는 상관없다). */
+export type PairAction = { kind: "list" } | { kind: "pair" | "unpair"; a: string; b: string };
+
 /**
  * mail-flow 의 동작 — register·status·take·send·ack 는 holder 가 그 세션에 준비한 도구 자식에서만 받는다. 받는 상대는 시도에서 holder 가 찾는다.
  * letter 는 세션 안 CLI 의 `mail send --attempt` — 도구 등록이나 take 를 열지 않으며 --to 를 관계와 대조한다.
+ * peer 는 사람이 이은 상대에게 보내는 질문이나 그 질문의 답(도구의 send 에 to · 세션 안 CLI) — holder 가 두 주소로 연결을 찾는다.
  */
 export type MailFlowAction =
   | { kind: "register"; server: string }
@@ -277,10 +286,14 @@ export type MailFlowAction =
   | { kind: "send"; seq: number; type: "question"; attemptId: string; body: string; needsUser?: boolean }
   | { kind: "send"; seq: number; type: "done"; attemptId: string; outcome: Outcome; body: string }
   | { kind: "ack"; receipt: string }
-  | { kind: "letter"; to: string; seq: number; type: MailType; attemptId: string; body: string; replyTo?: string };
+  | { kind: "letter"; to: string; seq: number; type: MailType; attemptId: string; body: string; replyTo?: string }
+  | ({ kind: "peer" } & PeerMail);
+
+/** 연결한 상대에게 보내는 한 건 — 보고는 답(replyTo)일 때만: 감사·접수 인사가 상대를 깨우는 왕복을 형식에서 막는다. needsUser = 사람의 판단이 필요하다는 표시. */
+export type PeerMail = { to: string; seq: number; body: string } & ({ type: "question" } | { type: "report"; replyTo: string; needsUser?: true });
 
 const WORKER_OPS: ReadonlySet<string> = new Set(["rules-new", "worker-start", "worker-continue", "worker-dispatch", "worker-status", "worker-question",
-  "worker-done", "worker-decide", "worker-relay", "mail-flow", "worker-review"]);
+  "worker-done", "worker-decide", "worker-relay", "mail-flow", "mail-pair", "worker-review"]);
 
 /** 07 전용 요청인가 — 바깥이 호출자를 덮어쓰고 기한을 싣는 op(03 입력 라우팅 {@link isInputRequest} 와 따로). */
 export function isWorkerRequest(request: TermRequestBody): request is TermWorkerRequestBody {
@@ -906,6 +919,8 @@ function parseWorkerRequest(op: string, record: Record<string, unknown>): TermWo
         ...ownerProofField(record) };
     case "worker-relay":
       return { op, ...common, ...parseRelayedAnswer(record) };
+    case "mail-pair":
+      return { op, ...common, action: pairActionField(record.action), ...(record.web === true ? { web: true as const } : {}), ...ownerProofField(record) };
     case "worker-review": {
       const decision = record.decision;
       if (decision !== "accept" && decision !== "rework" && decision !== "close") throw new TermProtocolError(`"decision" must be "accept", "rework" or "close".`);
@@ -968,6 +983,17 @@ export function parseRelayedAnswer(record: Record<string, unknown>): RelayedAnsw
   return { attemptId: uuidField(record, "attemptId"), replyTo: uuidField(record, "replyTo"), userAnswer: stringField(record, "userAnswer") };
 }
 
+function pairActionField(value: unknown): PairAction {
+  const record = asRecord(value);
+  if (record.kind === "list") {
+    exactKeys(record, ["kind"], `"action"`);
+    return { kind: "list" };
+  }
+  if (record.kind !== "pair" && record.kind !== "unpair") throw new TermProtocolError(`"action.kind" must be "list", "pair" or "unpair".`);
+  exactKeys(record, ["kind", "a", "b"], `"action"`);
+  return { kind: record.kind, a: uuidField(record, "a"), b: uuidField(record, "b") };
+}
+
 /** mail-flow 동작 — 동작마다 정의한 칸만. 도구(mailBridge)와 holder 가 같은 파서를 쓴다. */
 export function parseMailFlowAction(value: unknown): MailFlowAction {
   const record = asRecord(value);
@@ -1009,6 +1035,18 @@ export function parseMailFlowAction(value: unknown): MailFlowAction {
     case "letter":
       only("to", "seq", "type", "attemptId", "body", "replyTo");
       return { kind: "letter", to: uuidField(record, "to"), type: mailTypeField(record, "type"), ...letter(), ...optionalUuid("replyTo") };
+    case "peer": {
+      const mail = { kind: "peer" as const, to: uuidField(record, "to"), seq: sizeField(record, "seq"), body: stringField(record, "body") };
+      if (record.type === "question") {
+        only("to", "seq", "type", "body");
+        return { ...mail, type: "question" };
+      }
+      only("to", "seq", "type", "body", "replyTo", "needsUser");
+      if (record.type !== "report" || record.replyTo === undefined) {
+        throw new TermProtocolError(`Mail to a connected session is a "question", or a "report" that answers one of its questions ("replyTo").`);
+      }
+      return { ...mail, type: "report", replyTo: uuidField(record, "replyTo"), ...(flag("needsUser") ? { needsUser: true } : {}) };
+    }
     default:
       throw new TermProtocolError(`Unknown "mail-flow" action ${JSON.stringify(record.kind)}.`);
   }

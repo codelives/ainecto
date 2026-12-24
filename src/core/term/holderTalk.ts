@@ -76,6 +76,8 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   "worker-relay": ["holder", "attemptId", "replyTo", "userAnswer", "caller", "deadline"],
   /** 시도 관계의 우편(총괄 자동 수신) — 세션 전용 도구의 등록·조회·수령·송신·확인과 CLI 의 시도 지정 글. */
   "mail-flow": [...MAIL_FLOW_BASE, "interrupt"],
+  /** 두 세션 연결 — 이 op 를 아는 조합은 mail-flow 의 peer 동작과 rules-new 의 plain 갈래도 안다({@link supportsPairs}). 07 위임 판정에는 넣지 않는다. */
+  "mail-pair": ["holder", "action", "web", "caller", "owner", "deadline"],
   /**
    * 기본 Agent 실행 설정(KAN-2042 순서 2) — 모델 조회 없는 권한 보고 · 후보 조회 · 만들기. 다리는 바깥·holder 가 셋을 모두 알 때만({@link relays}) 웹에 알린다.
    * agent-create 의 caller 는 main(기본 지휘 규칙)일 때 바깥이 덮어써 싣는다.
@@ -211,6 +213,11 @@ export function supportsRulesIntent(caps: OuterCaps): boolean {
 /** 이 조합에서 끼어들기(mail-flow.interrupt)를 보낼 수 있나 — 양쪽 말에 그 칸이 있어야 한다. 모르는 쪽은 칸을 버려 보통 우편으로 만든다. 순수 함수. */
 export function supportsInterrupt(caps: OuterCaps): boolean {
   return supportsWorkerV2(caps) && [caps.talk, caps.outerTalk].every((talk) => talk?.["mail-flow"]?.includes("interrupt") === true);
+}
+
+/** 이 조합에서 두 세션 연결을 쓸 수 있나 — 07 + 양쪽 말의 mail-pair. 연결 관리·연결한 상대에게 보내기·우편 준비를 붙인 일반 실행(intent plain)이 모두 이것을 본다. 순수 함수. */
+export function supportsPairs(caps: OuterCaps): boolean {
+  return supportsRulesIntent(caps) && relaysFully(caps, ["mail-pair"]);
 }
 
 /**

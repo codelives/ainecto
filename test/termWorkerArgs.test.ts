@@ -131,6 +131,16 @@ describe("term mail — 동작별 허용 옵션", () => {
       .toEqual({ op: "mail-flow", to: M, seq: 6, type: "question", attemptId: A });
   });
 
+  it("두 세션 연결 — pair·unpair 는 두 이름, pairs 는 인자 없음 · 연결한 상대에게 «사람의 판단이 필요하다»고 답하기", () => {
+    expect(mail(["pair", "Claude-Dev", "TESTER"])).toEqual({ op: "mail-pair", action: "pair", sessions: ["Claude-Dev", "TESTER"] });
+    expect(mail(["unpair", M, "TESTER"])).toEqual({ op: "mail-pair", action: "unpair", sessions: [M, "TESTER"] });
+    expect(mail(["pairs"])).toEqual({ op: "mail-pair", action: "list" });
+    expect(mail(["send", "--to", M, "--seq", "1", "--type", "report", "--reply-to", A, "--needs-user", "--stdin"])).toEqual({ op: "mail-peer", to: M, seq: 1, replyTo: A });
+    for (const wrong of [["pair", "a"], ["pair", "a", "b", "c"], ["pairs", "a"], ["pair", "a", "b", "--stdin"], ["send", "--to", M, "--seq", "1", "--type", "report", "--needs-user", "--stdin"]]) {
+      expect(() => mail(wrong), wrong.join(" ")).toThrowError(expect.objectContaining({ code: "TERM_USAGE" }));
+    }
+  });
+
   it("끼어들기(--interrupt) — 시도에 보내는 report 에만 · 그 밖은 사용법 오류", () => {
     const send = (...rest: string[]) => ["send", "--to", M, "--seq", "7", "--stdin", ...rest];
     expect(mail(send("--type", "report", "--attempt", A, "--interrupt"))).toEqual({ op: "mail-flow", to: M, seq: 7, type: "report", attemptId: A, interrupt: true });

@@ -1,6 +1,8 @@
 import type { MailCounts } from "./mailbox";
 import { MAIL_SKIPS, type MailSkip } from "./mailLaunch";
+import { isUuid } from "./paths";
 import type { AgentState } from "./programStatus";
+import { TERM_AGENT_TOOLS, type TermAgentTool } from "./termRules";
 
 /**
  * 웹 우편 조작의 계약(term 우편함 05c · 설계 _workspace/design/ainecto-term-mail-05-impl-design.md «6.1») — 순수 함수만. HTTP·데몬·우편함 I/O 0.
@@ -39,6 +41,20 @@ export interface MailView {
 export interface MailFlowView extends MailCounts {
   tool: "ready" | "starting" | "manual";
   reason?: MailSkip;
+}
+
+/** 연결에서 사람이 봐야 할 것 — unhandled: 알리고 10분이 지나도 안 읽었다 · mismatch: 마지막 답이 물은 것과 맞지 않아 거절됐다 · decision: 상대가 사람의 판단이 필요하다고 답했다. */
+export const PAIR_NOTES = ["unhandled", "mismatch", "decision"] as const;
+export type PairNote = (typeof PAIR_NOTES)[number];
+
+/**
+ * 봉인 화면의 세션 연결 칸(`mailPair` · 세션 연결 설계 «10») — 이 세션의 우편 준비와 상대들. pairId 가 있으면 이어진 상대(waiting = 그 상대가 아직 안 읽은 글), 없으면 고를 수
+ * 있는 상대다. 글·규칙은 없다. 공통 예시: test/fixtures/mail-pair-contract.json(front 와 같은 파일).
+ */
+export interface PairView {
+  tool: MailFlowView["tool"];
+  reason?: MailSkip;
+  peers: Array<{ instance: string; name: string; label?: string; tool: TermAgentTool | null; ready: boolean; pairId?: string; waiting?: number; note?: PairNote }>;
 }
 
 /** 화면 자료를 만드는 사실 — 우편함 판·건수·맨 앞 건의 넣기 상태 + OSC 7501 집계. */
@@ -191,6 +207,28 @@ export function readMailFlow(data: unknown): MailFlowView | undefined {
   if (tool === "manual" ? !(MAIL_SKIPS as readonly unknown[]).includes(reason) : reason !== undefined) return undefined;
   if (notice !== undefined && notice !== "held" && notice !== "leftover" && notice !== "unknown") return undefined;
   return view as unknown as MailFlowView;
+}
+
+const PEER_KEYS = ["instance", "name", "label", "tool", "ready", "pairId", "waiting", "note"];
+
+/** holder `read` 답의 mailPair 칸 → 화면 자료. 정의한 칸만·이어진 상대에만 있는 칸(waiting·note)의 짝이 맞을 때만. 아니면 undefined(그 칸 없이 보낸다). */
+export function readMailPair(data: unknown): PairView | undefined {
+  if (!data || typeof data !== "object" || !("mailPair" in data)) return undefined;
+  const value = (data as { mailPair: unknown }).mailPair;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { tool, reason, peers, ...rest } = value as Record<string, unknown>;
+  if (Object.keys(rest).length > 0 || !Array.isArray(peers) || (tool !== "ready" && tool !== "starting" && tool !== "manual")) return undefined;
+  if (tool === "manual" ? !(MAIL_SKIPS as readonly unknown[]).includes(reason) : reason !== undefined) return undefined;
+  const sound = peers.every((item: unknown) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    const peer = item as Record<string, unknown>;
+    const paired = peer.pairId !== undefined;
+    return Object.keys(peer).every((name) => PEER_KEYS.includes(name)) && isUuid(String(peer.instance)) && typeof peer.name === "string" && typeof peer.ready === "boolean"
+      && (peer.label === undefined || typeof peer.label === "string") && (peer.tool === null || (TERM_AGENT_TOOLS as readonly unknown[]).includes(peer.tool))
+      && (!paired || isUuid(String(peer.pairId))) && (paired ? isCount(peer.waiting) : peer.waiting === undefined)
+      && (peer.note === undefined || (paired && (PAIR_NOTES as readonly unknown[]).includes(peer.note)));
+  });
+  return sound ? value as PairView : undefined;
 }
 
 /** 0 이상의 안전한 정수(판·건수). */

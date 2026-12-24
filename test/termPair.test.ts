@@ -1,0 +1,365 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MAIL_ESCALATE_AFTER_MS, MAIL_REMIND_AFTER_MS } from "../src/core/term/limits";
+import { MailWake } from "../src/core/term/mailWake";
+import { readMailPair } from "../src/core/term/mailView";
+import { PairDesk, PEER_RULES } from "../src/core/term/pairDesk";
+import type { MailFlowAction, SessionOwner } from "../src/core/term/protocol";
+import type { TermSession } from "../src/core/term/session";
+import { WorkerDesk, type DeskContext, type DeskHost } from "../src/core/term/workerDesk";
+import { FakeSession, SERVER } from "./support/fakeWakeSession";
+
+/**
+ * 두 세션 연결 — 진짜 연결(PairDesk)·장부·우편함·깨우기. 가짜는 입력칸과 시계뿐이다.
+ */
+const OWNER: SessionOwner = { endpoint: "https://ainecto.test/mcp", userId: "u", subject: "person", pcId: "p" };
+const real = (session: FakeSession): TermSession => session as unknown as TermSession;
+
+function rig() {
+  const sessions: FakeSession[] = [];
+  const events: string[] = [];
+  let linked = true;
+  let caller: FakeSession;
+  const live = (instance: string): TermSession | undefined => {
+    const found = sessions.find((session) => session.instance === instance && session.alive);
+    return found && real(found);
+  };
+  const pairs: PairDesk = new PairDesk({ sessions: () => sessions.map(real), live, mailTool: (session) => desk.mailTool(session), linked: () => linked,
+    noted: (event) => events.push(event) });
+  const unused = (): never => {
+    throw new Error("not used here");
+  };
+  const desk: WorkerDesk = new WorkerDesk({ live, peers: pairs, caller: async () => real(caller), linked: () => linked, hears: () => false, changed: () => wake.all(),
+    nameTaken: () => false, claimName: unused, releaseName: unused, spawnWorker: unused, mailFacts: unused, discard: unused, owner: unused, modelArgs: unused,
+    interrupt: unused } satisfies DeskHost);
+  const wake: MailWake = new MailWake({ sessions: () => sessions.map(real), receives: (session) => desk.receives(session), batch: (session) => desk.wakeBatch(session),
+    wakes: (session, items) => desk.wakes(session, items), origin: () => ({ source: {}, valid: () => true }) as never, settled: () => undefined, cardDismissed: () => undefined,
+    missed: () => undefined, overdue: () => pairs.refresh(), failed: (_session, message) => {
+      throw new Error(message);
+    } });
+  const context = { requestId: "", caller: [{ pid: process.pid, started: "T" }], deadline: Date.now() + 60_000, signal: new AbortController().signal } as unknown as DeskContext;
+  const flow = async (session: FakeSession, action: MailFlowAction): Promise<Record<string, never>> => {
+    caller = session;
+    return await desk.flow(action, context) as Record<string, never>;
+  };
+  return {
+    pairs, events, flow,
+    link: (on: boolean) => {
+      linked = on;
+      wake.all();
+    },
+    /** 세션을 열고(도구가 있으면) 등록까지 한다. */
+    open: async (name: string, options: Partial<Pick<FakeSession, "owner" | "label">> & { role?: "main" | "sub" | "plain"; mail?: FakeSession["spec"]["mail"]; tool?: string;
+      project?: string; registered?: false } = {}): Promise<FakeSession> => {
+      const session = new FakeSession(name, options.role ?? "plain", options.mail, options.tool);
+      session.owner = options.owner;
+      session.label = options.label;
+      if (options.project !== undefined) session.spec.project = options.project;
+      session.onWake = () => wake.look(real(session));
+      sessions.push(session);
+      if ("server" in session.spec.mail && options.registered !== false) {
+        const info = session.info;
+        session.info = () => ({ ...info(), pid: 7 });
+        await flow(session, { kind: "register", server: SERVER });
+      }
+      return session;
+    },
+    ask: async (from: FakeSession, to: FakeSession, seq: number, body = "확인해 줘") =>
+      await flow(from, { kind: "peer", to: to.instance, seq, type: "question", body }) as unknown as { mailId: string },
+    answer: (from: FakeSession, to: FakeSession, seq: number, replyTo: string, needsUser?: true) =>
+      flow(from, { kind: "peer", to: to.instance, seq, type: "report", replyTo, body: "됐어 · 근거 3개", ...(needsUser ? { needsUser } : {}) }),
+    /** 마지막 안내로 다음 한 건을 받는다. */
+    take: (session: FakeSession, after?: string) => flow(session, { kind: "take", noticeId: /take (\S+)$/.exec(session.pasted.at(-1)!)![1]!, ...(after ? { after } : {}) }),
+    end: (session: FakeSession) => {
+      session.alive = false;
+      session.mailbox.close();
+      pairs.ended(real(session));
+      sessions.splice(sessions.indexOf(session), 1);
+    },
+  };
+}
+type Rig = ReturnType<typeof rig>;
+
+/** 안내가 다 나갈 때까지. */
+const settle = async (): Promise<void> => {
+  for (let turn = 0; turn < 12; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+/** 다음 안내는 붙인 뒤 Enter 를 미룬다 — 사람이 창을 열어 둔 것처럼, open 을 되돌릴 때까지. */
+function hold(session: FakeSession): void {
+  session.mode = "held";
+  session.afterType = () => {
+    session.open = false;
+  };
+}
+
+/** 이어진 두 세션 — 연결 알림까지 읽어 처리한 뒤. */
+async function connected(r: Rig, a: FakeSession, b: FakeSession, wait: () => Promise<void> = settle): Promise<void> {
+  r.pairs.pair(a.instance, b.instance);
+  await wait();
+  for (const session of [a, b]) {
+    const checked = session.mailbox.check();
+    if ("receipt" in checked) session.mailbox.ack(checked.receipt);
+  }
+  await wait();
+  a.pasted.length = 0;
+  b.pasted.length = 0;
+}
+
+describe("세션 연결 — 누구와 이을 수 있나", () => {
+  it("거절 — 자기 자신·작업자·소유자가 다름·프로젝트가 다름·준비 전·준비 없이 엶 · 거절하면 바뀐 것 0", async () => {
+    const r = rig();
+    const a = await r.open("a", { owner: OWNER, project: "p1" });
+    const others = [a, await r.open("worker", { owner: OWNER, project: "p1", role: "sub" }), await r.open("local", { project: "p1" }),
+      await r.open("other", { owner: { ...OWNER, userId: "v" }, project: "p1" }), await r.open("elsewhere", { owner: OWNER, project: "p2" }),
+      await r.open("starting", { owner: OWNER, project: "p1", registered: false }), await r.open("shell", { owner: OWNER, project: "p1", mail: { skip: "plain" }, tool: "zsh" })];
+    for (const other of others) expect(() => r.pairs.pair(a.instance, other.instance), other.name).toThrowError(expect.objectContaining({ code: "TERM_PAIR_REFUSED" }));
+    expect(() => r.pairs.pair(a.instance, randomUUID())).toThrowError(expect.objectContaining({ code: "TERM_NO_SESSION" }));
+    expect(r.pairs.list()).toEqual([]);
+    expect(a.mailbox.status().pending).toBe(0);
+    // 고를 상대에는 아직 준비되지 않은 도구 세션만 까닭(ready)과 함께 보인다 — 셸·작업자·남의 세션은 없다.
+    expect(r.pairs.view(real(a))).toEqual({ tool: "ready", peers: [{ instance: others[5]!.instance, name: "starting", tool: "claude", ready: false }] });
+  });
+
+  it("역순·반복은 같은 연결 하나 · 프로젝트가 둘 다 없어도 된다 · 여러 상대와 따로 잇고 둘 사이만 끊는다", async () => {
+    const r = rig();
+    const [x, y, z] = [await r.open("x"), await r.open("y", { role: "main", label: "TESTER" }), await r.open("z", { mail: { cli: true }, tool: "agy" })];
+    const first = r.pairs.pair(x.instance, y.instance);
+    expect(first.created).toBe(true);
+    expect(r.pairs.pair(y.instance, x.instance)).toEqual({ pairId: first.pairId, created: false });
+    r.pairs.pair(x.instance, z.instance);
+    expect(r.pairs.peers(real(x))).toEqual({ peerRules: PEER_RULES, peers: [{ address: y.instance, name: "y", label: "TESTER", tool: "claude", ready: true },
+      { address: z.instance, name: "z", tool: "agy", ready: true }] });
+    expect(r.pairs.unpair(y.instance, x.instance)).toBe(true);
+    expect(r.pairs.unpair(y.instance, x.instance)).toBe(false);
+    expect(r.pairs.list().map(({ sessions }) => sessions.map(({ name }) => name))).toEqual([["x", "z"]]);
+    expect(r.pairs.peers(real(y))).toBeUndefined();
+    expect(readMailPair({ mailPair: JSON.parse(JSON.stringify(r.pairs.view(real(x)))) })).toEqual(r.pairs.view(real(x)));
+  });
+});
+
+describe("세션 연결 — 묻고 답하기", () => {
+  it("이으면 양쪽에 안내 한 번 — 상대의 이름·주소와 규칙이 들어 있고 status 에도 있다", async () => {
+    const r = rig();
+    const [a, b] = [await r.open("a"), await r.open("b", { label: "TESTER" })];
+    r.pairs.pair(a.instance, b.instance);
+    await settle();
+    expect([a.pasted.length, b.pasted.length, a.enters, b.enters]).toEqual([1, 1, 1, 1]);
+    const { mail } = await r.take(a) as unknown as { mail: { fromName: string; from: string; link: string; receipt: string; data: { body: string } } };
+    expect(mail).toMatchObject({ kind: "report", source: "holder", link: "paired", from: b.instance, fromName: "TESTER", trusted: false });
+    expect(mail.data.body).toContain(PEER_RULES);
+    expect(mail.data.body).toContain(b.instance);
+    expect(await r.flow(a, { kind: "ack", receipt: mail.receipt })).toMatchObject({ status: "acked", remaining: 0 });
+    expect(await r.flow(a, { kind: "status" })).toMatchObject({ peers: [{ address: b.instance, label: "TESTER" }], peerRules: PEER_RULES });
+    await settle();
+    expect(a.pasted.length).toBe(1);
+  });
+
+  it("질문이 쉬는 상대를 깨우고, 답을 저장하면 질문이 닫히며 물은 쪽을 깨운다 · 답 없이는 ack 못 한다 · 반대 방향도, 횟수 제한 없이", async () => {
+    const r = rig();
+    const [a, b] = [await r.open("a"), await r.open("b", { role: "main" })];
+    await connected(r, a, b);
+    for (let round = 1; round <= 5; round += 1) {
+      const [from, to] = round % 2 === 1 ? [a, b] : [b, a];
+      const seq = (session: FakeSession): number => session.mailbox.status().nextSeq;
+      const asked = await r.ask(from, to, seq(from), `질문 ${round}`);
+      await settle();
+      const { mail } = await r.take(to) as unknown as { mail: { mailId: string; receipt: string } };
+      expect(mail).toMatchObject({ kind: "question", from: from.instance, fromName: from.name, mailId: asked.mailId, data: { body: `질문 ${round}` } });
+      await expect(r.flow(to, { kind: "ack", receipt: mail.receipt })).rejects.toMatchObject({ code: "TERM_MAIL_UNANSWERED" });
+      const number = seq(to);
+      const answered = await r.answer(to, from, number, mail.mailId);
+      // 응답을 잃어 같은 번호로 다시 보내면 처음 영수증 — 답이 둘이 되지 않는다. 습관으로 뒤따르는 ack 도 처리됨이다.
+      expect(await r.answer(to, from, number, mail.mailId)).toEqual(answered);
+      expect(await r.flow(to, { kind: "ack", receipt: mail.receipt })).toMatchObject({ status: "acked", mailId: mail.mailId });
+      await settle();
+      const back = await r.take(from) as unknown as { mail: { receipt: string } };
+      expect(back.mail).toMatchObject({ kind: "report", replyTo: mail.mailId, fromName: to.name });
+      await r.flow(from, { kind: "ack", receipt: back.mail.receipt });
+      expect([a.mailbox.status().pending, b.mailbox.status().pending]).toEqual([0, 0]);
+    }
+    expect([a.pasted.length, b.pasted.length]).toEqual([5, 5]);
+  });
+
+  it("agy — 도구 없이 check 로 읽고 일반 보내기로 답한다 · 쉬는 때에만 안내", async () => {
+    const r = rig();
+    const [a, g] = [await r.open("a"), await r.open("g", { mail: { cli: true }, tool: "agy" })];
+    await connected(r, a, g);
+    g.turn = true;
+    await r.ask(a, g, 1);
+    await settle();
+    expect(g.pasted).toEqual([]);
+    g.end();
+    await settle();
+    expect(g.pasted).toEqual([expect.stringMatching(/^\[Mail\] 1 messages \(notice \S+\)\. Run ainecto term mail check$/)]);
+    const question = g.mailbox.check() as { mailId: string };
+    const reply = { to: a.instance, seq: 1, type: "report" as const, replyTo: question.mailId, body: "됐어" };
+    expect(r.pairs.carries(real(g), reply)).toBe(true);
+    expect(r.pairs.carries(real(g), { to: a.instance, type: "report" })).toBe(false);
+    r.pairs.send(real(g), reply);
+    await settle();
+    expect(g.mailbox.status().pending).toBe(0);
+    expect(a.pasted.length).toBe(1);
+  });
+
+  it("맞지 않는 답은 저장하지 않고 화면에 남긴다 — 바른 답이면 지워진다 · 사람의 판단 표시는 읽어 처리할 때까지", async () => {
+    const r = rig();
+    const [a, b, c] = [await r.open("a", { owner: OWNER }), await r.open("b", { owner: OWNER }), await r.open("c", { owner: OWNER })];
+    await connected(r, a, b);
+    await connected(r, a, c);
+    const asked = await r.ask(a, b, 1);
+    await expect(r.answer(b, a, 1, randomUUID())).rejects.toMatchObject({ code: "TERM_MAIL_BAD_REPLY" });
+    expect(r.pairs.list()[0]).toMatchObject({ note: "mismatch" });
+    // b 의 질문이 아닌 것을 c 가 답할 수 없다.
+    await expect(r.answer(c, a, 1, asked.mailId)).rejects.toMatchObject({ code: "TERM_MAIL_BAD_REPLY" });
+    await r.answer(b, a, 1, asked.mailId, true);
+    expect(r.pairs.view(real(a))!.peers.map(({ name, note }) => [name, note])).toEqual([["b", "decision"], ["c", "mismatch"]]);
+    await settle();
+    const { mail } = await r.take(a) as unknown as { mail: { receipt: string } };
+    expect(mail).toMatchObject({ needsUser: true });
+    await r.flow(a, { kind: "ack", receipt: mail.receipt });
+    expect(r.pairs.view(real(a))!.peers[0]!.note).toBeUndefined();
+  });
+
+  it("이어지지 않은 상대·다른 계정의 연결 중에는 보내지 못하고 번호도 쓰지 않는다 · 웹의 넣기·버리기는 연결한 상대의 글을 건드리지 않는다", async () => {
+    const r = rig();
+    const [a, b, c] = [await r.open("a", { owner: OWNER }), await r.open("b", { owner: OWNER }), await r.open("c", { owner: OWNER })];
+    await connected(r, a, b);
+    await expect(r.ask(a, c, 1)).rejects.toMatchObject({ code: "TERM_MAIL_NO_RECIPIENT" });
+    r.link(false);
+    await expect(r.ask(a, b, 1)).rejects.toMatchObject({ code: "TERM_MAIL_CALLER_UNVERIFIED" });
+    r.link(true);
+    b.open = false;
+    await r.ask(a, b, 1);
+    expect(b.mailbox.status().pending).toBe(1);
+    const seen = b.mailbox.snapshot();
+    expect(seen).toMatchObject({ pending: 0, droppable: 0 });
+    expect(b.mailbox.claim(seen.revision, "op")).toEqual({ ok: false, reason: "empty" });
+  });
+});
+
+describe("세션 연결 — 해제와 끝남", () => {
+  it("읽기 전에 끊으면 — 붙여 둔 안내에 Enter 를 누르지 않고, 글은 일반 우편으로 남아 답 없이 처리할 수 있다 · 끊은 뒤에는 보내지 못한다", async () => {
+    const r = rig();
+    const [a, b] = [await r.open("a"), await r.open("b")];
+    await connected(r, a, b);
+    hold(b);
+    await r.ask(a, b, 1);
+    await settle();
+    expect(b.pasted.length).toBe(1);
+    r.pairs.unpair(a.instance, b.instance);
+    b.open = true;
+    b.changes += 1;
+    b.onWake();
+    await settle();
+    expect(b.enters).toBe(1);   // 연결 알림 때의 한 번뿐
+    expect(await r.take(b)).toMatchObject({ status: "pending" });
+    const left = b.mailbox.check() as { receipt: string; kind: string };
+    expect(left.kind).toBe("question");
+    expect(b.mailbox.ack(left.receipt)).toMatchObject({ status: "acked", remaining: 0 });
+    await expect(r.ask(a, b, 2)).rejects.toMatchObject({ code: "TERM_MAIL_NO_RECIPIENT" });
+    expect(r.events).toEqual(["paired", "unpaired"]);
+  });
+
+  it("연결 알림을 읽기 전에 끊으면 알림도 거둔다", async () => {
+    const r = rig();
+    const [a, b] = [await r.open("a"), await r.open("b")];
+    a.open = false;
+    r.pairs.pair(a.instance, b.instance);
+    r.pairs.unpair(a.instance, b.instance);
+    a.open = true;
+    a.onWake();
+    await settle();
+    expect([a.pasted.length, b.pasted.length, a.mailbox.status().pending, b.mailbox.status().pending]).toEqual([0, 0, 0, 0]);
+  });
+
+  it("상대가 끝나면 — 이미 온 답은 그대로 알리고, 끝난 상대의 질문은 알리지 않는다", async () => {
+    const r = rig();
+    const [a, b, c] = [await r.open("a"), await r.open("b"), await r.open("c")];
+    await connected(r, a, b);
+    await connected(r, c, b);
+    a.open = false;
+    c.open = false;
+    const asked = await r.ask(a, b, 1);
+    await r.answer(b, a, 1, asked.mailId);
+    await r.ask(b, c, 2);
+    r.end(b);
+    expect(r.pairs.list()).toEqual([]);
+    a.open = true;
+    c.open = true;
+    a.onWake();
+    c.onWake();
+    await settle();
+    expect([a.pasted.length, c.pasted.length]).toEqual([1, 0]);
+    expect(await r.take(a)).toMatchObject({ mail: { kind: "report", fromName: "b" } });
+    expect(c.mailbox.status().pending).toBe(1);
+  });
+});
+
+describe("세션 연결 — 안 읽은 우편", () => {
+  afterEach(() => vi.useRealTimers());
+  const wait = async (ms = 50): Promise<void> => {
+    await vi.advanceTimersByTimeAsync(ms);
+  };
+  async function asked(tool?: "agy"): Promise<{ r: Rig; a: FakeSession; b: FakeSession }> {
+    vi.useFakeTimers();
+    const r = rig();
+    const [a, b] = [await r.open("a"), await r.open("b", tool ? { mail: { cli: true }, tool } : {})];
+    await connected(r, a, b, wait);
+    await r.ask(a, b, 1);
+    await wait();
+    expect(b.pasted.length).toBe(1);
+    return { r, a, b };
+  }
+
+  it.each([undefined, "agy"] as const)("2분 뒤 쉬는 중이면 같은 안내를 한 번만 더 · 10분이 지나면 화면에만 · 늦게 읽어도 이어진다 (%s)", async (tool) => {
+    const { r, a, b } = await asked(tool);
+    await wait(MAIL_REMIND_AFTER_MS - 1_000);
+    expect(b.pasted.length).toBe(1);
+    await wait(1_000);
+    expect(b.pasted).toEqual([b.pasted[0], b.pasted[0]]);
+    b.onWake();
+    await wait(MAIL_ESCALATE_AFTER_MS - MAIL_REMIND_AFTER_MS - 1_000);
+    expect([b.pasted.length, r.pairs.list()[0]!.note]).toEqual([2, undefined]);
+    await wait(1_000);
+    expect([b.pasted.length, r.pairs.list()[0]!.note]).toEqual([2, "unhandled"]);
+    const read = b.mailbox.check() as { mailId: string };
+    expect(r.pairs.list()[0]!.note).toBeUndefined();
+    r.pairs.send(real(b), { to: a.instance, seq: 1, type: "report", replyTo: read.mailId, body: "늦었지만 됐어" });
+    await wait();
+    expect(a.pasted.length).toBe(1);
+  });
+
+  it("바쁘면 미뤘다가 쉴 때 한 번 · 10분이 지난 뒤에 쉬면 넣지 않는다", async () => {
+    const { b } = await asked();
+    b.turn = true;
+    await wait(MAIL_REMIND_AFTER_MS + 60_000);
+    expect(b.pasted.length).toBe(1);
+    b.end();
+    await wait();
+    expect(b.pasted.length).toBe(2);
+    const late = await asked();
+    late.b.turn = true;
+    await wait(MAIL_ESCALATE_AFTER_MS);
+    late.b.end();
+    await wait();
+    expect(late.b.pasted.length).toBe(1);
+  });
+
+  it("그 사이 받아 갔으면 다시 알리지 않는다 — 다시 붙인 줄의 Enter 를 미룬 사이에 읽어도 누르지 않는다", async () => {
+    const { r, b } = await asked();
+    await r.take(b);
+    await wait(MAIL_REMIND_AFTER_MS);
+    expect(b.pasted.length).toBe(1);
+    const held = await asked();
+    hold(held.b);
+    await wait(MAIL_REMIND_AFTER_MS);
+    expect([held.b.pasted.length, held.b.enters]).toEqual([2, 2]);   // 연결 알림·질문의 Enter 둘
+    await held.r.take(held.b);
+    held.b.open = true;
+    held.b.changes += 1;
+    held.b.onWake();
+    await wait();
+    expect(held.b.enters).toBe(2);
+  });
+});

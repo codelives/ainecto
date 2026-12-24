@@ -64,6 +64,8 @@ export type DaemonLogRecord =
   /** 우편 안내를 막던 agy 의 소식 카드에 Esc 를 한 번 눌렀다 — code 가 있으면 누르지 않은 까닭. */
   | { event: "mail_card_dismiss"; name: string; code?: string }
   | { event: "mail_notice_error"; name: string; message: string }
+  /** 두 세션 연결(pairDesk) — 맺음·끊음·한쪽이 끝남·맞지 않는 답을 거절함. 글은 싣지 않는다. */
+  | { event: "mail_paired" | "mail_unpaired" | "mail_peer_ended" | "mail_mismatch"; pairId: string; sessions: readonly string[] }
   /** 끼어들기 한 건의 끝 — 영수증과 같은 값. */
   | { event: "mail_interrupt"; name: string; mailId: string; interrupt: InterruptReceipt["interrupt"]; interruptReason?: string }
   /** 끝난 작업자를 저절로 닫았다(autoClose) · 그 확인이 던졌다. */

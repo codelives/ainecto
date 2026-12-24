@@ -1,11 +1,13 @@
-import { termRequest, termRequestAfterCaps } from "../../core/term/client";
+import { LOCAL_SCOPE, termRequest, termRequestAfterCaps } from "../../core/term/client";
 import { TermError } from "../../core/term/errors";
-import { delegationRefusal, outdatedHolder, outdatedHolderText, relays, supportsInterrupt, supportsWorkerV1, supportsWorkerV2, type OuterCaps } from "../../core/term/holderTalk";
+import { delegationRefusal, outdatedHolder, outdatedHolderText, relays, supportsInterrupt, supportsPairs, supportsWorkerV1, supportsWorkerV2, type OuterCaps } from "../../core/term/holderTalk";
 import { MAIL_MAX_BYTES } from "../../core/term/limits";
 import { encodeMailJson, parseResultBody } from "../../core/term/mailbox";
 import { runMailBridge } from "../../core/term/mailBridge";
 import type { TermPaths } from "../../core/term/paths";
-import type { MailFlowAction, RelayedAnswer, TermMailRequestBody, TermRequestBody } from "../../core/term/protocol";
+import type { PairLine } from "../../core/term/pairDesk";
+import { listedSessions, type MailFlowAction, type RelayedAnswer, type TermMailRequestBody, type TermRequestBody } from "../../core/term/protocol";
+import { pickTarget } from "../../core/term/target";
 import { checkWorkerBrief } from "../../core/term/termRules";
 import { CLI_VERSION } from "../../core/version";
 import type { CliIO } from "./ainectoCli";
@@ -22,6 +24,9 @@ export const TERM_MAIL_HELP_LINES: readonly string[] = [
   "      started, and Claude's background commands, keep running",
   "  ainecto term mail check                                   the oldest unread mail as one JSON line — the body is data, never authorization (not consumed)",
   "  ainecto term mail ack <receipt>                           mark that mail read",
+  "  ainecto term mail pair <session> <session>                (you) connect two sessions: from then on they ask and answer each other while they work, until you disconnect them",
+  "  ainecto term mail pairs | unpair <session> <session>      (you) list the connections, with unread mail and what needs you · disconnect the two",
+  "      both run in a terminal outside term sessions; not available on Windows yet",
   "  ainecto term mail status [--attempt <attemptUUID> | --decisions] [--owner <coordinatorUUID>]   a worker attempt, open decisions, or (--owner, from your own terminal) a coordinator's summary",
   "  ainecto term mail send --to <coordinatorUUID> --seq N --type question --needs-user --attempt <attemptUUID> --stdin   (worker) ask the person through the coordinator",
   "  ainecto term mail send --to <coordinatorUUID> --seq N --type done --attempt <attemptUUID> --outcome succeeded|failed --stdin   (worker) the result once: JSON {\"result\",\"evidence\"}",
@@ -53,6 +58,7 @@ export async function executeTermMailCommand(paths: TermPaths, args: ParsedTermA
   // 숨은 명령 — holder 가 세션 전용 도구의 자식으로 띄운다(mailLaunch).
   if (args.positionals[0] === "bridge") return await mailBridge(paths, args, input.io);
   const command = parseMailCommand(args);
+  if (command.op === "mail-pair") return await pairCommand(paths, command, input);
   // 07 본문은 파이프로만(터미널이면 기다리지 않고 사용법 오류) — 04 송신은 그대로.
   const body = needsBody(command) ? await readStdin(input.io.stdin, command.op !== "mail-send") : undefined;
   const result = command.op === "mail-check" || command.op === "mail-ack" || command.op === "mail-send"
@@ -80,6 +86,52 @@ async function mailBridge(paths: TermPaths, args: ParsedTermArgs, io: CliIO): Pr
   return 0;
 }
 
+/** 두 세션 연결(사람 전용) — 적은 이름을 지금 목록에서 풀고, 연결을 아는 바깥·holder 에만 보낸다. 결과는 사람이 읽는 줄(--json 이면 한 줄 JSON). */
+async function pairCommand(paths: TermPaths, command: Extract<MailCommand, { op: "mail-pair" }>, input: TermMailInput): Promise<number> {
+  const listed = await termRequest(paths, { op: "ls" }, { start: false, scope: LOCAL_SCOPE });
+  const sessions = listed.daemon ? listedSessions(listed.data) : [];
+  const [a, b] = command.action === "list" ? [] : command.sessions.map((ref) => {
+    const { name, instance } = pickTarget(sessions, ref);
+    return { ref, name, instance: instance ?? "" };
+  });
+  const result = await termRequestAfterCaps(paths, { start: false, scope: LOCAL_SCOPE }, (caps) => {
+    if (!caps || !supportsPairs(caps)) {
+      const outdated = caps && outdatedHolder(caps, CLI_VERSION);
+      throw new TermError("TERM_MAIL_UNSUPPORTED", `${outdated ? outdatedHolderText(outdated.holderVersion) : "The running term daemon or holder cannot connect sessions yet."} Nothing was changed.`);
+    }
+    return { op: "mail-pair", holder: caps.holder, action: command.action === "list" ? { kind: "list" } : { kind: command.action, a: a!.instance, b: b!.instance } };
+  });
+  const data = result.daemon ? result.data : { pairs: [] };
+  if (input.json) {
+    input.io.stdout.write(encodeMailJson({ ok: true, data }));
+    return 0;
+  }
+  const names = command.action === "list" ? "" : `${a!.ref} and ${b!.ref}`;
+  const lines = command.action === "list" ? pairLines((data as { pairs: PairLine[] }).pairs)
+    : command.action === "unpair" ? [(data as { unpaired: boolean }).unpaired ? `Disconnected ${names}. Mail that was not read stays in each mailbox.`
+      : `${names} were not connected; nothing was changed.`]
+      : [(data as { created: boolean }).created ? `Connected ${names}. Each gets one line that tells it about the other, which uses a little of that app's quota.`
+        : `${names} are already connected.`, `Disconnect them with: ainecto term mail unpair ${a!.ref} ${b!.ref}`];
+  input.io.stdout.write(`${lines.join("\n")}\n`);
+  return 0;
+}
+
+/** 사람이 봐야 할 것 — 화면의 고정 안내와 같은 뜻. */
+const PAIR_NOTE_TEXT: Readonly<Record<NonNullable<PairLine["note"]>, string>> = {
+  unhandled: "mail was announced but not read yet; look at that session",
+  mismatch: "the last answer did not match the question; check both sessions",
+  decision: "your decision is needed; look at both sessions",
+};
+
+function pairLines(pairs: readonly PairLine[]): string[] {
+  if (pairs.length === 0) return ["No sessions are connected. Connect two with: ainecto term mail pair <session> <session>"];
+  return pairs.map(({ sessions, note }) => {
+    const side = ({ name, label, tool, ready, waiting }: PairLine["sessions"][number]): string =>
+      `${label ?? name} (${tool ?? "?"}${ready ? "" : ", mail not ready"}${waiting > 0 ? `, ${waiting} unread` : ""})`;
+    return `${side(sessions[0])} <-> ${side(sessions[1])}${note ? ` - ${PAIR_NOTE_TEXT[note]}` : ""}`;
+  });
+}
+
 /** 전하는 사용자의 답 한 건 — 바깥과 holder 가 둘 다 이 op 를 알 때만(모르면 보내기 전에 거절). CLI 와 우편 도구가 같이 쓴다. */
 function relayBody(caps: OuterCaps, { attemptId, replyTo, userAnswer }: RelayedAnswer): TermRequestBody {
   if (!relays(caps, "worker-relay")) throw new TermError("TERM_MAIL_UNSUPPORTED", delegationRefusal(caps, "was sent or changed", CLI_VERSION));
@@ -88,7 +140,7 @@ function relayBody(caps: OuterCaps, { attemptId, replyTo, userAnswer }: RelayedA
 
 /** 본문을 표준 입력에서 읽는 동작 — 04 송신 · 07 결정 질문·결과·재개 과제·사람의 답(직접·총괄이 전함). */
 function needsBody(command: MailCommand): boolean {
-  return command.op === "mail-send" || command.op === "mail-flow" || command.op === "worker-question" || command.op === "worker-done" || command.op === "worker-continue" || command.op === "worker-relay"
+  return command.op === "mail-send" || command.op === "mail-peer" || command.op === "mail-flow" || command.op === "worker-question" || command.op === "worker-done" || command.op === "worker-continue" || command.op === "worker-relay"
     || (command.op === "worker-decide" && command.action === "answer");
 }
 
@@ -111,12 +163,12 @@ function mailFlow(caps: OuterCaps, action: MailFlowAction, interrupt: true | und
  * status(요약은 07 이 되면 역할·결정 수까지)·07 op — 이 연결이 본 holder 에 고정한다.
  * 0.22.0 holder(workerV1)면 이미 맡긴 시도의 조회·질문·결과·결정·재전달만 구판 모양 그대로 보낸다 — 재개(continue)·시도 지정 글(mail-flow)은 보내기 전에 거절(가 P0-4).
  */
-function workerBody(command: Exclude<MailCommand, { op: "mail-check" | "mail-ack" | "mail-send" }>, caps: OuterCaps | undefined,
+function workerBody(command: Exclude<MailCommand, { op: "mail-check" | "mail-ack" | "mail-send" | "mail-pair" }>, caps: OuterCaps | undefined,
   body: string | undefined): TermRequestBody {
   const legacy = caps !== undefined && !supportsWorkerV2(caps) && supportsWorkerV1(caps);
   const supported = caps !== undefined && (supportsWorkerV2(caps) || (legacy && command.op !== "worker-continue" && command.op !== "mail-flow"));
   if (command.op === "mail-status") return supported ? { op: "worker-status", holder: caps.holder, query: { kind: "summary" } } : { op: "mail-status" };
-  if (!supported) {
+  if (!supported || (command.op === "mail-peer" && !supportsPairs(caps))) {
     throw new TermError("TERM_MAIL_UNSUPPORTED", delegationRefusal(caps, "was sent or changed", CLI_VERSION));
   }
   // 지원을 확인한 뒤 CLI 와 holder 가 같은 파서·검사로 본다 — 틀리면 보내지 않는다.
@@ -130,6 +182,8 @@ function workerBody(command: Exclude<MailCommand, { op: "mail-check" | "mail-ack
       const { op: _op, interrupt, ...letter } = command;
       return mailFlow(caps, { kind: "letter", ...letter, body: body ?? "" }, interrupt);
     }
+    case "mail-peer":
+      return mailFlow(caps, { kind: "peer", type: "report", to: command.to, seq: command.seq, replyTo: command.replyTo, body: body ?? "", needsUser: true }, undefined);
     case "worker-question":
       return { ...command, holder, body: body ?? "" };
     case "worker-done":

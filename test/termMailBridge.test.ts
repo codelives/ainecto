@@ -64,13 +64,18 @@ describe("mail-flow 동작 — 동작마다 정의한 칸만", () => {
       .toEqual({ kind: "send", seq: 1, type: "report", attemptId: A, body: "답", replyTo: M });
     expect(toolAction({ action: "send", seq: 2, type: "question", attemptId: A, body: "q", needsUser: false })).toEqual({ kind: "send", seq: 2, type: "question", attemptId: A, body: "q" });
     expect(toolAction({ action: "relay", attemptId: A, replyTo: M, userAnswer: "응" })).toEqual({ kind: "relay", attemptId: A, replyTo: M, userAnswer: "응" });
+    // to 가 있으면 사람이 이은 상대에게 가는 글이다 — 질문, 또는 그 질문의 답.
+    expect(toolAction({ action: "send", to: M, seq: 1, type: "question", body: "q" })).toEqual({ kind: "peer", to: M, seq: 1, type: "question", body: "q" });
+    expect(toolAction({ action: "send", to: M, seq: 1, type: "report", replyTo: A, body: "답", needsUser: true }))
+      .toEqual({ kind: "peer", to: M, seq: 1, type: "report", replyTo: A, body: "답", needsUser: true });
     const done = toolAction({ action: "send", seq: 3, type: "done", attemptId: A, outcome: "succeeded", result: "r", evidence: "e" });
     expect(done).toEqual({ kind: "send", seq: 3, type: "done", attemptId: A, outcome: "succeeded", body: JSON.stringify({ result: "r", evidence: "e" }) });
   });
 
   it("거절 — 등록·CLI 송신은 도구 인자로 낼 수 없고, 수신 주소(to)·모르는 칸·빠진 칸도 거절", () => {
     for (const args of [{ action: "register", server: "s" }, { action: "letter", to: M, seq: 1, type: "report", attemptId: A, body: "x" }, {},
-      { action: "send", to: M, seq: 1, type: "report", attemptId: A, body: "x" }, { action: "send", seq: 1, type: "report", attemptId: A, body: "x", needsUser: true },
+      { action: "send", to: M, seq: 1, type: "report", attemptId: A, body: "x" }, { action: "send", to: M, seq: 1, type: "report", body: "고마워" },
+      { action: "send", to: M, seq: 1, type: "done", outcome: "succeeded", result: "r", evidence: "e" }, { action: "send", to: M, seq: 1, type: "question", body: "q", replyTo: A }, { action: "send", seq: 1, type: "report", attemptId: A, body: "x", needsUser: true },
       { action: "relay", attemptId: A, replyTo: M }, { action: "relay", attemptId: A, userAnswer: "응" }, { action: "relay", attemptId: A, replyTo: M, userAnswer: "응", body: "내 생각" },
       { action: "send", seq: 1, type: "report", attemptId: A, body: "x", userAnswer: "응" }, { action: "take" }, { action: "ack" }, { action: "status", decisions: true, attemptId: A }, { action: "send", seq: 1, type: "done", attemptId: A, result: "r", evidence: "e" }]) {
       expect(() => toolAction(args), JSON.stringify(args)).toThrow();
