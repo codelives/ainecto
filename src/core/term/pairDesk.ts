@@ -174,7 +174,10 @@ export class PairDesk {
     });
   }
 
-  /** 봉인 화면의 연결 칸 — 이 세션의 준비와, 이어진 상대(pairId 있음)·고를 수 있는 상대. 작업자·셸·우편 준비 없이 연 세션·이을 수 없는 곳이면 undefined. */
+  /**
+   * 봉인 화면의 연결 칸 — 이 세션의 준비와, 이어진 상대(pairId 있음)·고를 수 있는 상대. 작업자·셸·우편 준비 없이 연 세션·이을 수 없는 곳이면 undefined.
+   * 에이전트의 PC 연결에서 연 세션은 웹에서 눌러도 거절된다(사람의 연결만 — holder.assertWebLink): 웹 총괄처럼 고를 상대를 알리지 않고, PC 에서 이은 상대만 보기로 보인다.
+   */
   view(session: TermSession): PairView | undefined {
     if (!canSeeForeground() || session.role === "sub") return undefined;
     const tool = this.readiness(session);
@@ -184,6 +187,7 @@ export class PairDesk {
       return { ...this.viewed(peer), pairId: pair.pairId, waiting: peer.mailbox.fromPeer(pair.pairId).waiting, ...(note ? { note } : {}) };
     });
     const own = { tool: tool.state, ...(tool.state === "manual" ? { reason: tool.reason } : {}) };
+    if (session.owner !== undefined && session.owner.subject !== "person") return connected.length > 0 ? { ...own, readOnly: true, peers: connected } : undefined;
     // 셸·직접 쓴 명령은 고를 것이 아니다. 도구인데 아직 준비되지 않은 세션은 까닭과 함께 보인다(왜 안 보이는지 묻지 않게).
     const others = [...this.host.sessions()].filter((peer) => this.mismatched(session, peer) === undefined && !this.pairs.has(key(session.instance, peer.instance))
       && this.info(peer).tool !== null);

@@ -156,6 +156,21 @@ describe("세션 연결 — 누구와 이을 수 있나", () => {
     expect(readMailPair({ mailPair: JSON.parse(JSON.stringify(own)) })).toEqual(own);
   });
 
+  it("에이전트의 PC 연결에서 연 세션 — 웹의 잇기·끊기가 어차피 거절되니 고를 상대를 알리지 않는다 · PC 에서 이은 상대와 안내는 보기만으로 보인다", async () => {
+    const r = rig();
+    const agent = { ...OWNER, subject: randomUUID() };
+    const [a, b, c] = [await r.open("a", { owner: agent }), await r.open("b", { owner: agent }), await r.open("c", { owner: agent })];
+    expect(r.pairs.view(real(a)), "이어진 상대가 없으면 단추도 없다").toBeUndefined();
+    await connected(r, a, b);
+    await r.ask(a, b, 1);
+    await expect(r.answer(b, a, 1, randomUUID())).rejects.toMatchObject({ code: "TERM_MAIL_BAD_REPLY" });
+    const seen = r.pairs.view(real(a));
+    expect(seen).toMatchObject({ tool: "ready", readOnly: true, peers: [{ instance: b.instance, waiting: 1, note: "mismatch" }] });
+    expect(seen!.peers).toHaveLength(1);
+    expect(readMailPair({ mailPair: JSON.parse(JSON.stringify(seen)) })).toEqual(seen);
+    expect(r.pairs.view(real(c))).toBeUndefined();
+  });
+
   it("명령을 스스로 못 돌리는 agy 는 준비된 것이 아니다 — «모두 허용»으로 연 것만 이어진다 · 상대 목록과 제 화면도 같은 판정 · 원래 우편의 안내는 그대로", async () => {
     const r = rig();
     const a = await r.open("a", { owner: OWNER });

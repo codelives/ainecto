@@ -26,12 +26,12 @@ afterEach(async () => {
   await fake.stop();
 });
 
-async function tab(): Promise<WebChannel> {
+async function tab(agent: string | null = null): Promise<WebChannel> {
   const keysPath = join(rig.home, ".ainecto", "pc-keys.json");
   const key = accountKey(fake.endpoint, USER_ID);
   const browser = await FakeWeb.create(fake, { userId: USER_ID, pcId: PC_ID, keysPath, accountKey: key });
   await ok("term", "new", "keep", "--", "cat");
-  await pcBridgeSession([process.execPath, "--import", TSX, `--conditions=${rig.marker}`, join(ROOT, "test/fixtures/bridgeAt.ts"), fake.endpoint, PC_ID, USER_ID, "null",
+  await pcBridgeSession([process.execPath, "--import", TSX, `--conditions=${rig.marker}`, join(ROOT, "test/fixtures/bridgeAt.ts"), fake.endpoint, PC_ID, USER_ID, String(agent),
     JSON.stringify({ keysPath, accountKey: key, userId: USER_ID.toUpperCase() })]);
   await until(() => fake.mailV1 === true, "mailV1 advertised");
   return await browser.connect();
@@ -83,6 +83,25 @@ describe.runIf(VERIFIED)("웹에서 두 세션 잇기 — 가짜 서버 한 바�
     expect(await answered(web, await web.pair("dev", dev, "unpair", gem))).toMatchObject({ ok: true, result: { action: "unpair", outcome: "done" } });
     expect((await shows(web, "dev", (pair) => pair.peers[0]?.pairId === undefined, "disconnected on screen")).peers).toHaveLength(1);
   }, LONG * 2);
+
+  it("에이전트의 PC 연결 — 화면에 연결 칸이 없고(우편 칸은 있다) 눌러도 거절된다 · 총괄 만들기와 같이 알리지 않는다", async () => {
+    const agent = "6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+    fake.principal = { userId: USER_ID, callerAgentUuid: agent, pcId: PC_ID };
+    const web = await tab(agent);
+    const made = async (name: string): Promise<string> => {
+      const argv = ["agy", "--dangerously-skip-permissions", "--continue"];
+      return (await answered(web, await web.create({ name, command: argv.join(" "), argv }))).instance as string;
+    };
+    const [dev, gem] = [await made("dev"), await made("gem")];
+    web.watch("dev");
+    let last: OpenedFrame | undefined;
+    await until(async () => {
+      last = (await web.frames()).filter((frame) => frame.session === "dev").at(-1);
+      return last?.mail !== undefined;
+    }, "mail on screen");
+    expect(last).not.toHaveProperty("mailPair");
+    expect(await answered(web, await web.pair("dev", dev, "pair", gem))).toMatchObject({ ok: false, result: { outcome: "refused" } });
+  }, LONG);
 
   it("잇기·끊기는 지금 등록된 «사람» 다리가 낸 것만 — 에이전트 연결 · 같은 표를 쥔 다른 프로세스 · 교체된 다리의 표는 거절하고 바뀐 것 0", async () => {
     await ok("term", "new", "keep", "--", "cat");

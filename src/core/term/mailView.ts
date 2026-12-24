@@ -52,12 +52,13 @@ export type PairSkip = MailSkip | "access";
 
 /**
  * 봉인 화면의 세션 연결 칸(`mailPair` · 세션 연결 설계 «10») — 이 세션의 우편 준비와 상대들. pairId 가 있으면 이어진 상대(waiting = 그 상대가 아직 안 읽은 글), 없으면 고를 수
- * 있는 상대다. 준비되지 않은 상대에는 까닭 하나(full: 그 상대의 함이 참 · own-full: 이 세션의 함이 참).
+ * 있는 상대다. 준비되지 않은 상대에는 까닭 하나(full: 그 상대의 함이 참 · own-full: 이 세션의 함이 참). readOnly: 웹에서 누르는 잇기·끊기가 거절될 PC 연결 — 이어진 상대만 있다.
  * 글·규칙은 없다. 공통 예시: test/fixtures/mail-pair-contract.json(front 와 같은 파일). ★까닭은 늘어날 수 있다 — 읽는 쪽은 모르는 까닭으로 칸을 버리지 않는다.
  */
 export interface PairView {
   tool: MailFlowView["tool"];
   reason?: PairSkip;
+  readOnly?: true;
   peers: Array<{ instance: string; name: string; label?: string; tool: TermAgentTool | null; ready: boolean; reason?: PairSkip | "starting" | "full" | "own-full"; pairId?: string;
     waiting?: number; note?: PairNote }>;
 }
@@ -227,15 +228,16 @@ export function readMailPair(data: unknown): PairView | undefined {
   if (!data || typeof data !== "object" || !("mailPair" in data)) return undefined;
   const value = (data as { mailPair: unknown }).mailPair;
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { tool, reason, peers, ...rest } = value as Record<string, unknown>;
+  const { tool, reason, readOnly, peers, ...rest } = value as Record<string, unknown>;
   if (Object.keys(rest).length > 0 || !Array.isArray(peers) || (tool !== "ready" && tool !== "starting" && tool !== "manual")) return undefined;
   if (tool === "manual" ? typeof reason !== "string" : reason !== undefined) return undefined;
+  if (readOnly !== undefined && readOnly !== true) return undefined;
   const sound = peers.every((item: unknown) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) return false;
     const peer = item as Record<string, unknown>;
     const paired = peer.pairId !== undefined;
     return Object.keys(peer).every((name) => PEER_KEYS.includes(name)) && isUuid(String(peer.instance)) && typeof peer.name === "string" && typeof peer.ready === "boolean"
-      && (peer.reason === undefined || (!peer.ready && typeof peer.reason === "string"))
+      && (peer.reason === undefined || (!peer.ready && typeof peer.reason === "string")) && (paired || !readOnly)
       && (peer.label === undefined || typeof peer.label === "string") && (peer.tool === null || (TERM_AGENT_TOOLS as readonly unknown[]).includes(peer.tool))
       && (!paired || isUuid(String(peer.pairId))) && (paired ? isCount(peer.waiting) : peer.waiting === undefined)
       && (peer.note === undefined || (paired && (PAIR_NOTES as readonly unknown[]).includes(peer.note)));
