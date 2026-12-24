@@ -141,9 +141,13 @@ export class PairDesk {
       this.refresh();
     };
     try {
+      // 새로 저장한 답만 — 옛 연결에서 보낸 답의 재전송(처음 영수증)은 지금 연결의 일이 아니다.
+      let fresh = false;
       const receipt = sender.mailbox.send(this.host.live(mail.to)?.mailbox, { ...letter,
-        pair: { ...(pair ? { pairId: pair.pairId } : {}), fromName: shownName(sender), ...(needsUser ? { asksUser: true } : {}) } });
-      if (mail.type === "report") settle(undefined);
+        pair: { ...(pair ? { pairId: pair.pairId } : {}), fromName: shownName(sender), ...(needsUser ? { asksUser: true } : {}) } }, () => {
+        fresh = true;
+      });
+      if (fresh && mail.type === "report") settle(undefined);
       return receipt;
     } catch (error) {
       if (errorCode(error) === "TERM_MAIL_BAD_REPLY") settle(sender.instance);
@@ -185,7 +189,11 @@ export class PairDesk {
     // 셸·직접 쓴 명령은 고를 것이 아니다. 도구인데 아직 준비되지 않은 세션은 ready 없이 보인다(왜 안 보이는지 묻지 않게).
     const others = [...this.host.sessions()].filter((peer) => this.mismatched(session, peer) === undefined && !this.pairs.has(key(session.instance, peer.instance))
       && this.info(peer).tool !== null);
-    return { tool: tool.state, ...(tool.state === "manual" ? { reason: tool.reason } : {}), peers: [...connected, ...others.map((peer) => this.viewed(peer))] };
+    // 고를 상대의 ready 는 «지금 이을 수 있나»다 — 어느 쪽이든 함이 차 있으면 맺기({@link problem})가 거절한다.
+    return { tool: tool.state, ...(tool.state === "manual" ? { reason: tool.reason } : {}), peers: [...connected, ...others.map((peer) => {
+      const shown = this.viewed(peer);
+      return { ...shown, ready: shown.ready && !full(session) && !full(peer) };
+    })] };
   }
 
   private viewed(peer: TermSession): PairView["peers"][number] {
@@ -231,7 +239,7 @@ export class PairDesk {
       if (tool.state === "manual") {
         return `"${shownName(session)}" was not opened with mail (${tool.reason}); save it, close it and open the same conversation again as a claude, codex or agy session`;
       }
-      if (session.mailbox.room() === 0) return `The mailbox of "${shownName(session)}" is full; let it handle some mail, then try again`;
+      if (full(session)) return `The mailbox of "${shownName(session)}" is full; let it handle some mail, then try again`;
     }
     return undefined;
   }
@@ -249,6 +257,9 @@ export class PairDesk {
     return a.spec.project !== b.spec.project ? "They belong to different AiNecto projects" : undefined;
   }
 }
+
+/** 연결 알림 한 건이 들어갈 자리도 없나. */
+const full = (session: TermSession): boolean => session.mailbox.room() === 0;
 
 const other = (pair: Pair, instance: string): string => (pair.ends[0] === instance ? pair.ends[1] : pair.ends[0]);
 

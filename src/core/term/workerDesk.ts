@@ -264,7 +264,7 @@ export class WorkerDesk {
 
   /** 그 세션의 자기 조회 — CLI 와 우편 도구가 같은 답을 받는다. */
   private statusOf(session: TermSession, query: WorkerQuery): unknown {
-    const notices = session.mailbox.noticeViews();
+    const notices = session.mailbox.shownNotices();
     const base = { ...session.mailbox.status(), ...(notices.length > 0 ? { notices } : {}), name: session.name, role: session.role,
       mailTool: this.mailTool(session), ...(session.spec.rules ? { rules: session.spec.rules } : {}), ...this.host.peers.peers(session) };
     if (session.role === "main") {

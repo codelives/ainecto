@@ -854,7 +854,14 @@ export class Mailbox {
     this.changed();
   }
 
-  /** 안내의 지금 상태들 — status 와 화면이 같이 본다. */
+  /** status 에 싣는 안내 — 지금 다룰 수 없는 연결 우편({@link readable})은 번호도 싣지 않고, 그래서 남는 건이 없으면 그 안내도 뺀다. */
+  shownNotices(): NoticeView[] {
+    if (this.peersOpen()) return this.noticeViews();
+    const hidden = new Set(this.items.filter((item) => !this.readable(item)).map((item) => item.mailId));
+    return this.noticeViews().map((view) => ({ ...view, mails: view.mails.filter(({ mailId }) => !hidden.has(mailId)) })).filter((view) => view.mails.length > 0);
+  }
+
+  /** 안내의 지금 상태들. */
   noticeViews(): NoticeView[] {
     return [...this.notices].map(([noticeId, { state }]) => ({ noticeId, state,
       mails: this.noticeRefs(noticeId).map(({ mailId }) => ({ mailId, taken: this.marksOf(mailId)?.taken === true })) }));

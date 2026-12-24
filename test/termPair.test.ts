@@ -778,3 +778,62 @@ describe("세션 연결 — 입력칸에 남은 안내 줄", () => {
     }
   });
 });
+
+describe("세션 연결 — 화면과 조회가 말하는 것", () => {
+  it("이 PC 가 다른 계정으로 연결된 동안 status 에 연결 우편의 안내 번호와 우편 번호가 없다 — 다른 우편과 섞인 안내는 그 우편만 · 돌아오면 다시 보인다", async () => {
+    const r = rig();
+    const [a, b] = [await r.open("a", { owner: OWNER }), await r.open("b", { owner: OWNER })];
+    await connected(r, a, b);
+    const asked = await r.ask(a, b, 1);
+    await settle();
+    expect(await r.status(b)).toMatchObject({ pending: 1, notices: [{ mails: [{ mailId: asked.mailId, taken: false }] }] });
+    r.link(false);
+    expect(await r.status(b)).toMatchObject({ pending: 0 });
+    expect(await r.status(b)).not.toHaveProperty("notices");
+    r.link(true);
+    // 진행 보고와 한 안내로 묶였다.
+    hold(b);
+    b.box = "쓰던 글";
+    const mixed = await r.ask(a, b, 2);
+    a.mailbox.send(b.mailbox, { to: b.instance, seq: 3, type: "report", body: "진행", attempt: { taskId: "t", attemptId: "x" } });
+    b.box = "";
+    b.onWake();
+    await settle();
+    const { notices } = await r.status(b) as { notices: Array<{ mails: Array<{ mailId: string }> }> };
+    expect(notices.at(-1)!.mails).toHaveLength(2);
+    r.link(false);
+    const paused = await r.status(b) as { pending: number; notices: Array<{ mails: Array<{ mailId: string }> }> };
+    expect([paused.pending, paused.notices.map(({ mails }) => mails.length)]).toEqual([1, [1]]);
+    expect(JSON.stringify(paused)).not.toContain(mixed.mailId);
+  });
+
+  it("옛 연결에서 보낸 답을 같은 번호로 다시 보내도 새 연결의 «맞지 않는 답»은 그대로다 — 새 질문에 바르게 답하면 사라진다", async () => {
+    const r = rig();
+    const [a, b] = [await r.open("a"), await r.open("b")];
+    await connected(r, a, b);
+    const first = await r.ask(a, b, 1);
+    const stored = await r.answer(b, a, 1, first.mailId);
+    r.pairs.unpair(a.instance, b.instance);
+    await connected(r, a, b);
+    const second = await r.ask(a, b, 2);
+    await expect(r.answer(b, a, 2, randomUUID())).rejects.toMatchObject({ code: "TERM_MAIL_BAD_REPLY" });
+    expect(r.pairs.list()[0]).toMatchObject({ note: "mismatch" });
+    expect(await r.answer(b, a, 1, first.mailId)).toEqual(stored);
+    expect(r.pairs.list()[0]).toMatchObject({ note: "mismatch" });
+    await r.answer(b, a, 2, second.mailId);
+    expect(r.pairs.list()[0]).not.toHaveProperty("note");
+  });
+
+  it("어느 한쪽 함이 차 있으면 고를 상대도 «준비됨»이 아니다 — 자리가 나면 준비됨이고 실제로 이어진다", async () => {
+    const r = rig();
+    const [a, b] = [await r.open("a", { owner: OWNER }), await r.open("b", { owner: OWNER })];
+    const ready = (session: FakeSession): boolean => r.pairs.view(real(session))!.peers[0]!.ready;
+    expect([ready(a), ready(b)]).toEqual([true, true]);
+    for (let seq = 1; seq <= MAILBOX_MAX_ITEMS; seq += 1) a.mailbox.send(b.mailbox, { to: b.instance, seq, type: "report", body: "일반 글" });
+    expect([ready(a), ready(b)]).toEqual([false, false]);
+    expect(() => r.pairs.pair(a.instance, b.instance)).toThrowError(expect.objectContaining({ code: "TERM_PAIR_REFUSED" }));
+    b.mailbox.ack((b.mailbox.check() as { receipt: string }).receipt);
+    expect([ready(a), ready(b)]).toEqual([true, true]);
+    expect(r.pairs.pair(a.instance, b.instance)).toMatchObject({ created: true });
+  });
+});
