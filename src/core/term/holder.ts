@@ -41,7 +41,7 @@ import { mailReasonOf, type MailResult, type MailView } from "./mailView";
 import { ComputeSlot } from "./computeSlot";
 import { runningCommand, runningImage, sweepHolderImages } from "./holderImage";
 import { TermSession, type InputOrigin, type SessionCompute, type SessionInfo, type SessionSink, type SessionSpec } from "./session";
-import { writeMailBin } from "./mailBin";
+import { withoutMailBin, writeMailBin } from "./mailBin";
 import { MailWake } from "./mailWake";
 import { NotifyDesk } from "./notifyDesk";
 import { PairDesk } from "./pairDesk";
@@ -146,7 +146,7 @@ export async function runHolder(options: HolderOptions): Promise<number> {
   try {
     mailBin = await writeMailBin(paths, runningCommand());
   } catch (error) {
-    // agy 가 친 `ainecto` 가 사용자의 판으로 갈 뿐이다(세션은 열린다) — 이유는 남긴다.
+    // agy 가 친 `ainecto` 는 사용자의 판으로 간다(세션은 열린다 · 그것도 없으면 launchSession 이 우편을 준비된 것으로 두지 않는다) — 이유는 남긴다.
     log.write({ event: "mail_bin_error", message: errorMessage(error) });
   }
   const holder = new Holder(paths, log, info, manifest, ended, endedUnread, pending.length > 0, compute, mailBin);
@@ -1433,8 +1433,9 @@ class Holder {
     return session;
   }
 
-  /** PTY 만 띄운다 — 아직 어느 표에도 없다. */
-  private async launchSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number, role?: SessionRoleLaunch): Promise<TermSession> {
+  /** PTY 만 띄운다 — 아직 어느 표에도 없다. 모든 세션의 환경이 여기를 지난다 — agy 의 우편 명령 자리(mailBin)는 물려받은 것을 떼고 agy 에만 붙인다. */
+  private async launchSession(entry: ManifestEntry, given: Record<string, string>, cols?: number, rows?: number, role?: SessionRoleLaunch): Promise<TermSession> {
+    const env = withoutMailBin(given, this.paths);
     await assertDirectory(entry.cwd);
     if (role?.role === "sub" && resolveCommand(entry.command![0]!, env) === undefined) {
       throw new TermError("TERM_BAD_REQUEST", `${entry.command![0]} was not found on this session's PATH; no worker was started.`);
@@ -1444,9 +1445,12 @@ class Holder {
       failed: (what, error) => this.log.write({ event: "compute_error", what: `${entry.name}: ${what}`, message: errorMessage(error) }),
     };
     const { beforeSpawn, ...launch } = role ?? {};
-    const byCommand = launch.mail !== undefined && "cli" in launch.mail && this.mailBin !== undefined;
+    const byCommand = launch.mail !== undefined && "cli" in launch.mail;
+    const bin = byCommand ? this.mailBin : undefined;
+    // 우편 명령을 못 만들었고 사용자의 `ainecto` 도 없으면 읽을 길이 없다 — 준비된 것으로 두지 않는다(알리지도 잇지도 않는다).
+    const unreadable = byCommand && bin === undefined && resolveCommand("ainecto", env) === undefined;
     return await TermSession.start(
-      { ...entry, env, cols, rows, ...launch, ...(byCommand ? { bin: this.mailBin } : {}) },
+      { ...entry, env, cols, rows, ...launch, ...(bin !== undefined ? { bin } : {}), ...(unreadable ? { mail: { skip: "agy" as const } } : {}) },
       (ended, exitCode, signal) => this.sessionEnded(ended, exitCode, signal),
       computing,
       undefined,

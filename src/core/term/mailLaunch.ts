@@ -13,7 +13,7 @@ import type { TermAgentTool, TermLaunch } from "./termRules";
  */
 export const MAIL_TOOL = "mail_exchange";
 
-/** 우편 도구를 붙이지 않은 사유 — 그 세션은 CLI 로 수동 확인한다. agy: `--no-server` 를 모르는 agy · plain: 셸·모르는 옵션이 든 명령·`--no-rules`·작업자가 연 세션·restore. */
+/** 우편 도구를 붙이지 않은 사유 — 그 세션은 CLI 로 수동 확인한다. agy: `--no-server` 를 모르는 agy, 부를 `ainecto` 가 없는 agy(holder.launchSession) · plain: 셸·모르는 옵션이 든 명령·`--no-rules`·작업자가 연 세션·restore. */
 export const MAIL_SKIPS = ["agy", "plain", "unsupported", "unverified"] as const;
 export type MailSkip = (typeof MAIL_SKIPS)[number];
 

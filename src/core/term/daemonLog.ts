@@ -34,7 +34,7 @@ export type DaemonLogRecord =
   /** holder 자기 사본(설계 3-1) — 뜰 때 도는 사본의 지문(사본 밖이면 없음) · 지운 옛 사본 폴더. */
   | { event: "holder_image"; fingerprint?: string; removed: string[] }
   | { event: "holder_image_error"; message: string }
-  /** 우편을 명령으로 읽는 세션(agy)의 `ainecto` 를 못 썼다(mailBin.ts) — 그 세션이 친 `ainecto` 는 사용자의 판으로 간다. */
+  /** 우편을 명령으로 읽는 세션(agy)의 `ainecto` 를 못 썼다(mailBin.ts) — 그 세션이 친 `ainecto` 는 사용자의 판으로 간다(없으면 그 세션의 우편은 준비된 것이 아니다). */
   | { event: "mail_bin_error"; message: string }
   /** 계산 모듈(설계 3-2) — 바꿈 · 안 바꿈(이유) · 모듈이 던짐/사본 치우기 실패. 바깥은 알리기 실패를 compute_offer_error 로. */
   | { event: "compute_switched"; file: string; version: string; digest: string }

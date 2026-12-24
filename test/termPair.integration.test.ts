@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { MAILBOX_MAX_ITEMS } from "../src/core/term/limits";
+import { termPaths } from "../src/core/term/paths";
 import { agentFile, call, firstArgs, inside, LONG, mode, noticed, ok, pastes, personCli, ROOT, rig, runs, runsCli, runsLine, sessions, sleep, tool, typed, until,
   useAgentRig, USER_CLIS, userCli, useTermRig, VERIFIED } from "./termRig";
 
@@ -301,5 +302,38 @@ describe.runIf(VERIFIED)("두 세션 연결 — 진짜 PTY", () => {
     const address = await open("one", app, "--model", "m");
     const status = app === "agy" ? JSON.parse((await runsLine("one", "ainecto term mail status")).text) : await tool("one", { action: "status" }, true);
     expect(status).toMatchObject({ address, name: "one" });
+  }, LONG);
+
+  it("agy 안에서 CLI 의 절대 경로로 연 세션은 작은 `ainecto` 의 자리를 물려받지 않는다 — 다시 연 agy 에만 맨 앞에 하나", async () => {
+    const { mailBin } = termPaths(rig.home);
+    await open("gem", "agy", "--dangerously-skip-permissions");
+    const inherited = (await runsLine("gem", 'echo "$PATH"')).text.trim();
+    expect(inherited).toBe(`${mailBin}:${rig.env.PATH}`);
+    const out = join(rig.home, "shell-path");
+    expect(await runsCli("gem", ["term", "new", "sh", "--", "/bin/sh", "-c", `echo "$PATH" > '${out}.tmp'; mv '${out}.tmp' '${out}'; exec cat`])).toMatchObject({ ok: true });
+    expect(await runsCli("gem", ["term", "new", "again", "--", "agy", "--dangerously-skip-permissions"])).toMatchObject({ ok: true });
+    await until(() => existsSync(out) && existsSync(agentFile("again", "args")), "both sessions started");
+    expect(readFileSync(out, "utf8").trim()).toBe(rig.env.PATH);
+    expect((await runsLine("again", 'echo "$PATH"')).text.trim()).toBe(inherited);
+  }, LONG);
+
+  it.each(["none", "0.25.0·0.26.0"] as const)("작은 `ainecto` 를 못 만들었을 때 — 사용자의 ainecto 가 %s: 실행할 것이 없으면 준비된 것이 아니라 잇지 않고, 있으면 그것으로 읽는다", async (version) => {
+    userCli(version);
+    // 그 자리에 폴더가 있어 파일로 바꿔 쓰지 못한다.
+    mkdirSync(join(termPaths(rig.home).mailBin, "ainecto"), { recursive: true, mode: 0o700 });
+    await open("dev", "claude", "--continue");
+    await open("gem", "agy", "--dangerously-skip-permissions");
+    expect(readFileSync(termPaths(rig.home).holderLog, "utf8")).toContain('"mail_bin_error"');
+    if (version === "none") {
+      await tool("dev", { action: "status" }, true);
+      expect(pair("pair", "dev", "gem")).toMatchObject({ ok: false, error: { code: "TERM_PAIR_REFUSED", message: expect.stringContaining('"gem" was not opened with mail (agy)') } });
+      expect((await runsLine("gem", "ainecto term mail check")).code).toBe(127);
+      await sleep(QUIET_MS);
+      expect(pastes("gem")).toEqual([]);
+      return;
+    }
+    await link("dev", "gem");
+    await noticed("gem");
+    expect(JSON.parse((await runsLine("gem", "ainecto term mail check")).text)).toMatchObject({ link: "paired" });
   }, LONG);
 });

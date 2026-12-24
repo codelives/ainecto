@@ -53,6 +53,11 @@ exec ainecto "$@"
 `;
 }
 
+/** 물려받은 그 자리를 PATH 에서 뺀 환경 — agy 안에서 CLI 를 절대 경로나 npx 로 부르면 새 세션의 환경에 실려 온다. 순수 함수. */
+export function withoutMailBin(env: Record<string, string>, { mailBin }: Pick<TermPaths, "mailBin">): Record<string, string> {
+  return env.PATH === undefined ? env : { ...env, PATH: env.PATH.split(":").filter((dir) => dir !== mailBin).join(":") };
+}
+
 /** 이 holder 의 것으로 바꿔 쓰고 그 폴더를 준다 — 폴더도 파일도 이 사용자만 읽고 쓴다. Windows 는 저절로 깨우는 우편이 없어 두지 않는다(undefined). */
 export async function writeMailBin(paths: TermPaths, command: readonly string[], platform?: NodeJS.Platform): Promise<string | undefined> {
   if (!canSeeForeground(platform)) return undefined;
