@@ -3,7 +3,7 @@ import { canSeeForeground } from "../os/launch";
 import { errorCode, TermError } from "./errors";
 import { PEER_DUTY, usePeerMail, type StoredReceipt } from "./mailbox";
 import type { MailSkip } from "./mailLaunch";
-import type { PairNote, PairView } from "./mailView";
+import type { PairNote, PairSkip, PairView } from "./mailView";
 import { sameOwner, type PeerMail } from "./protocol";
 import type { TermSession } from "./session";
 import { TERM_AGENT_TOOLS, type TermAgentTool } from "./termRules";
@@ -183,13 +183,15 @@ export class PairDesk {
       const note = this.note(pair, session, peer);
       return { ...this.viewed(peer), pairId: pair.pairId, waiting: peer.mailbox.fromPeer(pair.pairId).waiting, ...(note ? { note } : {}) };
     });
-    // 셸·직접 쓴 명령은 고를 것이 아니다. 도구인데 아직 준비되지 않은 세션은 ready 없이 보인다(왜 안 보이는지 묻지 않게).
+    const own = { tool: tool.state, ...(tool.state === "manual" ? { reason: tool.reason } : {}) };
+    // 셸·직접 쓴 명령은 고를 것이 아니다. 도구인데 아직 준비되지 않은 세션은 까닭과 함께 보인다(왜 안 보이는지 묻지 않게).
     const others = [...this.host.sessions()].filter((peer) => this.mismatched(session, peer) === undefined && !this.pairs.has(key(session.instance, peer.instance))
       && this.info(peer).tool !== null);
     // 고를 상대의 ready 는 «지금 이을 수 있나»다 — 어느 쪽이든 함이 차 있으면 맺기({@link problem})가 거절한다.
-    return { tool: tool.state, ...(tool.state === "manual" ? { reason: tool.reason } : {}), peers: [...connected, ...others.map((peer) => {
+    return { ...own, peers: [...connected, ...others.map((peer) => {
       const shown = this.viewed(peer);
-      return { ...shown, ready: shown.ready && !full(session) && !full(peer) };
+      const blocked = !shown.ready ? undefined : full(peer) ? "full" as const : full(session) ? "own-full" as const : undefined;
+      return blocked ? { ...shown, ready: false, reason: blocked } : shown;
     })] };
   }
 
@@ -197,17 +199,18 @@ export class PairDesk {
    * 이 세션이 연결한 상대와 스스로 묻고 답할 수 있나 — 우편 준비에 더해, 우편을 명령으로 읽는 agy 는 «모두 허용»으로 연 것만. 그 밖에는 명령마다 사람에게 묻거나 샌드박스가 우편
    * 소켓을 막는다(«자동» — agy 의 기본값). 연 때의 인자만 안다. ★원래 우편의 준비(host.mailTool)는 그대로 둔다 — 사람이 허가를 눌러 쓰는 총괄의 안내까지 끊긴다.
    */
-  private readiness(session: TermSession): ReturnType<PairHost["mailTool"]> {
+  private readiness(session: TermSession): { state: "ready" | "starting" } | { state: "manual"; reason: PairSkip } {
     const tool = this.host.mailTool(session);
     const { command, launch, mail } = session.spec;
     const argv = launch ?? command ?? [];
     const free = !mail || !("cli" in mail) || webModeArgs("agy", fullAccessMode("agy")).every((arg) => argv.includes(arg));
-    return tool.state === "ready" && !free ? { state: "manual", reason: "agy" } : tool;
+    return tool.state === "ready" && !free ? { state: "manual", reason: "access" } : tool;
   }
 
   private viewed(peer: TermSession): PairView["peers"][number] {
     const { address, ...info } = this.info(peer);
-    return { instance: address, ...info };
+    const tool = this.readiness(peer);
+    return { instance: address, ...info, ...(tool.state === "manual" ? { reason: tool.reason } : tool.state === "starting" ? { reason: tool.state } : {}) };
   }
 
   private info(session: TermSession): PeerInfo {
@@ -245,6 +248,10 @@ export class PairDesk {
     for (const session of [a, b]) {
       const tool = this.readiness(session);
       if (tool.state === "starting") return `The mail tool of "${shownName(session)}" has not started yet; answer any question on its screen (such as folder trust), then try again`;
+      if (tool.state === "manual" && tool.reason === "access") {
+        return `"${shownName(session)}" was not opened with full access, so Antigravity asks before each mail command or blocks it in its sandbox; save it, close it and open the same`
+          + ` conversation again with ${webModeArgs("agy", fullAccessMode("agy")).join(" ")}`;
+      }
       if (tool.state === "manual") {
         return `"${shownName(session)}" was not opened with mail (${tool.reason}); save it, close it and open the same conversation again as a claude, codex or agy session`;
       }

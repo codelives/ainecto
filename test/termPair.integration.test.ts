@@ -246,14 +246,14 @@ describe.runIf(VERIFIED)("두 세션 연결 — 진짜 PTY", () => {
     expect(source.match(/this\.pairs\.ended\(/g)).toHaveLength(1);
   });
 
-  it("«모두 허용»이 아닌 agy — 우편 준비 없이 연 세션처럼 거절하고 바뀐 것 0 · 같은 대화를 «모두 허용»으로 열면 이어진다", async () => {
+  it("«모두 허용»이 아닌 agy — 여는 방법과 함께 거절하고 바뀐 것 0 · 같은 대화를 «모두 허용»으로 열면 이어진다", async () => {
     const dev = await open("dev", "claude", "--continue");
     for (const [name, args] of [["own", ["--continue"]], ["auto", ["--mode", "auto", "--continue"]], ["edits", ["--mode", "accept-edits"]]] as const) await open(name, "agy", ...args);
     await open("gem", "agy", "--dangerously-skip-permissions", "--continue");
     await link("dev", "gem");
     for (const name of ["own", "auto", "edits"]) {
       for (const names of [["dev", name], [name, "gem"]]) {
-        expect(pair("pair", ...names), names.join()).toMatchObject({ ok: false, error: { code: "TERM_PAIR_REFUSED", message: expect.stringContaining(`"${name}" was not opened with mail (agy)`) } });
+        expect(pair("pair", ...names), names.join()).toMatchObject({ ok: false, error: { code: "TERM_PAIR_REFUSED", message: expect.stringContaining(`"${name}" was not opened with full access`) } });
       }
     }
     expect(pair("pairs").data.pairs).toMatchObject([{ sessions: [{ address: dev, ready: true }, { name: "gem", ready: true }] }]);

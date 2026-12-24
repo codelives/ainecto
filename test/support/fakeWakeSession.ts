@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { MailSkip } from "../../src/core/term/mailLaunch";
 import { Mailbox } from "../../src/core/term/mailbox";
 import type { NoticeHold, NoticeOutcome, Pointer, PointerSight } from "../../src/core/term/mailPointer";
 import type { TurnSight } from "../../src/core/term/programStatus";
@@ -6,7 +7,7 @@ import type { SessionOwner } from "../../src/core/term/protocol";
 
 /** 우편 깨우기 시험의 가짜 세션 — 진짜 우편함에, 가짜는 PTY 쪽(입력칸)뿐이고 붙인 줄과 Enter 를 센다. */
 export const SERVER = "ainecto_mail_0a1b2c3d";
-export type FakeMail = { server: string } | { cli: true } | { skip: "agy" | "plain" };
+export type FakeMail = { server: string } | { cli: true } | { skip: MailSkip };
 export const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** 입력칸 하나를 가진 가짜 세션 — 칸의 글·Enter 수·막힘을 시험이 바꾼다. */

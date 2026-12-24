@@ -128,7 +128,32 @@ describe("세션 연결 — 누구와 이을 수 있나", () => {
     expect(r.pairs.list()).toEqual([]);
     expect(a.mailbox.status().pending).toBe(0);
     // 고를 상대에는 아직 준비되지 않은 도구 세션만 까닭(ready)과 함께 보인다 — 셸·작업자·남의 세션은 없다.
-    expect(r.pairs.view(real(a))).toEqual({ tool: "ready", peers: [{ instance: others[5]!.instance, name: "starting", tool: "claude", ready: false }] });
+    expect(r.pairs.view(real(a))).toEqual({ tool: "ready", peers: [{ instance: others[5]!.instance, name: "starting", tool: "claude", ready: false, reason: "starting" }] });
+  });
+
+  it("이을 수 없는 까닭을 상대마다 싣는다 — 여는 중 · agy 의 권한 · 옛 agy · 도구 판 · 상대 함이 참 · 제 함이 참(상대의 까닭이 먼저) · 준비됐으면 없다", async () => {
+    const r = rig();
+    const a = await r.open("a", { owner: OWNER });
+    const peer = async (name: string, options: Parameters<Rig["open"]>[1] = {}) => await r.open(name, { owner: OWNER, ...options });
+    await peer("starting", { registered: false });
+    await peer("low", { mail: { cli: true }, tool: "agy", args: ["--mode", "auto"] });
+    await peer("old", { mail: { skip: "agy" }, tool: "agy" });
+    await peer("unsupported", { mail: { skip: "unsupported" }, tool: "codex" });
+    await peer("unverified", { mail: { skip: "unverified" }, tool: "codex" });
+    const full = await peer("full");
+    await peer("ready");
+    const fill = (session: FakeSession): void => {
+      vi.spyOn(session.mailbox, "room").mockReturnValue(0);
+    };
+    fill(full);
+    const reasons = (): unknown => r.pairs.view(real(a))!.peers.map(({ name, ready, reason }) => [name, ready, reason]);
+    const known = [["starting", false, "starting"], ["low", false, "access"], ["old", false, "agy"], ["unsupported", false, "unsupported"], ["unverified", false, "unverified"],
+      ["full", false, "full"]];
+    expect(reasons()).toEqual([...known, ["ready", true, undefined]]);
+    fill(a);
+    expect(reasons()).toEqual([...known, ["ready", false, "own-full"]]);
+    const own = r.pairs.view(real(a));
+    expect(readMailPair({ mailPair: JSON.parse(JSON.stringify(own)) })).toEqual(own);
   });
 
   it("명령을 스스로 못 돌리는 agy 는 준비된 것이 아니다 — «모두 허용»으로 연 것만 이어진다 · 상대 목록과 제 화면도 같은 판정 · 원래 우편의 안내는 그대로", async () => {
@@ -137,13 +162,14 @@ describe("세션 연결 — 누구와 이을 수 있나", () => {
     const agy = async (name: string, ...args: string[]) => await r.open(name, { owner: OWNER, role: "main", mail: { cli: true }, tool: "agy", args });
     const low = [await agy("own"), await agy("auto", "--mode", "auto"), await agy("edits", "--mode", "accept-edits", "--continue"), await agy("plan", "--mode", "plan")];
     const free = await agy("free", "--dangerously-skip-permissions", "--continue");
-    expect(r.pairs.view(real(a))!.peers.map(({ name, ready }) => [name, ready])).toEqual([["own", false], ["auto", false], ["edits", false], ["plan", false], ["free", true]]);
+    expect(r.pairs.view(real(a))!.peers.map(({ name, ready, reason }) => [name, ready, reason])).toEqual([["own", false, "access"], ["auto", false, "access"], ["edits", false, "access"],
+      ["plan", false, "access"], ["free", true, undefined]]);
     for (const session of low) {
-      const refused = expect.objectContaining({ code: "TERM_PAIR_REFUSED", message: expect.stringContaining(`"${session.name}" was not opened with mail (agy)`) });
+      const refused = expect.objectContaining({ code: "TERM_PAIR_REFUSED", message: expect.stringContaining(`"${session.name}" was not opened with full access`) });
       for (const [x, y] of [[a, session], [session, free]] as const) expect(() => r.pairs.pair(x.instance, y.instance), session.name).toThrowError(refused);
       const own = r.pairs.view(real(session));
-      expect(own).toMatchObject({ tool: "manual", reason: "agy" });
-      expect(readMailPair({ mailPair: JSON.parse(JSON.stringify(own)) }), "지금 배포된 웹도 읽는 모양").toEqual(own);
+      expect(own).toMatchObject({ tool: "manual", reason: "access" });
+      expect(readMailPair({ mailPair: JSON.parse(JSON.stringify(own)) })).toEqual(own);
       // 사람이 허가를 눌러 쓰는 총괄의 안내는 끊지 않는다.
       expect(r.desk.mailTool(real(session))).toEqual({ state: "ready" });
     }
