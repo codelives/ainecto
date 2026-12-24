@@ -323,7 +323,7 @@ export class MailWake {
 }
 
 /** 우편 도구 없이 CLI 로 읽는 세션인가(agy — mailLaunch). */
-export function readsByCli(session: TermSession): boolean {
+function readsByCli(session: TermSession): boolean {
   const { mail } = session.spec;
   return mail !== undefined && "cli" in mail;
 }

@@ -393,8 +393,6 @@ export class Mailbox {
   private readonly asked = new Map<string, string>();
   /** 연결한 상대의 글을 지금 다뤄도 되나(pairDesk 가 단다) — 이 PC 가 세션의 소유자로 연결돼 있지 않은 동안은 없는 것과 같다. */
   peersOpen: () => boolean = () => true;
-  /** 우편 도구 없이 명령으로 답하는 세션이면 그 명령(pairDesk 가 단다) — 연결한 상대의 질문 곁에 답하는 법을 그대로 싣는다. */
-  peerCli: string | undefined;
   /** 마지막으로 다 처리한 안내 — 뒤따르는 take 에 done 으로 답한다. */
   private finishedNotice: string | undefined;
   /** 시도 → 그 시도의 글 중 이 세션에 본문이 닿은 수({@link give}). */
@@ -794,9 +792,7 @@ export class Mailbox {
     if (mail.insert && notice && unsent(notice.state)) return { notice: { noticeId: mail.insert.opId, state: notice.state }, remaining };
     mail.manual = true;
     this.give(mail);
-    const given = checkedOf(mail);
-    return { ...given, ...(given.next !== undefined && this.peerCli !== undefined ? { next: `${given.next} Put the answer on standard input. Send it with: ${this.peerCli} term mail send --peer `
-      + `--to ${mail.from} --seq ${this.status().nextSeq} --type report --reply-to ${mail.mailId} --stdin` } : {}), remaining };
+    return { ...checkedOf(mail), remaining };
   }
 
   /** 자동 안내의 후보 — 시도 관계의 미확인·연결한 상대의 글·웹 알림 중 아무도 선점·수동 처리하지 않은 것. 수신 순서 그대로, 보류 결과는 그 뒤에 배정 순서로. */

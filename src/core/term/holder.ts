@@ -257,7 +257,6 @@ class Holder {
     live: (instance) => this.live(instance),
     mailTool: (session) => this.desk.mailTool(session),
     linked: (session) => this.linked(session),
-    command: runningCommand(),
     noted: (event, { pairId, ends }) => this.log.write({ event: `mail_${event}`, pairId, sessions: ends }),
   });
   /** 07 장부 — 작업 슬롯·시도·작업자 수명·총괄 결과 참조(메모리만). */
