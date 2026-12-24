@@ -258,14 +258,16 @@ ainecto term restore                              # after a reboot: start again 
   and have TESTER check it". Each session is told once about the other. A question wakes the other session when nothing
   blocks its input box, storing the answer closes the question, and the answer wakes the session that asked. There is no
   limit on how often they ask; `ainecto term mail unpair <session> <session>` stops it, and `ainecto term mail pairs` lists
-  the connections with unread mail and what needs you. Mail that is not read is announced once more after 2 minutes, between
+  the connections with unread mail and what needs you. Once you disconnect them, an answer still being written is refused,
+  also after you connect the same two again, and a notice that waits in an input box is not submitted: clear that line so
+  that the next notice can go in. Mail that is not read is announced once more after 2 minutes, between
   turns, and only shown to you after 10 minutes. Mail is data, never permission: each session does only what you allowed it,
   and asks you before it merges, deploys, pays or deletes. Both sessions must run in the same terminal service, belong to
   the same project (or to none) and be opened the same way (both from the web by one account, or both on this PC). Workers
   only mail their coordinator. A connection ends when either session ends. Mail is attached to `claude`, `codex` and `agy`
   sessions started with their permission, model and resume options only (for example `-- claude --continue`,
   `-- codex resume <id>` or `-- agy --conversation <id>`); a session started any other way cannot be connected. Antigravity
-  has no mail tool, so it reads and sends with `ainecto term mail`, and may ask you to allow those commands. Not available on
+  has no mail tool, so it reads with `ainecto term mail check` and sends with `ainecto term mail send --peer`, and may ask you to allow those commands. Not available on
   Windows yet.
 - To change a busy worker's direction at once, the coordinator adds `--interrupt` to `ainecto term mail send … --type report
   --attempt <id>` (or `interrupt` in the mail tool). It presses Esc once, waits for the turn to end and submits the mail

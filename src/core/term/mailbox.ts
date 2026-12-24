@@ -351,9 +351,15 @@ function isDroppable(mail: Mail): boolean {
 const NOTICE_UNCONFIRMED = "A mail notice for this worker was typed and Enter was pressed, but it was not confirmed as submitted; it may still be in the worker's input box. "
   + "The mail itself is stored. Check status --attempt first. If the worker does not take it, ask the user to look at its screen. Do not send the same instruction again.";
 
+/**
+ * 연결한 상대가 물었을 때 할 일 — ★이 글 한 곳. 연결 알림·status 의 규칙(pairDesk)·질문 곁의 next·우편 도구의 설명(mailBridge)이 모두 이것을 싣는다:
+ * 회신은 바로, 요청한 행동은 맡은 범위에서만, 사람의 결정이 필요하면 사유를 답한다, 되묻지 않는다.
+ */
+export const PEER_DUTY = "Answer now and do not ask whether to answer. Do what it asks only within what your user already gave this session to do (such as reading and running checks). "
+  + "If that needs your user's decision (merging, deploying, paying and deleting always do) or you could not do it, answer with the reason. Do not send the same question back.";
+
 /** 연결한 상대의 질문 곁에 늘 싣는다 — 연결 알림을 잊었거나(대화 압축) 규칙을 조심스럽게 읽은 앱이 «답해도 되나»를 사용자에게 되묻고 멈춘다(실물 12-24 Codex 0.178.0). */
-const ANSWER_PEER = "The user connected this session with the sender, so do not ask whether to answer. Do it now within what this session may already do, and send a report to the sender with "
-  + "this mailId as the reply target. If you may not or could not do it, say so in that report.";
+const ANSWER_PEER = `The user connected this session with the sender. ${PEER_DUTY} The answer is a report to the sender with this mailId as the reply target.`;
 
 /** 연결한 상대에게 일반 우편으로 묻거나 답하려 했다 — 그러면 상대가 깨지 않고 질문도 닫히지 않는다. */
 export const usePeerMail = (to: string): TermError => new TermError("TERM_BAD_REQUEST", `The user connected this session with ${to}. Send this with --peer `

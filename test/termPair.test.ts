@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAIL_ESCALATE_AFTER_MS, MAIL_REMIND_AFTER_MS, MAILBOX_MAX_ITEMS } from "../src/core/term/limits";
 import { MailWake } from "../src/core/term/mailWake";
 import { readMailPair } from "../src/core/term/mailView";
+import { runMailBridge } from "../src/core/term/mailBridge";
+import { PEER_DUTY } from "../src/core/term/mailbox";
 import { PairDesk, PEER_RULES } from "../src/core/term/pairDesk";
 import type { MailFlowAction, SessionOwner } from "../src/core/term/protocol";
 import type { TermSession } from "../src/core/term/session";
@@ -186,6 +189,22 @@ describe("세션 연결 — 묻고 답하기", () => {
       expect([a.mailbox.status().pending, b.mailbox.status().pending]).toEqual([0, 0]);
     }
     expect([a.pasted.length, b.pasted.length]).toEqual([5, 5]);
+  });
+
+  it("물음을 받았을 때 할 일은 한 글이다 — 규칙(연결 알림·status) · 질문 곁의 next · 우편 도구의 설명이 모두 싣는다", async () => {
+    const r = rig();
+    const [a, b] = [await r.open("a"), await r.open("b")];
+    await connected(r, a, b);
+    await r.ask(a, b, 1);
+    await settle();
+    expect(PEER_RULES).toContain(PEER_DUTY);
+    expect(b.mailbox.check()).toMatchObject({ next: expect.stringContaining(PEER_DUTY) });
+    const [input, output] = [new PassThrough(), new PassThrough()];
+    const listed = new Promise<string>((resolve) => output.once("data", (chunk: Buffer) => resolve(chunk.toString("utf8"))));
+    void runMailBridge({ input, output, errorOutput: new PassThrough(), server: SERVER, version: "0", call: async () => ({}) });
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+    expect((JSON.parse(await listed) as { result: { tools: [{ description: string }] } }).result.tools[0].description).toContain(PEER_DUTY);
+    input.end();
   });
 
   it("agy — 도구 없이 check 로 읽고 답한다 · 쉬는 때에만 안내 · 이어진 상대에게 일반 우편으로 물으면 연결 우편으로 보내라고 거절한다", async () => {
