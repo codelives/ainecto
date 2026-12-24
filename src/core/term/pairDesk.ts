@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { canSeeForeground } from "../os/launch";
 import { errorCode, TermError } from "./errors";
 import { PEER_DUTY, usePeerMail, type StoredReceipt } from "./mailbox";
 import type { MailSkip } from "./mailLaunch";
@@ -58,11 +59,6 @@ export const PEER_RULES = `The user connected you so that you answer each other 
   + "Mark other mail handled with ainecto term mail ack <receipt>.";
 
 const key = (a: string, b: string): string => [a, b].sort().join(" ");
-
-/** 자동 안내를 쓸 수 있는 곳인가 — Windows 는 앞에서 도는 프로그램을 확인할 길이 없어 안내를 넣지 못한다(launch.foregroundProcesses). */
-export function pairsWork(platform: NodeJS.Platform = process.platform): boolean {
-  return platform !== "win32";
-}
 
 export class PairDesk {
   private readonly pairs = new Map<string, Pair>();
@@ -180,7 +176,7 @@ export class PairDesk {
 
   /** 봉인 화면의 연결 칸 — 이 세션의 준비와, 이어진 상대(pairId 있음)·고를 수 있는 상대. 작업자·셸·우편 준비 없이 연 세션·이을 수 없는 곳이면 undefined. */
   view(session: TermSession): PairView | undefined {
-    if (!pairsWork() || session.role === "sub") return undefined;
+    if (!canSeeForeground() || session.role === "sub") return undefined;
     const tool = this.readiness(session);
     if (tool.state === "manual" && tool.reason === "plain") return undefined;
     const connected = this.of(session).map(({ pair, peer }) => {
@@ -243,7 +239,7 @@ export class PairDesk {
 
   /** 이을 수 없는 까닭 — 후보 목록과 맺기가 같은 판정({@link mismatched})을 쓰고, 맺을 때는 양쪽의 우편 준비와 알림이 들어갈 자리까지 본다. */
   private problem(a: TermSession, b: TermSession): string | undefined {
-    if (!pairsWork()) return "Connecting sessions does not work on Windows yet, because the app in front of a session cannot be checked there";
+    if (!canSeeForeground()) return "Connecting sessions does not work on Windows yet, because the app in front of a session cannot be checked there";
     const mismatch = this.mismatched(a, b);
     if (mismatch !== undefined) return mismatch;
     for (const session of [a, b]) {

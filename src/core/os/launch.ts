@@ -507,6 +507,11 @@ export interface TtyProcess {
 /** 프로세스 표(그 터미널 전경 그룹 구성원은 실행 파일까지 · 그 밖은 exe 가 빈 글). 모르면 사유. */
 export type ForegroundProbe = { ok: true; rows: TtyProcess[] } | { ok: false; reason: string };
 
+/** {@link foregroundProcesses} 로 전경을 확인할 수 있는 곳인가 — 아니면 우편 안내를 저절로 넣지 못한다(세션 연결 · agy 가 명령으로 읽는 우편도 없다). */
+export function canSeeForeground(platform: NodeJS.Platform = process.platform): boolean {
+  return platform !== "win32";
+}
+
 /**
  * 세션 PTY 의 지금 전경(term 우편함 05b · 설계 05 «5.3 ①») — 판정은 term/agentPaste.foregroundOf 가 한다. 여기는 OS 에서 읽기만.
  *   macOS : `ps -A -o pid=,ppid=,pgid=,tpgid=,lstart=,comm=`(UTC·C 로캘) — 실행 이름은 comm(인자 없음).

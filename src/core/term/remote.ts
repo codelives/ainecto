@@ -12,7 +12,6 @@ import { inputCancelled, TermError } from "./errors";
 import { isUuid, webSessionFolder, type TermPaths } from "./paths";
 import { AGENT_OPS, appliedSize, listedEnded, listedSessions, RETRY_CODE, sessionInstance, type SessionOwner, type TermRequestBody } from "./protocol";
 import { agyMainReady, outdatedHolder, outerCaps, relays, relaysFully, supportsPairs, supportsRulesIntent, type OuterCaps, type OutdatedHolder } from "./holderTalk";
-import { pairsWork } from "./pairDesk";
 import { plainTool, RULES_SKIPS, type RulesSkip, type TermAgentTool, type TermRulesInfo } from "./termRules";
 import { NotifyPump, notifyView } from "./webNotify";
 import { WEB_MAIN_TOOLS, type WebMainTool } from "./webLaunch";
@@ -37,7 +36,7 @@ import { mailAnswer, mailFailure, pairAnswer, readMailResult, type MailResult } 
 import { PC_SESSION_NAME } from "./protocol";
 import { DAEMON_RESPONSE_TIMEOUT_MS, DAEMON_START_ATTEMPTS, INPUT_REFLECT_WAIT_MS } from "./limits";
 import { RemoteViewer, type ViewerLink } from "./remoteViewer";
-import { resolveCommand, shellLineCommand } from "../os/launch";
+import { canSeeForeground, resolveCommand, shellLineCommand } from "../os/launch";
 import { ensurePrivateDir } from "../fs/privateFiles";
 import { existsSync, rmdirSync } from "node:fs";
 import { isAgentId } from "../agent/agents";
@@ -1804,7 +1803,7 @@ class CommandRunner {
    * 도구는 지금처럼 셸로 연다(그 세션은 다른 세션과 잇지 못한다).
    */
   private directTool(argv: readonly string[] | undefined): { tool: TermAgentTool; args: string[] } | undefined {
-    const tool = argv && pairsWork() ? plainTool(argv) : undefined;
+    const tool = argv && canSeeForeground() ? plainTool(argv) : undefined;
     return tool !== undefined && resolveCommand(tool, this.deps.sessionEnv) !== undefined ? { tool, args: argv!.slice(1) } : undefined;
   }
 

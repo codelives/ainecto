@@ -1,6 +1,7 @@
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { PRIVATE_DIR_MODE, writePrivateFileAtomic } from "../fs/privateFiles";
+import { canSeeForeground } from "../os/launch";
 import type { TermPaths } from "./paths";
 
 /**
@@ -34,8 +35,8 @@ exec ainecto "$@"
 }
 
 /** 이 holder 의 것으로 바꿔 쓰고 그 폴더를 준다 — 폴더도 파일도 이 사용자만 읽고 쓴다. Windows 는 저절로 깨우는 우편이 없어 두지 않는다(undefined). */
-export async function writeMailBin(paths: TermPaths, command: readonly string[], platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
-  if (platform === "win32") return undefined;
+export async function writeMailBin(paths: TermPaths, command: readonly string[], platform?: NodeJS.Platform): Promise<string | undefined> {
+  if (!canSeeForeground(platform)) return undefined;
   const file = join(paths.mailBin, "ainecto");
   await writePrivateFileAtomic(file, mailShim(command));
   await chmod(file, PRIVATE_DIR_MODE);
