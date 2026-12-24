@@ -44,6 +44,11 @@ function rig() {
   };
   return {
     pairs, desk, events, flow,
+    /** 세션 안 CLI 의 `term mail status` — 우편 도구와 달리 등록한 자식이 아니어도 된다. */
+    status: async (session: FakeSession): Promise<unknown> => {
+      caller = session;
+      return await desk.status({ query: { kind: "summary" } }, context);
+    },
     link: (on: boolean) => {
       linked = on;
       wake.all();
@@ -469,6 +474,29 @@ describe("세션 연결 — 끊긴 연결의 질문과 안내", () => {
     b.onWake();
     await settle();
     expect(r.desk.flowView(real(b))).toBeUndefined();
+  });
+
+  it("이 PC 가 다른 계정으로 연결된 동안에는 CLI 로도 연결 우편을 읽거나 확인하지 못하고 상대도 보이지 않는다 · 일반 우편은 그대로 · 돌아오면 이어진다", async () => {
+    const r = rig();
+    const [a, b] = [await r.open("a", { owner: OWNER }), await r.open("b", { owner: OWNER, mail: { cli: true }, tool: "agy" })];
+    await connected(r, a, b);
+    b.open = false;
+    const asked = await r.ask(a, b, 1);
+    const seen = b.mailbox.check() as { receipt: string };
+    r.link(false);
+    expect(() => b.mailbox.check()).toThrowError(expect.objectContaining({ code: "TERM_MAIL_CALLER_UNVERIFIED" }));
+    expect(() => b.mailbox.ack(seen.receipt)).toThrowError(expect.objectContaining({ code: "TERM_MAIL_CALLER_UNVERIFIED" }));
+    const paused = await r.status(b);
+    expect(paused).toMatchObject({ pending: 0 });
+    expect(paused).not.toHaveProperty("peers");
+    a.mailbox.send(b.mailbox, { to: b.instance, seq: 2, type: "report", body: "일반 글" });
+    const plain = b.mailbox.check() as { receipt: string };
+    expect(plain).toMatchObject({ data: { body: "일반 글" }, remaining: 0 });
+    expect(b.mailbox.ack(plain.receipt)).toMatchObject({ status: "acked" });
+    r.link(true);
+    expect(await r.status(b)).toMatchObject({ pending: 1, peers: [{ address: a.instance }] });
+    expect(b.mailbox.check()).toMatchObject({ mailId: asked.mailId });
+    expect(await r.answer(b, a, 1, asked.mailId)).toMatchObject({ status: "stored" });
   });
 });
 

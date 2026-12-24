@@ -77,6 +77,8 @@ export class PairDesk {
     if (problem !== undefined) throw new TermError("TERM_PAIR_REFUSED", `${problem}; nothing was changed.`);
     const pair: Pair = { pairId: randomUUID(), ends: [left.instance, right.instance] };
     this.pairs.set(key(a, b), pair);
+    // 연결 우편은 이 PC 가 그 소유자로 연결돼 있을 때만 — 도구만이 아니라 CLI 의 읽기·확인·조회도 같은 규칙이다(설계 «8»).
+    for (const session of [left, right]) session.mailbox.peersOpen = () => this.host.linked(session);
     this.host.noted("paired", pair);
     for (const [mine, peer] of [[left, right], [right, left]] as const) {
       const { address, name, tool } = this.info(peer);
@@ -149,9 +151,9 @@ export class PairDesk {
     }
   }
 
-  /** status 에 더할 칸 — 이어진 상대가 있을 때만. */
+  /** status 에 더할 칸 — 이어진 상대가 있고 지금 그 연결을 쓸 수 있을 때만. */
   peers(session: TermSession): { peers: PeerInfo[]; peerRules: string } | undefined {
-    const peers = this.of(session).map(({ peer }) => this.info(peer));
+    const peers = this.host.linked(session) ? this.of(session).map(({ peer }) => this.info(peer)) : [];
     return peers.length > 0 ? { peers, peerRules: PEER_RULES } : undefined;
   }
 

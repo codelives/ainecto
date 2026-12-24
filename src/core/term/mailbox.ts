@@ -380,6 +380,8 @@ export class Mailbox {
   private readonly notices = new Map<string, Announced>();
   /** 연결한 상대에게 묻고 아직 답을 받지 못한 질문 → 그 연결. 답 한 건씩의 자리를 잡아 둔다({@link room}) — 두 함이 질문으로 차도 서로 답할 수 있다. */
   private readonly asked = new Map<string, string>();
+  /** 연결한 상대의 글을 지금 다뤄도 되나(pairDesk 가 단다) — 이 PC 가 세션의 소유자로 연결돼 있지 않은 동안은 없는 것과 같다. */
+  peersOpen: () => boolean = () => true;
   /** 마지막으로 다 처리한 안내 — 뒤따르는 take 에 done 으로 답한다. */
   private finishedNotice: string | undefined;
   /** 시도 → 그 시도의 글 중 이 세션에 본문이 닿은 수({@link give}). */
@@ -767,7 +769,10 @@ export class Mailbox {
   /** 가장 오래된 한 건 — 소비하지 않는다. 먼저 본 건은 자동 안내에서 빼고(수동), 자동 안내가 아직 넣는 중이면 상태만 준다. */
   check(): CheckResult {
     const mail = this.peekPending();
-    if (!mail) return { empty: true, remaining: 0 };
+    if (!mail) {
+      if (this.items.some(waiting)) throw peersPaused();
+      return { empty: true, remaining: 0 };
+    }
     const remaining = this.unread() - 1;
     const notice = mail.insert && this.notices.get(mail.insert.opId);
     if (mail.insert && notice && unsent(notice.state)) return { notice: { noticeId: mail.insert.opId, state: notice.state }, remaining };
@@ -887,6 +892,7 @@ export class Mailbox {
     if (this.lastAck?.receipt === receipt) return this.lastAck.result;
     const mail = this.items.find((item) => item.unread && item.receipt === receipt);
     if (!mail) return this.ackDeferred(receipt);
+    if (!this.readable(mail)) throw peersPaused();
     if (mail.pairId !== undefined && mail.kind === "question") {
       throw new TermError("TERM_MAIL_UNANSWERED", "A connected session is waiting for your answer to this question. Send it a report with this mailId as the reply target "
         + "(say so if you could not do it); storing the answer closes the question. Nothing was changed.");
@@ -968,15 +974,20 @@ export class Mailbox {
     return { status: "dropped", count, remaining: this.unread() };
   }
 
+  /** 지금 이 세션이 다룰 수 있는 글인가 — 연결한 상대의 글은 그 연결을 쓸 수 있을 때만({@link peersOpen}). */
+  private readable(mail: Mail): boolean {
+    return mail.pairId === undefined || this.peersOpen();
+  }
+
   /** check 가 보는 맨 앞 미확인 건 — 끊긴 연결의 글은 맨 뒤다: 안내를 받고 check 로 읽는 앱(agy)이 알린 글보다 옛 질문을 먼저 집지 않게. */
   private peekPending(): Mail | undefined {
-    const open = this.items.filter(waiting);
+    const open = this.items.filter((item) => waiting(item) && this.readable(item));
     return open.find((item) => !cutOff(item)) ?? open[0];
   }
 
   /** 미확인 수(pending·remaining) — 읽은 열린 질문은 세지 않는다. */
   private unread(): number {
-    return this.items.filter(waiting).length;
+    return this.items.filter((item) => waiting(item) && this.readable(item)).length;
   }
 
   /** 보이는 상태가 바뀌었다 — 판을 올리고 알린다(한 곳). */
@@ -1024,6 +1035,11 @@ function checkPeerReply(question: Mail, pairId: string | undefined): void {
   if (question.pairId !== undefined && pairId === undefined) throw usePeerMail(question.from);
   throw new TermError("TERM_MAIL_GONE", "That question did not come through your current connection: it was sent before you were connected, or the user ended the connection it came through. "
     + "Nothing was stored; read it if you need it, then ack it.");
+}
+
+/** 이 PC 가 세션의 소유자로 연결돼 있지 않다 — 우편 도구(workerDesk.flow)와 같은 답. */
+function peersPaused(): TermError {
+  return new TermError("TERM_MAIL_CALLER_UNVERIFIED", "This PC is not connected as the owner of this session now, so mail from connected sessions waits; nothing was read or changed.");
 }
 
 /** 일반 글·질문·사람 답의 글 검사(04) — 비었거나 MAIL_MAX_BYTES 를 넘으면 던진다. */
