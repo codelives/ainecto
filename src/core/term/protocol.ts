@@ -6,7 +6,7 @@ import type { DecideAction, MailType, Outcome } from "./mailbox";
 import { isAgentState, type AgentState } from "./programStatus";
 import type { CellStyle, ScreenCursor } from "./screen";
 import { OUTER_TALK } from "./holderTalk";
-import { TERM_AGENT_TOOLS, type TermAgentTool } from "./termRules";
+import { plainTool, TERM_AGENT_TOOLS, type TermAgentTool } from "./termRules";
 import { notifyFilter, notifyNames, notifyView, webPointer, type NotifyChange, type NotifyFilter, type NotifyView, type WebPointer } from "./webNotify";
 import { isWebMainTool, WEB_EFFORTS, webModeIds, webOptionsProblem, type WebEffort } from "./webLaunch";
 
@@ -231,11 +231,13 @@ export type WorkerQuery =
 
 /**
  * rules-new 의 선택 칸(총괄 웹·resume 설계 «5.1») — 없으면 07 그대로. resume = 로컬 명령이 지정한 Claude 대화 재개(도구 claude 만) ·
- * web = 등록된 사람 다리가 낸 웹 표준 선택(도구 claude·agy · 옵션은 webLaunch 가 검증). 정확히 한 갈래, 정의한 칸만.
+ * web = 등록된 사람 다리가 낸 웹 표준 선택(도구 claude·agy · 옵션은 webLaunch 가 검증) · plain = 총괄 규칙 없이 우편 준비만 붙이는 표준 도구 명령(args 는 도구 이름 뒤 —
+ * termRules.plainTool 이 알아보는 것만). 정확히 한 갈래, 정의한 칸만.
  */
 export type RulesIntent =
   | { kind: "resume"; id: string }
-  | { kind: "web"; mode: string; model?: string; effort?: WebEffort };
+  | { kind: "web"; mode: string; model?: string; effort?: WebEffort }
+  | { kind: "plain"; args: string[] };
 
 /**
  * 총괄의 직접 위임(term 우편함 07 · 설계 «4.2»). holder = CLI 가 같은 연결의 기능 묻기로 본 holder uuid. caller·owner 는 바깥이 덮어써 싣는다 —
@@ -1062,7 +1064,7 @@ export function interruptField(action: MailFlowAction | { kind: "relay" }, value
   return { interrupt: true };
 }
 
-/** rules-new.intent — 정확히 한 갈래·정의한 칸만·도구와 맞는 조합만(resume 은 claude · web 은 claude·agy 와 그 도구의 옵션). 빈 값·중첩 자유 명령은 거절. */
+/** rules-new.intent — 정확히 한 갈래·정의한 칸만·도구와 맞는 조합만(resume 은 claude · web 은 claude·agy 와 그 도구의 옵션 · plain 은 plainTool 이 아는 것). 빈 값·중첩 자유 명령은 거절. */
 function intentField(value: unknown, tool: TermAgentTool): RulesIntent {
   const record = asRecord(value);
   if (record.kind === "resume") {
@@ -1081,7 +1083,15 @@ function intentField(value: unknown, tool: TermAgentTool): RulesIntent {
     if (problem) throw new TermProtocolError(`${problem}.`);
     return intent;
   }
-  throw new TermProtocolError(`"intent.kind" must be "resume" or "web".`);
+  if (record.kind === "plain") {
+    exactKeys(record, ["kind", "args"], `"intent"`);
+    const args = record.args;
+    if (!Array.isArray(args) || !args.every((arg): arg is string => typeof arg === "string") || plainTool([tool, ...args]) !== tool) {
+      throw new TermProtocolError(`"intent.args" must be options that a plain ${tool} session takes.`);
+    }
+    return { kind: "plain", args };
+  }
+  throw new TermProtocolError(`"intent.kind" must be "resume", "web" or "plain".`);
 }
 
 /** 작업 세션의 권한 — 그 도구의 방식 이름(webLaunch 표)만. */

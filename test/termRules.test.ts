@@ -1,6 +1,6 @@
 import { AGENT_PASTE_CLOSE, AGENT_PASTE_OPEN } from "../src/core/term/agentPaste";
 import { INPUT_QUEUE_MAX_BYTES, MAIL_MAX_BYTES } from "../src/core/term/limits";
-import { buildWorkerInput, helpDeclaresSnapshotOff, planMainLaunch, planWorkerLaunch, renderTermRules, TERM_AGENT_TOOLS, TERM_RULES_VERSION, toolInFront, toolOfExe }
+import { buildWorkerInput, helpDeclaresSnapshotOff, plainTool, planMainLaunch, planWorkerLaunch, renderTermRules, TERM_AGENT_TOOLS, TERM_RULES_VERSION, toolInFront, toolOfExe }
   from "../src/core/term/termRules";
 
 /** 시작문·작업자 첫 입력(term 우편함 07a · 설계 07 «6.3·6.4»·«10.1 시작문»). */
@@ -133,6 +133,21 @@ describe("termRules — 역할별 실행 계획(07c · 설계 «6.1»)", () => {
     expect(planMainLaunch(agyWeb, { verified: "bridge" })).toEqual({ argv: ["agy", "--mode", "plan"], rules: plain("unsupported") });
     expect(() => planMainLaunch(web, verified)).toThrow(expect.objectContaining({ code: "TERM_BAD_REQUEST" }));
     expect(() => planMainLaunch(web, { verified: "none" })).toThrow(expect.objectContaining({ code: "TERM_BAD_REQUEST" }));
+  });
+
+  it("우편 준비만 붙이는 일반 실행 — 아는 옵션뿐인 도구 명령만 알아보고, 총괄 규칙 없이 준 명령 그대로", () => {
+    const id = "0f088a0f-44e8-4ded-9287-39c063c919be";
+    for (const command of [["claude"], ["claude", "--permission-mode", "bypassPermissions", "--model", "opus[1m]", "--resume"], ["claude", "--resume", id, "--effort", "high"],
+      ["codex", "-s", "danger-full-access", "-a", "never"], ["codex", "resume", "--all", "-m", "gpt", "-c", "a=1", "-c", "b=2"], ["codex", "resume", id, "--approve-for-me"],
+      ["agy", "--dangerously-skip-permissions", "--conversation", id]]) {
+      expect(plainTool(command), command.join(" ")).toBe(command[0]);
+      expect(planMainLaunch({ kind: "plain", tool: "claude", command }, { verified: "bridge" })).toEqual({ argv: command, rules: plain("opted-out") });
+    }
+    for (const command of [[], ["zsh", "-lc", "claude"], ["/opt/bin/claude"], ["claude", "고쳐 줘"], ["claude", "mcp", "list"], ["claude", "-p", "x"], ["claude", "--model"],
+      ["claude", "--model", "--resume"], ["claude", "--resume", "이름"], ["claude", "--mcp-config", "x.json"], ["codex", "exec"], ["codex", id], ["codex", "--all"],
+      ["codex", "resume", id, id], ["codex", "resume", id, "이어서 해"], ["agy", "--print", "x"], ["claude", "constructor"]]) {
+      expect(plainTool(command), command.join(" ")).toBeUndefined();
+    }
   });
 
   it("도움말 판정 — 줄 머리의 옵션 선언만 · off 선택지가 있어야", () => {

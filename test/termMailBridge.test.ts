@@ -4,7 +4,7 @@ import { TermError } from "../src/core/term/errors";
 import { runMailBridge, toolAction, type ToolAction } from "../src/core/term/mailBridge";
 import { helpDeclaresNoDaemon, helpDeclaresNoServer, withMailTool } from "../src/core/term/mailLaunch";
 import { parseMailFlowAction } from "../src/core/term/protocol";
-import { planWorkerLaunch } from "../src/core/term/termRules";
+import { plainRules, planWorkerLaunch } from "../src/core/term/termRules";
 
 /** 세션 전용 우편 도구(총괄 자동 수신 설계 «3») — 실행 인자(순수 함수)와 stdio 서버. 실물 계보·등록은 termWorker.integration. */
 const A = "11111111-1111-4111-8111-111111111111";
@@ -31,6 +31,14 @@ describe("mailLaunch — 이 실행만의 서버 하나", () => {
       'mcp_servers.ainecto_mail_ab12.enabled_tools=["mail_exchange"]',
       'mcp_servers.ainecto_mail_ab12.tools.mail_exchange.approval_mode="approve"',
     ]);
+  });
+
+  it("이어서 여는 일반 실행 — Codex 는 하위 명령 뒤에, Claude 는 맨 끝에 붙고 준 옵션과 순서는 그대로", () => {
+    const plain = (argv: string[]) => ({ argv, rules: plainRules("opted-out") });
+    const codex = withMailTool(plain(["codex", "resume", "--all", "-s", "read-only"]), "codex", { ...facts, codex: { exe: "/opt/bin/codex", noDaemon: true } }).argv;
+    expect(codex.slice(0, 4)).toEqual(["/opt/bin/codex", "resume", "--no-daemon", "-c"]);
+    expect(codex.slice(-3)).toEqual(["--all", "-s", "read-only"]);
+    expect(withMailTool(plain(["claude", "--resume"]), "claude", facts).argv.slice(0, 3)).toEqual(["claude", "--resume", "--mcp-config"]);
   });
 
   it("agy — 도구는 없이 확인한 실행 파일에 --no-server 한 번, 고른 옵션은 그대로 · CLI 로 깨운다", () => {

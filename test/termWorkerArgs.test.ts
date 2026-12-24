@@ -24,30 +24,28 @@ describe("term new — 일반·표준 총괄·작업자 분기", () => {
   it("표준 도구 한 단어만 총괄 후보 · --no-rules·자유 인자·셸은 일반(원본 그대로)", () => {
     expect(kind(["lead", "--", "agy"])).toEqual({ kind: "plain", command: ["agy"], tool: "agy" });
     expect(kind(["lead", "--no-rules", "--", "claude"])).toEqual({ kind: "plain", command: ["claude"] });
-    expect(kind(["lead", "--", "claude", "--resume"])).toEqual({ kind: "plain", command: ["claude", "--resume"] });
+    expect(kind(["lead", "--no-rules", "--", "codex", "resume", A])).toEqual({ kind: "plain", command: ["codex", "resume", A] });
     expect(kind(["lead", "--", "/usr/local/bin/codex"])).toEqual({ kind: "plain", command: ["/usr/local/bin/codex"] });
     expect(kind(["lead"])).toEqual({ kind: "plain", command: null });
   });
 
-  it("지정 Claude 재개(총괄 웹·resume «4.1» 4) — 정확히 claude --resume <소문자 전체 UUID> 만 · 나머지 모양은 원래 명령 그대로", () => {
+  it("지정 Claude 재개(총괄 웹·resume «4.1» 4) — 정확히 claude --resume <소문자 전체 UUID> 만 · 아는 옵션만 쓴 도구 명령은 우편 준비를 붙일 일반 세션 · 나머지 모양은 원래 명령 그대로", () => {
     expect(kind(["lead", "--", "claude", "--resume", A])).toEqual({ kind: "plain", command: ["claude", "--resume", A], tool: "claude", resume: A });
     expect(kind(["lead", "--cwd", "/x", "--project", T, "--", "claude", "--resume", A]))
       .toEqual({ kind: "plain", command: ["claude", "--resume", A], tool: "claude", resume: A });
+    for (const command of [["claude", "--resume"], ["claude", "-r", A], ["claude", "--continue"], ["claude", "--resume", A, "--model", "opus"], ["codex", "resume", A],
+      ["codex", "resume", "--sandbox", "workspace-write", "--ask-for-approval", "on-request", A], ["agy", "--resume", A]]) {
+      expect(kind(["lead", "--", ...command])).toEqual({ kind: "plain", command, tool: command[0], options: command.slice(1) });
+    }
     for (const command of [
       ["claude", "--resume", A.toUpperCase()],
       ["claude", "--resume", ` ${A}`],
       ["claude", "--resume", A.slice(0, 8)],
-      ["claude", "--resume"],
       ["claude", `--resume=${A}`],
-      ["claude", "-r", A],
-      ["claude", "-c"],
-      ["claude", "--continue"],
-      ["claude", "--resume", A, "--model", "opus"],
-      ["claude", "--resume", A, "--resume", A],
       ["claude", "--resume", A, "--system-prompt-snapshot", "off"],
       ["/usr/local/bin/claude", "--resume", A],
-      ["codex", "resume", A],
-      ["agy", "--resume", A],
+      ["codex", "exec", "일"],
+      ["claude", "이거 고쳐 줘"],
     ]) {
       expect(kind(["lead", "--", ...command])).toEqual({ kind: "plain", command });
     }

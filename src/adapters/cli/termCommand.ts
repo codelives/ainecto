@@ -10,7 +10,7 @@ import { errorCode, errorMessage, noSession, TermError } from "../../core/term/e
 import { KEY_NAMES } from "../../core/term/keys";
 import { appHome, isUuid, termPaths, type TermPaths } from "../../core/term/paths";
 import {
-  agyMainReady, delegationRefusal, keepOpenBlocked, keepOpenRoute, outdatedHolder, outdatedHolderText, supportsRulesIntent, supportsWorkerV2, type OuterCaps,
+  agyMainReady, delegationRefusal, keepOpenBlocked, keepOpenRoute, outdatedHolder, outdatedHolderText, supportsPairs, supportsRulesIntent, supportsWorkerV2, type OuterCaps,
 } from "../../core/term/holderTalk";
 import { listedSessions, type TermRequestBody } from "../../core/term/protocol";
 import { checkWorkerBrief, renderTermRules, TERM_RULES_VERSION } from "../../core/term/termRules";
@@ -220,19 +220,20 @@ async function newSession(paths: TermPaths, argv: string[], input: TermCommandIn
   };
   // 표준 도구 한 단어(--no-rules 없음)는 07 을 아는 조합에서만 총괄 시작문을 붙여 연다(rules-new) — 아니면 주입 없이 원래 new 한 번(설계 07 «4.1» 4).
   // 지정 Claude 재개는 바깥·holder 양쪽이 rules-new.intent 를 알 때만(총괄 웹·resume 설계 «5.1») — 아니면 원래 명령의 new 한 번.
-  const { tool, resume } = kind;
+  // 아는 옵션만 쓴 도구 명령은 세션 연결을 아는 조합에서만 우편 준비를 붙인다 — 아니면 원래 명령의 new 한 번.
+  const { tool, resume, options } = kind;
   const result = tool === undefined
     ? await termRequest(paths, plain, { start: true, scope: LOCAL_SCOPE })
     : await termRequestAfterCaps(paths, { start: true, scope: LOCAL_SCOPE }, (caps) => {
-      const ready = caps !== undefined && (resume !== undefined ? supportsRulesIntent(caps) : supportsWorkerV2(caps) && (tool !== "agy" || agyMainReady(caps)));
+      const ready = caps !== undefined && (options !== undefined ? supportsPairs(caps) : resume !== undefined ? supportsRulesIntent(caps) : supportsWorkerV2(caps) && (tool !== "agy" || agyMainReady(caps)));
       return ready ? { op: "rules-new", holder: caps.holder, name, cwd, tool, env: stringEnv(), ...tty, ...(project ? { project } : {}),
-        ...(resume !== undefined ? { intent: { kind: "resume" as const, id: resume } } : {}) } : plain;
+        ...(resume !== undefined ? { intent: { kind: "resume" as const, id: resume } } : options !== undefined ? { intent: { kind: "plain" as const, args: options } } : {}) } : plain;
     });
   const data = result.daemon ? result.data : undefined;
   // ★0.15.4 앞의 데몬은 project 칸을 모르고 버린다(protocol.ts) — 세션은 꼬리표 없이 뜬다. 조용히 넘기지 않고 한 줄로 알린다.
   const dropped = project !== undefined && keptProject(data) !== project;
   const started = `Started ${name}. Attach with: ainecto term attach ${name}`;
-  const lines = [started, ...(tool !== undefined ? [rulesLine(data)] : []), ...(dropped
+  const lines = [started, ...(tool !== undefined && options === undefined ? [rulesLine(data)] : []), ...(dropped
     ? ["The running term background process is older and did not keep --project; the session has no project. "
       + "Run `ainecto term kill-server` when no session needs it, then start the session again."] : [])];
   return print(input, data, lines.join("\n"));

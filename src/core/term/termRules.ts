@@ -2,6 +2,7 @@ import { encodeAgentData, type Sight } from "./agentPaste";
 import { isWellFormedText } from "./mailbox";
 import { TermError } from "./errors";
 import { INPUT_QUEUE_MAX_BYTES, MAIL_MAX_BYTES } from "./limits";
+import { isUuid } from "./paths";
 
 /**
  * term 역할 시작문 한 벌(term 우편함 07 · 설계 _workspace/design/ainecto-term-mail-07-impl-design.md «6.1~6.4»·«11.2»). 세 도구가 같은 영어 원문을 쓴다 —
@@ -147,12 +148,48 @@ export interface AgyDefinition {
 
 /**
  * 총괄 후보의 갈래(총괄 웹·resume 설계 «4.1»·«4.3») — 원래 명령은 {@link mainCommand} 한 곳이 만든다(매니페스트·restore 에 남는 그 명령).
- * standard = 07 단독 도구 · resume = `claude --resume <소문자 전체 UUID>` · web = 웹 표준 선택(`[tool, …옵션]`, 옵션은 webLaunch 가 검증·조립).
+ * standard = 07 단독 도구 · resume = `claude --resume <소문자 전체 UUID>` · web = 웹 표준 선택(`[tool, …옵션]`, 옵션은 webLaunch 가 검증·조립) ·
+ * plain = 총괄 규칙 없이 우편 준비만 붙이는 표준 도구 명령({@link plainTool} 이 알아본 것).
  */
 export type MainStart =
   | { kind: "standard"; tool: TermAgentTool }
   | { kind: "resume"; id: string }
-  | { kind: "web"; tool: "claude" | "agy"; command: readonly string[] };
+  | { kind: "web"; tool: "claude" | "agy"; command: readonly string[] }
+  | { kind: "plain"; tool: TermAgentTool; command: readonly string[] };
+
+/** {@link plainTool} 이 알아보는 옵션과 뒤따르는 값 — 0: 없음 · 1: 한 낱말 · "id": 있으면 대화 번호(전체 UUID) 하나. */
+const PLAIN_OPTIONS: Readonly<Record<TermAgentTool, Readonly<Record<string, 0 | 1 | "id">>>> = {
+  claude: { "--permission-mode": 1, "--dangerously-skip-permissions": 0, "--model": 1, "--effort": 1, "--resume": "id", "-r": "id", "--continue": 0,
+    "-c": 0 },
+  codex: { "-s": 1, "--sandbox": 1, "-a": 1, "--ask-for-approval": 1, "-m": 1, "--model": 1, "-c": 1, "--approve-for-me": 0,
+    "--dangerously-bypass-approvals-and-sandbox": 0 },
+  agy: { "--mode": 1, "--model": 1, "--effort": 1, "--dangerously-skip-permissions": 0, "--continue": 0, "-c": 0, "--conversation": 1, "--resume": 1, "-r": 1 },
+};
+/** `codex resume` 뒤에서만 받는 것. */
+const CODEX_RESUME_OPTIONS = { "--last": 0, "--all": 0 } as const;
+
+/**
+ * 우편 준비를 붙여 바로 띄울 수 있는 명령이면 그 도구(세션 연결 설계 «3») — 도구 이름과 아는 옵션뿐일 때만. 모르는 낱말이 하나라도 있으면(첫 질문·다른 하위 명령·래퍼)
+ * undefined: 덧붙인 인자가 다른 뜻으로 읽힐 수 있어 준 명령 그대로 연다. CLI·다리·holder 가 같은 판정을 쓴다. 순수 함수.
+ */
+export function plainTool(command: readonly string[]): TermAgentTool | undefined {
+  const tool = TERM_AGENT_TOOLS.find((item) => item === command[0]);
+  if (tool === undefined) return undefined;
+  const resumes = tool === "codex" && command[1] === "resume";
+  const options: Readonly<Record<string, 0 | 1 | "id">> = resumes ? { ...PLAIN_OPTIONS.codex, ...CODEX_RESUME_OPTIONS } : PLAIN_OPTIONS[tool];
+  let conversation = false;
+  for (let at = resumes ? 2 : 1; at < command.length; at += 1) {
+    const word = command[at]!;
+    const next = command[at + 1];
+    if (resumes && !conversation && isUuid(word)) conversation = true;
+    else if (!Object.hasOwn(options, word)) return undefined;
+    else if (options[word] === 1) {
+      if (next === undefined || next === "" || next.startsWith("-")) return undefined;
+      at += 1;
+    } else if (options[word] === "id" && next !== undefined && isUuid(next)) at += 1;
+  }
+  return tool;
+}
 
 /** 원래 명령 — 사용자가 준 그대로(제품이 넣는 스냅샷 옵션·지휘 문구·agy 정의는 들어가지 않는다). 순수 함수. */
 export function mainCommand(start: MainStart): string[] {
@@ -162,6 +199,7 @@ export function mainCommand(start: MainStart): string[] {
     case "resume":
       return ["claude", "--resume", start.id];
     case "web":
+    case "plain":
       return [...start.command];
   }
 }
@@ -198,6 +236,7 @@ export function planMainLaunch(start: MainStart, facts: MainFacts): TermLaunch {
   if (start.kind === "web" && facts.verified !== "bridge") {
     throw new TermError("TERM_BAD_REQUEST", "This web request did not come through this PC's registered connection; no session was started.");
   }
+  if (start.kind === "plain") return plain("opted-out");
   if (start.kind !== "web" && facts.verified !== "local") return plain("unverified");
   const tool = start.kind === "resume" ? "claude" : start.tool;
   switch (tool) {

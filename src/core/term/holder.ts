@@ -45,7 +45,7 @@ import { MailWake } from "./mailWake";
 import { NotifyDesk } from "./notifyDesk";
 import { PairDesk } from "./pairDesk";
 import { newMailServer, withMailTool, type MailLaunchFacts } from "./mailLaunch";
-import { mainCommand, planMainLaunch, type MainFacts, type MainStart, type TermAgentTool, type TermRulesInfo } from "./termRules";
+import { mainCommand, plainRules, planMainLaunch, type MainFacts, type MainStart, type TermAgentTool, type TermRulesInfo } from "./termRules";
 import { probeAgy, probeCodexNoDaemon, probeSnapshotOff } from "./snapshotProbe";
 import { isWebMainTool, webCommand } from "./webLaunch";
 import { WorkerDesk, type DeskContext } from "./workerDesk";
@@ -1006,7 +1006,8 @@ class Holder {
       }
       const entry: ManifestEntry = { name, cwd, command: launch.command, createdAt: new Date().toISOString(),
         ...(request.project !== undefined ? { project: request.project } : {}), kind: "user" };
-      const started = await this.startHeld(entry, env, request.cols, request.rows, by.owner, { launch: launch.launch, beforeSpawn: guard }, held);
+      const plan = withMailTool({ argv: launch.launch, rules: plainRules("opted-out") }, tool, await this.mailFacts(tool, at, { deadline, signal: context.cancel.signal }));
+      const started = await this.startHeld(entry, env, request.cols, request.rows, by.owner, { launch: plan.argv, rules: plan.rules, mail: plan.mail, beforeSpawn: guard }, held);
       if (!("session" in started)) return started;
       this.recordStarted(entry, started.session);
       return started;
@@ -1045,9 +1046,12 @@ class Holder {
       start = { kind: "web", tool: request.tool, command: webCommand(request.tool, intent) };
       facts = { verified: "bridge" };
     } else {
-      start = intent?.kind === "resume" ? { kind: "resume", id: intent.id } : { kind: "standard", tool: request.tool };
+      start = intent?.kind === "resume" ? { kind: "resume", id: intent.id }
+        : intent?.kind === "plain" ? { kind: "plain", tool: request.tool, command: [request.tool, ...intent.args] } : { kind: "standard", tool: request.tool };
+      const viewer = this.viewer(connection);
       const opener = await this.opensMain(request.name, request.caller);
-      facts = { verified: opener ? "local" : "none" };
+      // 웹의 일반 세션은 등록된 다리가 연다 — 총괄 권한이 없으므로 웹 총괄의 자격(사람 다리·계보)까지는 보지 않는다.
+      facts = { verified: opener ? "local" : intent?.kind === "plain" && viewer !== undefined && viewer !== "all" ? "bridge" : "none" };
       // 묶인 세션 안에서 연 총괄은 그 세션의 소유자를 물려받는다(작업자는 총괄을 따른다) — 소유자 없이 열면 다음에 연결한 계정이 그 화면을 본다.
       if (typeof opener === "object" && opener.owner) by = { ...by, owner: opener.owner };
     }
@@ -1086,7 +1090,8 @@ class Holder {
     }
     if (agy) facts.agy = agy;
     const planned = planMainLaunch(start, facts);
-    const plan = planned.rules.role === "main"
+    // 작업자가 연 세션에만 붙이지 않는다 — 총괄이 아니어도 사람이 다른 세션과 이을 수 있게(세션 연결 설계 «3»).
+    const plan = facts.verified !== "none"
       ? withMailTool(planned, at.tool, await this.mailFacts(at.tool, at, { deadline: opening.deadline, signal: opening.signal }))
       : { ...planned, mail: { skip: "plain" as const } };
     const { rules } = plan;

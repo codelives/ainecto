@@ -193,7 +193,13 @@ describe("07 작업자 요청 — 판별 유니온 · 모르는 칸·틀린 UUID
     expect(parse({ ...base, intent: { kind: "web", mode: "manual", effort: "high" } })).toMatchObject({ intent: { kind: "web", mode: "manual", effort: "high" } });
     expect(parse({ ...base, tool: "agy", intent: { kind: "web", mode: "acceptEdits", model: "gemini-3.1-pro" } }))
       .toMatchObject({ tool: "agy", intent: { kind: "web", mode: "acceptEdits", model: "gemini-3.1-pro" } });
+    expect(parse({ ...base, tool: "codex", intent: { kind: "plain", args: ["resume", A] } })).toMatchObject({ tool: "codex", intent: { kind: "plain", args: ["resume", A] } });
     for (const [tool, intent] of [
+      ["codex", { kind: "plain", args: ["exec", "일"] }],
+      ["claude", { kind: "plain", args: ["resume", A] }],
+      ["claude", { kind: "plain", args: "--continue" }],
+      ["claude", { kind: "plain" }],
+      ["claude", { kind: "plain", args: [], command: "claude" }],
       ["claude", { kind: "resume", id: A.toUpperCase() }],
       ["claude", { kind: "resume", id: A.slice(0, 8) }],
       ["claude", { kind: "resume", id: A, extra: 1 }],

@@ -3,17 +3,17 @@ import { tomlString } from "../agent/codexArgs";
 import type { TermAgentTool, TermLaunch } from "./termRules";
 
 /**
- * 세션 전용 우편 도구의 실행 인자(총괄 자동 수신 설계 «3») — 총괄·작업자의 실행 배열에 그 실행만의 MCP 서버 하나(`term mail bridge`)를 더한다. 순수 함수.
+ * 세션 전용 우편 도구의 실행 인자(총괄 자동 수신 설계 «3») — 총괄·작업자·표준 도구로 연 일반 세션(세션 연결 설계 «3»)의 실행 배열에 그 실행만의 MCP 서버 하나(`term mail bridge`)를 더한다. 순수 함수.
  *   Claude  `--mcp-config <JSON> --allowedTools mcp__<서버>__mail_exchange`
  *   Codex   `--no-daemon` + `-c mcp_servers.<서버>.*`(고정 command·args · 이 도구만 · 이 도구만 승인 생략) — 같은 실행 파일의 도움말이 `--no-daemon` 을 선언할 때만.
- *           공용 백그라운드 서버에 붙으면 이 실행의 `-c` 가 듣지 않는다.
+ *           공용 백그라운드 서버에 붙으면 이 실행의 `-c` 가 듣지 않는다. `codex resume` 이면 그 뒤에 넣는다(하위 명령이 자기 옵션으로 받는다).
  *   agy     도구는 붙이지 않는다(한 세션만의 등록이 없다 — `--settings` 가 `mcpServers` 를 거절한다 · 1.6.2 실측). 대신 `--no-server` 로 띄워 CLI(`term mail check`)로 깨운다 —
  *           같은 실행 파일의 도움말이 선언할 때만(1.6.0 부터). 공용 서버에 붙으면 명령이 이 세션의 자손이 아니라 우편함도, 뒤에서 도는 명령도 알 수 없다.
  * ★원래 명령(spec.command)·매니페스트는 바꾸지 않는다. 사용자 설정·프로젝트 파일·다른 도구의 승인도 건드리지 않는다.
  */
 export const MAIL_TOOL = "mail_exchange";
 
-/** 우편 도구를 붙이지 않은 사유 — 그 세션은 CLI 로 수동 확인한다. agy: `--no-server` 를 모르는 agy · plain: 역할 없는 실행. */
+/** 우편 도구를 붙이지 않은 사유 — 그 세션은 CLI 로 수동 확인한다. agy: `--no-server` 를 모르는 agy · plain: 셸·모르는 옵션이 든 명령·`--no-rules`·작업자가 연 세션·restore. */
 export const MAIL_SKIPS = ["agy", "plain", "unsupported", "unverified"] as const;
 export type MailSkip = (typeof MAIL_SKIPS)[number];
 
@@ -79,7 +79,8 @@ export function withMailTool(launch: TermLaunch, tool: TermAgentTool, facts: Mai
         `${key}.enabled_tools=[${tomlString(MAIL_TOOL)}]`,
         `${key}.tools.${MAIL_TOOL}.approval_mode="approve"`,
       ];
-      return { ...launch, mail, argv: [facts.codex.exe, "--no-daemon", ...config.flatMap((entry) => ["-c", entry]), ...launch.argv.slice(1)] };
+      const before = launch.argv[1] === "resume" ? 2 : 1;
+      return { ...launch, mail, argv: [facts.codex.exe, ...launch.argv.slice(1, before), "--no-daemon", ...config.flatMap((entry) => ["-c", entry]), ...launch.argv.slice(before)] };
     }
     case "agy":
       if (!facts.agy?.noServer) return skip("agy");

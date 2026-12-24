@@ -2,7 +2,7 @@ import { MODE_MINE } from "../../core/term/agentLaunchModel";
 import { TermError } from "../../core/term/errors";
 import { isUuid } from "../../core/term/paths";
 import type { WorkerQuery } from "../../core/term/protocol";
-import { TERM_AGENT_TOOLS, type TermAgentTool } from "../../core/term/termRules";
+import { plainTool, TERM_AGENT_TOOLS, type TermAgentTool } from "../../core/term/termRules";
 import { webModeArgs, webModeIds } from "../../core/term/webLaunch";
 
 /**
@@ -64,17 +64,17 @@ const NEW_WORKER_USAGE = "term new <name> --parent <coordinatorUUID> --task <tas
   + "   (the task is read from standard input)";
 
 /**
- * `term new` 의 갈래 — 일반(표준 도구 한 단어면 총괄 후보 tool · 지정 Claude 재개면 tool claude + resume) 또는 작업자.
+ * `term new` 의 갈래 — 일반(표준 도구 한 단어면 총괄 후보 tool · 지정 Claude 재개면 tool claude + resume · 아는 옵션만 쓴 도구 명령이면 tool + options) 또는 작업자.
  * 이름·폴더·프로젝트는 호출하는 쪽이 읽는다.
  */
 export type NewCommand =
-  | { kind: "plain"; command: string[] | null; tool?: TermAgentTool; resume?: string }
+  | { kind: "plain"; command: string[] | null; tool?: TermAgentTool; resume?: string; options?: string[] }
   | { kind: "worker"; parent: string; task: string; after?: string; keepOpen?: true; worktree?: { base?: string }; model?: string; effort?: string; permission?: string; tool: TermAgentTool };
 
 /**
  * 갈래 고르기(총괄 웹·resume 설계 «4.1» 표 — 위에서부터 한 갈래): 1 작업자 옵션 → 작업자(엄격) · 2 `--no-rules` → 원래 명령 그대로 ·
- * 3 도구 한 단어 → 07 · 4 정확히 `["claude","--resume",<소문자 전체 UUID>]` → 지정 재개 · 5 그 밖 → 원래 명령 그대로.
- * `--` 뒤 토큰 배열 전체를 비교한다 — 셸 인용을 다시 풀거나 일부를 찾지 않는다(`-r`·`--resume=`·`--continue`·추가 인자·대문자는 5).
+ * 3 도구 한 단어 → 07 · 4 정확히 `["claude","--resume",<소문자 전체 UUID>]` → 지정 재개 · 5 아는 옵션만 쓴 도구 명령(plainTool) → 우편 준비만 붙인 일반 세션 ·
+ * 6 그 밖 → 원래 명령 그대로. `--` 뒤 토큰 배열 전체를 비교한다 — 셸 인용을 다시 풀거나 일부를 찾지 않는다(`-r`·`--resume=`·첫 질문·대문자 UUID 는 6).
  */
 export function newCommandKind(args: ParsedTermArgs): NewCommand {
   const { flags, afterDashes } = args;
@@ -84,9 +84,9 @@ export function newCommandKind(args: ParsedTermArgs): NewCommand {
     if (flags["no-rules"] === true) return { kind: "plain", command };
     if (tool) return { kind: "plain", command, tool };
     const [first, second, id] = afterDashes;
-    return afterDashes.length === 3 && first === "claude" && second === "--resume" && isUuid(id!)
-      ? { kind: "plain", command, tool: "claude", resume: id! }
-      : { kind: "plain", command };
+    if (afterDashes.length === 3 && first === "claude" && second === "--resume" && isUuid(id!)) return { kind: "plain", command, tool: "claude", resume: id! };
+    const plain = plainTool(afterDashes);
+    return plain ? { kind: "plain", command, tool: plain, options: afterDashes.slice(1) } : { kind: "plain", command };
   }
   // ★--parent·--task·--after·--keep-open·--worktree·--base-branch·--model·--effort·--permission 중 하나라도 있으면 작업자로 고정한다 — 일반 생성으로 떨어지지 않는다.
   if (args.repeated.length > 0 || flags["no-rules"] === true || !tool || (flags.effort !== undefined && flags.model === undefined)
