@@ -3,6 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runningCommand } from "../src/core/term/holderImage";
 import { writeMailBin } from "../src/core/term/mailBin";
 import { termPaths } from "../src/core/term/paths";
 
@@ -56,6 +57,24 @@ describe.runIf(process.platform !== "win32")("우편을 명령으로 읽는 세�
     const path = [await place(), "/usr/bin", "/bin"];
     expect(run("ainecto term mail check", path)).toMatchObject({ status: 3, stdout: expect.stringContaining("holder\n") });
     expect(run("ainecto --version", path)).toMatchObject({ status: 127, stderr: expect.stringContaining("not found") });
+  });
+
+  it("holder 를 띄운 Node 가 사라졌으면 PATH 의 Node 가 같은 인자·표준 입력을 받는다 — 남아 있으면 그것만, 실패해도 다시 돌리지 않는다 · 어디에도 없으면 127", async () => {
+    const real = process.execPath;
+    const own = program(join(home, "it's old", "node"), "own node");
+    program(join(home, "new", "node"), "new node");
+    try {
+      process.execPath = own;
+      const bin = (await writeMailBin(termPaths(home), runningCommand()))!;
+      const send = (...path: string[]) => run("ainecto term mail send --stdin 'a  b'", [bin, ...path]);
+      const rest = (who: string, ...path: string[]) => ({ status: 3, stderr: "", stdout: `${who}\n${[...process.execArgv, process.argv[1], "term", "mail", "send", "--stdin", "a  b"].map((word) => `[${word}]\n`).join("")}in=본문\npath=${[bin, ...path].join(":")}\n` });
+      expect(send(join(home, "new"), "/bin")).toEqual(rest("own node", join(home, "new"), "/bin"));
+      rmSync(own);
+      expect(send(join(home, "new"), "/bin")).toEqual(rest("new node", join(home, "new"), "/bin"));
+      expect(send("/bin")).toMatchObject({ status: 127, stdout: "" });
+    } finally {
+      process.execPath = real;
+    }
   });
 
   it.each(["/bin/sh", "/bin/dash", "/bin/bash", "/bin/ksh"].filter((shell) => existsSync(shell)))("그 셸이 %s 여도 같다", async (shell) => {

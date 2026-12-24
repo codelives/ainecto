@@ -136,6 +136,16 @@ function escapeCmd(text: string, twice = false): string {
   return twice ? once.replace(CMD_META, "^$1") : once;
 }
 
+/**
+ * 오래 사는 프로세스가 «나중에» 제 Node 로 그 인자를 돌릴 실행 배열 — 그때 제 Node 파일이 없으면(사용자가 Node 를 새로 깔면 옛 경로가 지워진다) PATH 의 `node` 가 받는다.
+ * ★띄우기 전에 파일이 있는지만 보고 고른다 — 한 번 띄운 것은 어떻게 끝나도 다시 띄우지 않는다(이미 보낸 우편을 또 보내지 않는다).
+ * ★글에 `${` 를 쓰지 않는다 — Claude 는 MCP 설정의 인자에서 `${이름}` 을 환경변수로 바꾼다. Windows 는 이 셸이 없어 제 Node 를 바로 부른다.
+ */
+export function laterNode(args: readonly string[], platform: NodeJS.Platform = process.platform): string[] {
+  if (platform === "win32") return [process.execPath, ...args];
+  return ["/bin/sh", "-c", '[ -x "$0" ] || exec node "$@"; exec "$0" "$@"', process.execPath, ...args];
+}
+
 /** Windows 실행 파일 찾기 — Path × PATHEXT(env 키는 대소문자 무시). 현재 폴더는 찾지 않는다. 순수 함수(파일 판정 주입). */
 export function findExecutable(command: string, env: Env, isFile: (path: string) => boolean): string | undefined {
   const extensions = (envValue(env, "PATHEXT") ?? "").split(";").map((ext) => ext.trim()).filter(Boolean);

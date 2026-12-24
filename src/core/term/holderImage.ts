@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensurePrivateDir, isNodeError } from "../fs/privateFiles";
+import { laterNode } from "../os/launch";
 import { CLI_BUNDLED } from "../version";
 import { TermError } from "./errors";
 import { nodePtyNativeDirs, type TermPaths } from "./paths";
@@ -56,12 +57,12 @@ export function runningImage(paths: TermPaths): string | undefined {
 }
 
 /**
- * 지금 도는 CLI 를 다시 부르는 실행 배열 — holder 가 세션에 붙이는 자식(`term mail bridge`)이 PATH 의 다른 판이 아니라 이 holder 와 같은 번들로 돈다.
- * 번들 밖 실행(시험·개발)은 지금 진입 파일.
+ * 지금 도는 CLI 를 다시 부르는 실행 배열 — holder 가 세션에 붙이는 자식(`term mail bridge`)과 agy 의 우편 명령(mailBin)이 PATH 의 다른 판이 아니라 이 holder 와 같은 번들로 돈다.
+ * holder 는 며칠씩 살아서 그 사이 제 Node 가 지워질 수 있다({@link laterNode}). 번들 밖 실행(시험·개발)은 지금 진입 파일.
  */
 export function runningCommand(): string[] {
   const here = fileURLToPath(import.meta.url);
-  return [process.execPath, ...process.execArgv, CLI_BUNDLED ? here : process.argv[1] ?? here];
+  return laterNode([...process.execArgv, CLI_BUNDLED ? here : process.argv[1] ?? here]);
 }
 
 /**

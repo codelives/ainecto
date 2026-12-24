@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { MAILBOX_MAX_ITEMS } from "../src/core/term/limits";
 import { agentFile, call, firstArgs, inside, LONG, mode, noticed, ok, pastes, personCli, ROOT, rig, runs, runsCli, runsLine, sessions, sleep, tool, typed, until,
@@ -289,4 +290,16 @@ describe.runIf(VERIFIED)("두 세션 연결 — 진짜 PTY", () => {
     expect(other).toEqual(version === "none" ? { code: 127, text: expect.stringContaining("not found") }
       : { code: 0, text: `user ainecto: open a  b\n${rig.env.PATH}\n` });
   }, LONG * 2);
+
+  it.each(["claude", "codex", "agy"])("holder 를 띄운 Node 가 지워진 뒤 연 %s — PATH 의 Node 가 같은 판을 돌려 우편이 된다", async (app) => {
+    // 사용자가 Node 를 새로 깔면 옛 실행 파일이 사라진다 — holder 는 이미 떠 있어 계속 산다.
+    const node = join(rig.home, "old node", "node");
+    mkdirSync(join(node, ".."));
+    copyFileSync(process.execPath, node, constants.COPYFILE_FICLONE);
+    execFileSync(node, [...rig.nodeArgs, "term", "new", "keep", "--", "cat"], { env: rig.env, cwd: rig.home });
+    rmSync(node);
+    const address = await open("one", app, "--model", "m");
+    const status = app === "agy" ? JSON.parse((await runsLine("one", "ainecto term mail status")).text) : await tool("one", { action: "status" }, true);
+    expect(status).toMatchObject({ address, name: "one" });
+  }, LONG);
 });

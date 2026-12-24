@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { runToEnd, spawnAgent } from "../src/core/agent/child";
-import { CMD_LINE_MAX, endedFromOutside, findExecutable, killTree, LaunchError, planLaunch, quoteArgument, stuckProcessHint } from "../src/core/os/launch";
+import { CMD_LINE_MAX, endedFromOutside, findExecutable, killTree, laterNode, LaunchError, planLaunch, quoteArgument, stuckProcessHint } from "../src/core/os/launch";
 
 /**
  * 실행 계획·강제 종료(설계 windows-pc r3 3-2·3-3) — 이 맥에서 돌릴 수 있는 부분(순수 계획 · Unix 실물 · Windows 분기의 실패 경로).
@@ -21,6 +21,11 @@ describe("planLaunch — Unix 는 지금 그대로", () => {
       child: { file: "claude", args: ["-p", "a b"], windowsVerbatimArguments: false },
       pty: { file: "claude", commandLine: ["-p", "a b"] },
     });
+  });
+
+  it("나중에 제 Node 로 돌릴 실행 배열 — 셸 글에 Claude 가 바꿔 읽는 `${` 가 없다 · Windows 는 제 Node 를 바로", () => {
+    expect(laterNode(["a b", "term"], "darwin")).toEqual(["/bin/sh", "-c", expect.not.stringContaining("${"), process.execPath, "a b", "term"]);
+    expect(laterNode(["a b", "term"], "win32")).toEqual([process.execPath, "a b", "term"]);
   });
 
   it("빈 명령은 사람 말 오류", () => {
