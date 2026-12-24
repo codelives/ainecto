@@ -438,7 +438,7 @@ export class WorkerDesk {
     return { state: children.some((key) => processAlive(Number(key.split(" ")[0]))) ? "ready" : "starting" };
   }
 
-  /** 봉인 화면의 우편 진행 — 총괄·작업자·이어진 세션과, 연결은 끝났지만 그 안내 줄이 아직 입력칸에 남은 세션에게만. */
+  /** 봉인 화면의 우편 진행 — 총괄·작업자·이어진 세션과, 연결은 끝났지만 누르지 않을 안내 줄이 아직 입력칸에 남은 세션에게만. */
   flowView(session: TermSession): MailFlowView | undefined {
     const { mailbox } = session;
     if (session.role !== "main" && session.role !== "sub" && !this.host.peers.has(session) && !mailbox.noticeViews().some(({ noticeId }) => mailbox.stray(noticeId))) return undefined;

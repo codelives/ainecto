@@ -598,7 +598,7 @@ describe("세션 연결 — 안 읽은 우편", () => {
     late.b.onWake();
     await wait();
     expect(late.b.enters).toBe(2);
-    expect(late.r.desk.flowView(real(late.b)), "칸에 걸린 줄은 화면에 보인다").toMatchObject({ notice: "held" });
+    expect(late.r.desk.flowView(real(late.b)), "다시는 누르지 않을 줄은 화면에 남았다고 보인다").toMatchObject({ notice: "leftover" });
 
     const cut = await asked();
     const c = await cut.r.open("c");
@@ -631,5 +631,150 @@ describe("세션 연결 — 안 읽은 우편", () => {
     expect(r.pairs.list()[0]).toMatchObject({ note: "unhandled", sessions: [{ waiting: 0 }, { waiting: 0 }] });
     for (const session of [a, b]) session.mailbox.check();
     expect(r.pairs.list()[0]).not.toHaveProperty("note");
+  });
+});
+
+/**
+ * 입력칸에 남은 안내 줄 — 붙였고 Enter 는 아직인 줄이 그 뒤에 겪을 수 있는 일 전부(설계 «8» 표). 줄의 종류 × 그 글을 읽었나 × 연결에 생긴 일을 모두 돌린다.
+ * 첫 안내는 Enter 전이라 도구로 읽을 수 없다 — 답함은 status 에 보인 번호로 답한 경우다.
+ */
+describe("세션 연결 — 입력칸에 남은 안내 줄", () => {
+  afterEach(() => vi.useRealTimers());
+  const wait = async (ms = 50): Promise<void> => {
+    await vi.advanceTimersByTimeAsync(ms);
+  };
+  const LINES = [
+    ["질문의 첫 안내", "안 읽음"], ["질문의 첫 안내", "답함"],
+    ["질문의 재알림", "안 읽음"], ["질문의 재알림", "읽음"], ["질문의 재알림", "답함"],
+    ["연결 알림의 첫 안내", "안 읽음"],
+    ["연결 알림의 재알림", "안 읽음"], ["연결 알림의 재알림", "읽음"], ["연결 알림의 재알림", "답함"],
+  ] as const;
+  const TOOLS = ["claude", "codex", "agy"] as const;
+  type Stuck = { r: Rig; a: FakeSession; b: FakeSession; c: FakeSession; enters: number; pasted: number };
+
+  /** b 의 입력칸에 a 와의 연결에서 온 줄이 Enter 없이 남아 있다. c 는 b 와 이어진 다른 상대다. */
+  async function stuck(line: string, state: string, tool: (typeof TOOLS)[number]): Promise<Stuck> {
+    vi.useFakeTimers();
+    const r = rig();
+    const [a, c] = [await r.open("a", { owner: OWNER }), await r.open("c", { owner: OWNER })];
+    const b = await r.open("b", { owner: OWNER, ...(tool === "agy" ? { mail: { cli: true } } : {}), tool });
+    await connected(r, c, b, wait);
+    const reminded = line.endsWith("재알림");
+    const link = line.startsWith("연결");
+    if (!link) await connected(r, a, b, wait);
+    if (!reminded) hold(b);
+    if (link) r.pairs.pair(a.instance, b.instance);
+    const asked = link ? undefined : await r.ask(a, b, 1);
+    await wait();
+    if (reminded) {
+      hold(b);
+      await wait(MAIL_REMIND_AFTER_MS);
+    }
+    const [enters, pasted] = [b.enters, b.pasted.length];
+    expect([b.box, b.pasted.length]).toEqual([b.pasted.at(-1), reminded ? 2 : 1]);
+    if (state !== "안 읽음") {
+      // agy 는 check 로, 나머지는 도구로 읽는다.
+      const read = !reminded ? undefined : tool === "agy" ? b.mailbox.check() : (await r.take(b) as unknown as { mail: { receipt: string } }).mail;
+      if (state === "답함" && asked) await r.answer(b, a, 1, asked.mailId);
+      if (state === "답함" && !asked) b.mailbox.ack((read as { receipt: string }).receipt);
+    }
+    expect([b.enters, b.pasted.length]).toEqual([enters, pasted]);
+    return { r, a, b, c, enters, pasted };
+  }
+  /** 막던 것이 풀렸고 다른 상대도 물었다. */
+  async function free({ r, b, c }: Stuck): Promise<void> {
+    b.mode = "";
+    b.afterType = () => undefined;
+    b.open = true;
+    await r.ask(c, b, 1);
+    b.changes += 1;
+    b.onWake();
+    await wait();
+  }
+  /** 그 줄에는 Enter 가 0 이고 화면에 남았다고 보이며, 사람이 지우면 기다리던 안내가 들어간다. */
+  async function left(at: Stuck): Promise<void> {
+    const { r, b, enters, pasted } = at;
+    await free(at);
+    expect([b.enters, b.pasted.length], "옛 줄에 Enter 0").toEqual([enters, pasted]);
+    expect(r.desk.flowView(real(b))).toMatchObject({ notice: "leftover" });
+    b.box = "";
+    b.changes += 1;
+    b.onWake();
+    await wait();
+    expect([b.enters, b.pasted.length], "지운 뒤 새 안내").toEqual([enters + 1, pasted + 1]);
+    expect(b.pasted.at(-1)).not.toBe(b.pasted.at(-2));
+    expect(r.desk.flowView(real(b))).not.toHaveProperty("notice");
+  }
+  const cuts: Record<string, (at: Stuck) => void> = {
+    "해제": ({ r, a, b }) => void r.pairs.unpair(a.instance, b.instance),
+    "상대 종료": ({ r, a }) => r.end(a),
+    "해제하고 다시 이음": ({ r, a, b }) => {
+      r.pairs.unpair(a.instance, b.instance);
+      r.pairs.pair(a.instance, b.instance);
+    },
+    "소유자가 바뀐 동안 해제": ({ r, a, b }) => {
+      r.link(false);
+      r.pairs.unpair(a.instance, b.instance);
+      r.link(true);
+    },
+  };
+
+  describe.each(TOOLS)("%s", (tool) => {
+    describe.each(Object.keys(cuts))("%s — 다른 상대가 물어도 그 줄에 Enter 를 누르지 않는다", (cut) => {
+      it.each(LINES)("%s · %s", async (line, state) => {
+        const at = await stuck(line, state, tool);
+        cuts[cut]!(at);
+        await left(at);
+      });
+    });
+
+    it.each(LINES)("소유자가 바뀌었다 돌아옴 — 그동안은 아무 줄에도 Enter 0, 돌아오면 그 줄을 마저 내고 다음 안내를 잇는다 (%s · %s)", async (line, state) => {
+      const at = await stuck(line, state, tool);
+      at.r.link(false);
+      at.b.mode = "";
+      at.b.afterType = () => undefined;
+      at.b.open = true;
+      at.b.changes += 1;
+      at.b.onWake();
+      await wait();
+      expect([at.b.enters, at.b.pasted.length]).toEqual([at.enters, at.pasted]);
+      at.r.link(true);
+      // 읽을 것이 없는 줄이라도 연결이 살아 있고 다른 우편이 기다리면 낸다 — 사람이 지울 때까지 그 우편이 막히지 않게.
+      await free(at);
+      expect([at.b.enters, at.b.pasted.length]).toEqual([at.enters + 2, at.pasted + 1]);
+    });
+
+    it.each(LINES.filter(([line]) => line.endsWith("재알림")))("10분이 지난 재알림 — 연결이 살아 있고 다른 상대가 물어도 누르지 않는다 (%s · %s)", async (line, state) => {
+      const at = await stuck(line, state, tool);
+      await wait(MAIL_ESCALATE_AFTER_MS - MAIL_REMIND_AFTER_MS);
+      await left(at);
+    });
+  });
+
+  it("상대가 끝났어도 아직 안 읽은 답의 줄은 낸다 · 그 답을 읽었거나 10분이 지났으면 누르지 않고 화면에 남았다고 보인다", async () => {
+    for (const [state, presses] of [["안 읽음", true], ["읽음", false], ["10분 지남", false]] as const) {
+      vi.useFakeTimers();
+      const r = rig();
+      const [a, b] = [await r.open("a"), await r.open("b")];
+      await connected(r, a, b, wait);
+      const asked = await r.ask(a, b, 1);
+      await r.answer(b, a, 1, asked.mailId);
+      await wait();
+      hold(a);
+      await wait(MAIL_REMIND_AFTER_MS);
+      const enters = a.enters;
+      if (state === "읽음") await r.take(a);
+      r.end(b);
+      if (state === "10분 지남") await wait(MAIL_ESCALATE_AFTER_MS - MAIL_REMIND_AFTER_MS);
+      a.mode = "";
+      a.open = true;
+      a.changes += 1;
+      a.onWake();
+      await wait();
+      expect([state, a.enters]).toEqual([state, enters + (presses ? 1 : 0)]);
+      if (presses) expect(a.box).toBe("");
+      else expect(r.desk.flowView(real(a)), state).toMatchObject({ notice: "leftover" });
+      vi.useRealTimers();
+    }
   });
 });
