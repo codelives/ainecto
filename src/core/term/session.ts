@@ -262,10 +262,15 @@ export class TermSession {
     // ★원래 명령(spec.command)은 그대로 둔다 — 매니페스트·ls·runningPcs 판정이 그것을 본다. PTY 에는 실행 계획의 표현만 넘긴다.
     const plan = planLaunch(spec.launch ?? spec.command ?? defaultShellCommand(spec.env), spec.env, undefined, undefined, spec.input ?? "terminal");
     beforeSpawn?.();
+    // 환경은 요청한 쪽의 것이다(웹 = `pc run` 이 켜질 때의 것 · `term new`·`restore` = 명령을 친 셸 · 작업 세션 = 총괄의 것). 거기가 `TERM=dumb` 이면
+    // 화면이 있는 이 세션까지 물려받아 Codex 가 «계속할까요?»를 묻고 멈춘다 — 비었거나 dumb 일 때만 이 화면(xterm)의 이름을 준다. 맞는 값과 실행
+    // 명령에 적은 TERM 은 그대로 · 입력을 받지 않는 관리 명령도 그대로 · Windows 의 node-pty 는 이 이름을 환경에 넣지 않는다(지금 동작 그대로).
+    const unnamed = spec.input !== "none" && (!spec.env.TERM || spec.env.TERM === "dumb");
     const pty = ptyModule.spawn(plan.pty.file, plan.pty.commandLine, {
       cwd: spec.cwd,
       env: { ...spec.env, ...(spec.bin !== undefined ? { PATH: [spec.bin, spec.env.PATH].filter(Boolean).join(":") } : {}), [SESSION_ENV]: spec.name },
       ...(spec.cols && spec.rows ? { cols: spec.cols, rows: spec.rows } : {}),
+      ...(unnamed ? { name: "xterm-256color" } : {}),
     });
     const screen = new headless.Terminal({ cols: pty.cols, rows: pty.rows, allowProposedApi: true });
     const serializer = new serializeAddon.SerializeAddon();

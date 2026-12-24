@@ -64,6 +64,28 @@ describe("TermSession (real PTY)", () => {
     expect(exits).toEqual([7]);
   }, 30_000);
 
+  it("TERM 이 비었거나 dumb 이면 xterm-256color 로 띄운다 — 맞는 값과 실행 명령에 적은 값은 그대로 · 입력을 받지 않는 관리 명령은 받은 그대로", async () => {
+    const show = 'printf "TERM=[%s]" "$TERM"; sleep 30';
+    const { TERM: _inherited, ...bare } = ENV;
+    const cases: { env: Record<string, string>; command?: string[]; input?: "none"; shown: string }[] = [
+      { env: { ...bare, TERM: "dumb" }, shown: "xterm-256color" },
+      { env: { ...bare, TERM: "" }, shown: "xterm-256color" },
+      { env: bare, shown: "xterm-256color" },
+      { env: { ...bare, TERM: "screen-256color" }, shown: "screen-256color" },
+      { env: { ...bare, TERM: "dumb" }, command: ["/usr/bin/env", "TERM=vt100", "/bin/sh", "-c", show], shown: "vt100" },
+      { env: { ...bare, TERM: "dumb" }, input: "none", shown: "dumb" },
+    ];
+    for (const item of cases) {
+      const session = await TermSession.start({ name: "termtype", cwd: await realpath(tmpdir()), command: item.command ?? ["/bin/sh", "-c", show], env: item.env,
+        ...(item.input ? { input: item.input } : {}), createdAt: new Date().toISOString() }, () => undefined);
+      const screen = async (): Promise<string> => (await session.read({ scrollback: false })).join("");
+      await until(async () => (await screen()).includes("]"), "TERM printed");
+      expect(await screen(), JSON.stringify({ given: item.env.TERM, command: item.command, input: item.input })).toBe(`TERM=[${item.shown}]`);
+      expect(session.spec.env, "세션이 받은 환경은 그대로 — 작업 세션·도구 확인이 이것을 이어 쓴다").toBe(item.env);
+      session.kill();
+    }
+  }, 30_000);
+
   it("an attach gets the serialized screen first, then only newer output", async () => {
     const session = await TermSession.start(
       { name: "attach", cwd: await realpath(tmpdir()), command: ["/bin/sh"], env: ENV, createdAt: new Date().toISOString() },
