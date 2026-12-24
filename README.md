@@ -266,9 +266,14 @@ ainecto term restore                              # after a reboot: start again 
   the same project (or to none) and be opened the same way (both from the web by one account, or both on this PC). Workers
   only mail their coordinator. A connection ends when either session ends. Mail is attached to `claude`, `codex` and `agy`
   sessions started with their permission, model and resume options only (for example `-- claude --continue`,
-  `-- codex resume <id>` or `-- agy --conversation <id>`); a session started any other way cannot be connected. Antigravity
-  has no mail tool, so it reads with `ainecto term mail check` and sends with `ainecto term mail send --peer`, and may ask you to allow those commands. Not available on
-  Windows yet.
+  `-- codex resume <id>` or `-- agy --dangerously-skip-permissions --conversation <id>`); a session started any other way
+  cannot be connected. Antigravity has no mail tool, so it reads with `ainecto term mail check` and sends with
+  `ainecto term mail send --peer`. It can be connected only when it is started with `--dangerously-skip-permissions`: in its
+  other modes it asks you before each of these commands or runs them in a sandbox that cannot reach the mailbox. Not
+  available on Windows yet.
+- In an Antigravity session that uses mail (also a coordinator or a worker), `ainecto term mail` always runs the version
+  that opened the session, even when the `ainecto` on your PATH is older or missing. Every other `ainecto` command there
+  runs your own.
 - To change a busy worker's direction at once, the coordinator adds `--interrupt` to `ainecto term mail send … --type report
   --attempt <id>` (or `interrupt` in the mail tool). It presses Esc once, waits for the turn to end and submits the mail
   notice. Nothing is pressed while a prompt is open, text is in the input box, or the state is unknown; the mail then
