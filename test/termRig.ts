@@ -415,7 +415,7 @@ export function personCli(argv: string[], stdin = ""): unknown {
   counter += 1;
   const out = join(rig.home, `person-cli-${counter}`);
   writeFileSync(`${out}.in`, stdin);
-  const line = `${[process.execPath, ...rig.nodeArgs, "--json", ...argv].map(quote).join(" ")} < ${quote(`${out}.in`)} > ${quote(`${out}.out`)} 2> ${quote(`${out}.err`)}`;
+  const line = `${[process.execPath, ...rig.nodeArgs, "--json", ...argv].map(quote).join(" ")} < ${quote(`${out}.in`)} > ${quote(`${out}.out`)} 2> ${quote(`${out}.err`)}; true`;
   if (process.platform === "darwin") execFileSync("script", ["-q", "/dev/null", "/bin/sh", "-c", line], { env: rig.env, stdio: "ignore" });
   else execFileSync("script", ["-qec", line, "/dev/null"], { env: rig.env, stdio: "ignore" });
   const text = readFileSync(`${out}.out`, "utf8").trim() || readFileSync(`${out}.err`, "utf8");

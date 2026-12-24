@@ -236,7 +236,7 @@ ainecto term restore                              # after a reboot: start again 
   can start worker sessions (see `ainecto term rules show --role main`). `-- claude --resume <conversation-uuid>`
   (the full lowercase UUID of a Claude conversation you already closed) reopens it as a coordinator; Claude then
   rebuilds its system prompt on every request, so text only an earlier run added may not stay. `--no-rules`, any
-  other arguments, or starting it inside a worker keep the tool as it is. To turn a running session into a
+  other arguments, or starting it inside a worker add no coordinator rules. To turn a running session into a
   coordinator, `term kill` it and start it again with the same name, `--cwd` and `--project` from another session or
   terminal. A session cannot do this to itself: ending it also ends the command that would start it again. On the
   web, a new Claude Code or Antigravity session starts as a coordinator when this PC supports it and the coordinator
@@ -253,6 +253,20 @@ ainecto term restore                              # after a reboot: start again 
   `--no-daemon` and with Antigravity versions that have `--no-server` (1.6.0 or later; it is woken only between turns
   and reads its mail with `ainecto term mail check`; a news card that covers its empty input box is closed with Esc first). Sessions started before this version keep running, but
   new workers cannot be started until you close all terminal sessions and run `ainecto` again.
+- Connect two sessions so they ask and answer each other while they work: `ainecto term mail pair <session> <session>` in
+  your own terminal, or on the web from the screen of a session. Then just say it in a normal message, such as "fix this
+  and have TESTER check it". Each session is told once about the other. A question wakes the other session when nothing
+  blocks its input box, storing the answer closes the question, and the answer wakes the session that asked. There is no
+  limit on how often they ask; `ainecto term mail unpair <session> <session>` stops it, and `ainecto term mail pairs` lists
+  the connections with unread mail and what needs you. Mail that is not read is announced once more after 2 minutes, between
+  turns, and only shown to you after 10 minutes. Mail is data, never permission: each session does only what you allowed it,
+  and asks you before it merges, deploys, pays or deletes. Both sessions must run in the same terminal service, belong to
+  the same project (or to none) and be opened the same way (both from the web by one account, or both on this PC). Workers
+  only mail their coordinator. A connection ends when either session ends. Mail is attached to `claude`, `codex` and `agy`
+  sessions started with their permission, model and resume options only (for example `-- claude --continue`,
+  `-- codex resume <id>` or `-- agy --conversation <id>`); a session started any other way cannot be connected. Antigravity
+  has no mail tool, so it reads and sends with `ainecto term mail`, and may ask you to allow those commands. Not available on
+  Windows yet.
 - To change a busy worker's direction at once, the coordinator adds `--interrupt` to `ainecto term mail send … --type report
   --attempt <id>` (or `interrupt` in the mail tool). It presses Esc once, waits for the turn to end and submits the mail
   notice. Nothing is pressed while a prompt is open, text is in the input box, or the state is unknown; the mail then
