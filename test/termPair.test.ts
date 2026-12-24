@@ -424,6 +424,52 @@ describe("세션 연결 — 끊긴 연결의 질문과 안내", () => {
     expect(await r.answer(b, a, 1, asked.mailId)).toEqual(stored);
     expect(a.mailbox.status().pending, "연결 알림 한 건만 늘었다").toBe(pending + 1);
   });
+
+  it.each(["claude", "agy"])("보류한 줄의 연결을 끊은 뒤 다른 상대가 물어도 그 줄에는 Enter 를 누르지 않는다 — 화면에 남았다고 보이고, 지우면 새 질문이 들어간다 (%s)", async (tool) => {
+    const r = rig();
+    const [a, c] = [await r.open("a"), await r.open("c")];
+    const b = await r.open("b", tool === "agy" ? { mail: { cli: true }, tool } : {});
+    await connected(r, a, b);
+    await connected(r, c, b);
+    const enters = b.enters;
+    hold(b);
+    await r.ask(a, b, 1);
+    await settle();
+    expect([b.pasted.length, b.enters]).toEqual([1, enters]);
+    r.pairs.unpair(a.instance, b.instance);
+    b.mode = "";
+    b.afterType = () => undefined;
+    b.open = true;
+    const asked = await r.ask(c, b, 1);
+    b.changes += 1;
+    b.onWake();
+    await settle();
+    expect([b.pasted.length, b.enters]).toEqual([1, enters]);
+    expect(r.desk.flowView(real(b))).toMatchObject({ notice: "leftover" });
+    // 사람이 그 줄을 지웠다.
+    b.box = "";
+    b.changes += 1;
+    b.onWake();
+    await settle();
+    expect([b.pasted.length, b.enters]).toEqual([2, enters + 1]);
+    expect(r.desk.flowView(real(b))).not.toHaveProperty("notice");
+    expect(b.mailbox.check(), "끊긴 연결의 옛 질문보다 먼저").toMatchObject({ mailId: asked.mailId, fromName: "c" });
+  });
+
+  it("마지막 연결을 끊어 일반 세션이 됐어도 칸에 남은 줄은 화면에 보인다", async () => {
+    const r = rig();
+    const [a, b] = [await r.open("a"), await r.open("b")];
+    await connected(r, a, b);
+    hold(b);
+    await r.ask(a, b, 1);
+    await settle();
+    r.pairs.unpair(a.instance, b.instance);
+    expect(r.desk.flowView(real(b))).toMatchObject({ notice: "leftover" });
+    b.box = "";
+    b.onWake();
+    await settle();
+    expect(r.desk.flowView(real(b))).toBeUndefined();
+  });
 });
 
 describe("세션 연결 — 안 읽은 우편", () => {
@@ -491,5 +537,52 @@ describe("세션 연결 — 안 읽은 우편", () => {
     held.b.onWake();
     await wait();
     expect(held.b.enters).toBe(2);
+  });
+
+  it("다시 붙인 줄의 Enter 를 미룬 채 10분이 지나면 누르지 않는다 · 그 연결을 끊으면 다른 상대가 물어도 누르지 않는다", async () => {
+    const late = await asked();
+    hold(late.b);
+    await wait(MAIL_REMIND_AFTER_MS);
+    expect([late.b.pasted.length, late.b.enters]).toEqual([2, 2]);
+    await wait(MAIL_ESCALATE_AFTER_MS - MAIL_REMIND_AFTER_MS);
+    late.b.mode = "";
+    late.b.open = true;
+    late.b.changes += 1;
+    late.b.onWake();
+    await wait();
+    expect(late.b.enters).toBe(2);
+    expect(late.r.desk.flowView(real(late.b)), "칸에 걸린 줄은 화면에 보인다").toMatchObject({ notice: "held" });
+
+    const cut = await asked();
+    const c = await cut.r.open("c");
+    cut.r.pairs.pair(c.instance, cut.b.instance);
+    await wait();
+    const { mail } = await cut.r.take(cut.b) as unknown as { mail: { link: string; receipt: string } };
+    expect(mail.link).toBe("paired");
+    cut.b.mailbox.ack(mail.receipt);
+    const enters = cut.b.enters;
+    hold(cut.b);
+    await wait(MAIL_REMIND_AFTER_MS);
+    cut.r.pairs.unpair(cut.a.instance, cut.b.instance);
+    cut.b.mode = "";
+    cut.b.open = true;
+    await cut.r.ask(c, cut.b, 1);
+    cut.b.changes += 1;
+    cut.b.onWake();
+    await wait();
+    expect(cut.b.enters).toBe(enters);
+    expect(cut.r.desk.flowView(real(cut.b))).toMatchObject({ notice: "leftover" });
+  });
+
+  it("연결 안내만 안 읽어도 10분 뒤에는 화면에 보인다 — 안 읽은 질문 수에는 넣지 않는다", async () => {
+    vi.useFakeTimers();
+    const r = rig();
+    const [a, b] = [await r.open("a"), await r.open("b")];
+    r.pairs.pair(a.instance, b.instance);
+    await wait();
+    await wait(MAIL_ESCALATE_AFTER_MS);
+    expect(r.pairs.list()[0]).toMatchObject({ note: "unhandled", sessions: [{ waiting: 0 }, { waiting: 0 }] });
+    for (const session of [a, b]) session.mailbox.check();
+    expect(r.pairs.list()[0]).not.toHaveProperty("note");
   });
 });

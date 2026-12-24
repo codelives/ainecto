@@ -438,11 +438,12 @@ export class WorkerDesk {
     return { state: children.some((key) => processAlive(Number(key.split(" ")[0]))) ? "ready" : "starting" };
   }
 
-  /** 봉인 화면의 우편 진행 — 총괄·작업자·이어진 세션에게만. */
+  /** 봉인 화면의 우편 진행 — 총괄·작업자·이어진 세션과, 연결은 끝났지만 그 안내 줄이 아직 입력칸에 남은 세션에게만. */
   flowView(session: TermSession): MailFlowView | undefined {
-    if (session.role !== "main" && session.role !== "sub" && !this.host.peers.has(session)) return undefined;
+    const { mailbox } = session;
+    if (session.role !== "main" && session.role !== "sub" && !this.host.peers.has(session) && !mailbox.noticeViews().some(({ noticeId }) => mailbox.stray(noticeId))) return undefined;
     const tool = this.mailTool(session);
-    return { tool: tool.state, ...(tool.state === "manual" ? { reason: tool.reason } : {}), ...session.mailbox.flow() };
+    return { tool: tool.state, ...(tool.state === "manual" ? { reason: tool.reason } : {}), ...mailbox.flow() };
   }
 
   /** 자동 안내를 쓸 수 있는 관계인가(총괄 자동 수신 «2») — 준비된 도구·같은 소유자의 연결. 작업자는 첫 과제 전달이 끝난 뒤에만(끼어들지 않는다). */

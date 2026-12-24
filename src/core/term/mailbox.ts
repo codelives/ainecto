@@ -305,10 +305,28 @@ interface Mail extends Omit<MailExtras, "decision">, Marks {
   decision?: "open" | "closed";
 }
 
+/** 자동 안내 한 묶음의 기록. */
+interface Announced {
+  refs: MailRef[];
+  state: NoticeState;
+  last?: string;
+  /** Enter 전에 실린 글을 거뒀다({@link Mailbox.recalled}). */
+  recalled?: true;
+  /** 줄이 입력칸에 있는 동안 실린 글의 연결이 끊겼다({@link Mailbox.stray}). */
+  cut?: true;
+  /** 처음 제출이 확인된 때. */
+  at?: number;
+  /** 한 번 더 알렸다 — typed: 그 줄이 입력칸에 있고 Enter 는 아직 · done: 끝났다. */
+  reminded?: "typed" | "done";
+}
+
 const newReceipt = (): string => randomBytes(18).toString("base64url");
 
 /** 아직 Enter 를 누르지 않은 안내인가 — 그 건은 상태만 보여 주고 본문을 주지 않는다. */
 const unsent = (state: NoticeState): boolean => state === "claimed" || state === "held";
+
+/** 그 안내의 줄이 입력칸에 있고 Enter 를 누르지 않았나 — 처음이든 한 번 더 알린 것이든. */
+const inBox = ({ state, reminded }: Announced): boolean => unsent(state) || reminded === "typed";
 
 /** 읽을 수 있는 미확인 — 다른 주체의 웹 알림은 없는 것과 같다. */
 const waiting = (mail: Mail): boolean => mail.unread && !mail.blocked;
@@ -358,8 +376,8 @@ export class Mailbox {
   private orders = 0;
   /** 총괄 우편함이면 holder 의 시도 기록(07c 가 단다) — 빈자리 승격·읽음 알림. */
   results: ResultSource | undefined;
-  /** 자동 안내 번호 → 고정한 건·진행·직전 수령. at = 처음 제출이 확인된 때 · reminded = 한 번 더 알렸다. 유효한 건이 없어지면 지운다. */
-  private readonly notices = new Map<string, { refs: MailRef[]; state: NoticeState; last?: string; recalled?: true; at?: number; reminded?: true }>();
+  /** 자동 안내 번호 → 고정한 건·진행·직전 수령({@link Announced}). 유효한 건이 없어지고 줄이 입력칸을 떠나면 지운다. */
+  private readonly notices = new Map<string, Announced>();
   /** 연결한 상대에게 묻고 아직 답을 받지 못한 질문 → 그 연결. 답 한 건씩의 자리를 잡아 둔다({@link room}) — 두 함이 질문으로 차도 서로 답할 수 있다. */
   private readonly asked = new Map<string, string>();
   /** 마지막으로 다 처리한 안내 — 뒤따르는 take 에 done 으로 답한다. */
@@ -510,6 +528,8 @@ export class Mailbox {
     if (linked.length === 0 && waitedFor.length === 0) return;
     for (const [mailId] of waitedFor) this.asked.delete(mailId);
     for (const item of linked) {
+      const notice = item.insert && this.notices.get(item.insert.opId);
+      if (notice && inBox(notice)) notice.cut = true;
       this.recall(item);
       delete item.pairId;
     }
@@ -518,10 +538,10 @@ export class Mailbox {
     this.freed();
   }
 
-  /** 그 연결의 상대가 보낸 미확인 — 수 · 사람의 판단이 필요하다는 표시 · 알리고 {@link MAIL_ESCALATE_AFTER_MS} 가 지나도 안 읽은 것이 있나(화면·`term mail pairs`). */
+  /** 그 연결의 상대가 보낸 미확인 — 수(연결 알림은 세지 않는다) · 사람의 판단이 필요하다는 표시 · 알리고 {@link MAIL_ESCALATE_AFTER_MS} 가 지나도 안 읽은 것이 있나(화면·`term mail pairs`). */
   fromPeer(pairId: string): { waiting: number; asksUser: boolean; overdue: boolean } {
-    const mails = this.items.filter((item) => waiting(item) && item.pairId === pairId && item.link === undefined);
-    return { waiting: mails.length, asksUser: mails.some((item) => item.needsUser === true), overdue: mails.some((item) => {
+    const mails = this.items.filter((item) => waiting(item) && item.pairId === pairId);
+    return { waiting: mails.filter((item) => item.link === undefined).length, asksUser: mails.some((item) => item.needsUser === true), overdue: mails.some((item) => {
       const at = item.taken || item.manual || !item.insert ? undefined : this.notices.get(item.insert.opId)?.at;
       return at !== undefined && Date.now() - at >= MAIL_ESCALATE_AFTER_MS;
     }) };
@@ -532,18 +552,32 @@ export class Mailbox {
     return this.noticeRefs(noticeId).some(({ mailId }) => this.items.some((item) => item.mailId === mailId && item.pairId !== undefined && !item.taken));
   }
 
-  /** 지금 한 번 더 알릴 안내 — 처음 제출하고 {@link MAIL_REMIND_AFTER_MS} 가 지났고 {@link MAIL_ESCALATE_AFTER_MS} 전이며 아직 다시 알리지 않은 연결 우편. */
+  /** 지금 한 번 더 알릴 안내 — 처음 제출하고 {@link MAIL_REMIND_AFTER_MS} 가 지났고 아직 다시 알리지 않은 연결 우편({@link remindable}). */
   reminder(): string | undefined {
-    return [...this.notices].find(([noticeId, { at, reminded }]) => {
-      const waited = at === undefined || reminded ? 0 : Date.now() - at;
-      return waited >= MAIL_REMIND_AFTER_MS && waited < MAIL_ESCALATE_AFTER_MS && this.untaken(noticeId);
-    })?.[0];
+    return [...this.notices].find(([noticeId, { at, reminded }]) => at !== undefined && reminded === undefined && Date.now() - at >= MAIL_REMIND_AFTER_MS
+      && this.remindable(noticeId))?.[0];
   }
 
-  /** 그 안내를 한 번 더 알렸다 — 결과와 상관없이 다시 하지 않는다. */
+  /** 그 안내를 한 번 더 알려도 되나 — 안 받아 간 연결 우편이 있고 처음 제출한 지 {@link MAIL_ESCALATE_AFTER_MS} 전이다. 붙일 때와 Enter 직전에 본다. */
+  remindable(noticeId: string): boolean {
+    const at = this.notices.get(noticeId)?.at;
+    return at !== undefined && Date.now() - at < MAIL_ESCALATE_AFTER_MS && this.untaken(noticeId);
+  }
+
+  /** 그 안내를 한 번 더 붙였다 — 결과와 상관없이 다시 하지 않는다. */
   markReminded(noticeId: string): void {
     const notice = this.notices.get(noticeId);
-    if (notice) notice.reminded = true;
+    if (!notice) return;
+    notice.reminded = "typed";
+    this.changed();
+  }
+
+  /** 한 번 더 붙인 줄이 입력칸을 떠났다 — 붙이지 못하고 끝났으면 할 일이 없다. */
+  reminderGone(noticeId: string): void {
+    const notice = this.notices.get(noticeId);
+    if (notice?.reminded !== "typed") return;
+    notice.reminded = "done";
+    this.changed();
   }
 
   /** 까닭이 사라진 멈춤 알림을 거둔다 — 본문이 아직 닿지 않았을 때만. 안내에 이미 실렸으면 그 안내에서도 뺀다({@link recall}). 거뒀으면 참. */
@@ -563,7 +597,8 @@ export class Mailbox {
     const deferred = this.deferredMails();
     const marks = [...open, ...deferred.map(({ mail }) => this.early.get(mail.mailId))];
     const results = open.filter((item) => item.kind === "done" || item.reason !== undefined).length + deferred.length;
-    const states = [...this.notices.values()].map((notice) => notice.state);
+    // 끊긴 연결의 줄은 누르지 않으니 사람이 봐야 한다 — «남음»으로 보인다.
+    const states = [...this.notices].map(([noticeId, notice]) => (this.stray(noticeId) ? "leftover" : notice.reminded === "typed" ? "held" : notice.state));
     const stuck = (["leftover", "unknown", "held"] as const).find((state) => states.includes(state));
     return { stored: marks.filter((mark) => !mark?.insert && !mark?.taken).length, notified: marks.filter((mark) => mark?.insert && !mark.taken).length,
       taken: marks.filter((mark) => mark?.taken).length, progress: open.filter((item) => item.kind === "report" && item.reason === undefined && item.pairId === undefined).length,
@@ -673,6 +708,12 @@ export class Mailbox {
   /** 거둔 뒤 읽을 것이 남지 않은 안내인가 — 붙어 있어도 Enter 를 누를 까닭이 없다. */
   recalled(noticeId: string): boolean {
     return this.notices.get(noticeId)?.recalled === true && this.noticeRefs(noticeId).length === 0;
+  }
+
+  /** 끊긴 연결의 줄이 입력칸에 남아 있나 — 그 줄로 읽을 다른 글이 없다. 어떤 까닭으로도 Enter 를 누르지 않는다. */
+  stray(noticeId: string): boolean {
+    const notice = this.notices.get(noticeId);
+    return notice?.cut === true && inBox(notice) && this.noticeRefs(noticeId).every(({ mailId }) => this.marksOf(mailId)?.taken === true);
   }
 
   /** 다음 결과 참조 — 바꾸지 않고 계산만(배정은 {@link placeResult}). */
@@ -940,8 +981,8 @@ export class Mailbox {
 
   /** 보이는 상태가 바뀌었다 — 판을 올리고 알린다(한 곳). */
   private changed(): void {
-    for (const [noticeId, { state }] of [...this.notices]) {
-      if (unsent(state) || this.noticeRefs(noticeId).length > 0) continue;
+    for (const [noticeId, notice] of [...this.notices]) {
+      if (inBox(notice) || this.noticeRefs(noticeId).length > 0) continue;
       this.notices.delete(noticeId);
       this.finishedNotice = noticeId;
     }

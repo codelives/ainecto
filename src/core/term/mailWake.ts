@@ -251,9 +251,14 @@ export class MailWake {
     return session.pressNotice(pointer, origin, this.hold(session, held, true)).then((outcome) => this.settle(session, slot, held, outcome, mark));
   }
 
-  /** 거둔 알림뿐인 안내(웹 알림의 주체가 바뀌었거나 껐다 · 멈췄던 작업자가 풀렸다 · 연결을 끊었다)이거나, 그 사이 읽은 우편을 한 번 더 알리는 줄인가 — 누르지 않는다. 알릴 다른 우편이 있으면 누른다: 읽을 것이 없는 줄이 그 우편을 막지 않게. */
-  private idle(session: TermSession, { pointer, again }: Held): boolean {
-    return (again ? !session.mailbox.untaken(pointer.noticeId) : session.mailbox.recalled(pointer.noticeId)) && this.host.batch(session).length === 0;
+  /**
+   * 누를 까닭이 없는 줄인가 — 끊긴 연결의 줄이면 늘 그렇다: 다른 우편이 기다려도 누르지 않고 화면에 남았다고 보인다(MailCounts.notice — 사람이 지우면 다음 안내가 들어간다).
+   * 거둔 알림뿐인 안내(웹 알림의 주체가 바뀌었거나 껐다 · 멈췄던 작업자가 풀렸다)와 그 사이 읽었거나 때가 지난 한 번 더 알리기는, 알릴 다른 우편이 있으면 누른다:
+   * 읽을 것이 없는 줄이 그 우편을 막지 않게.
+   */
+  private idle(session: TermSession, { pointer: { noticeId }, again }: Held): boolean {
+    const { mailbox } = session;
+    return mailbox.stray(noticeId) || ((again ? !mailbox.remindable(noticeId) : mailbox.recalled(noticeId)) && this.host.batch(session).length === 0);
   }
 
   /** 두 쓰기 직전의 관계 재확인과 시도 기록. 붙인 뒤에는 사유가 사라졌어도 그 줄의 Enter 는 이어 간다(take 는 유효한 것만 준다) — 거둔 알림뿐이면({@link idle}) 아니다. */
@@ -294,12 +299,15 @@ export class MailWake {
       return;
     }
     delete slot.held;
-    if (outcome.state === "not-sent") {
-      if (refused !== undefined) slot.refused = refused;
-      if (!held.again) mailbox.releaseNotice(noticeId);
+    if (outcome.state === "not-sent" && refused !== undefined) slot.refused = refused;
+    if (held.again) {
+      mailbox.reminderGone(noticeId);
       return;
     }
-    if (held.again) return;
+    if (outcome.state === "not-sent") {
+      mailbox.releaseNotice(noticeId);
+      return;
+    }
     // 이미 도구가 받아 갔거나 다 처리했으면 제출된 것이다.
     const state = mailbox.noticeViews().find((view) => view.noticeId === noticeId)?.state;
     if (state === undefined) return;
