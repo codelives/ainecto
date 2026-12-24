@@ -1,7 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAILBOX_MAX_ITEMS } from "../src/core/term/limits";
-import { agentFile, call, firstArgs, inside, LONG, mode, noticed, ok, pastes, personCli, ROOT, runs, runsCli, sessions, sleep, tool, typed, until, useAgentRig, useTermRig,
+import { agentFile, call, firstArgs, inside, LONG, mode, noticed, ok, pastes, personCli, quote, rig, ROOT, runs, runsCli, runsLine, sessions, sleep, tool, typed, until, useAgentRig, useTermRig,
   VERIFIED } from "./termRig";
 
 /**
@@ -243,4 +243,38 @@ describe.runIf(VERIFIED)("두 세션 연결 — 진짜 PTY", () => {
     expect(source.match(/this\.sessions\.(?:delete|clear)\(/g)).toEqual(["this.sessions.delete("]);
     expect(source.match(/this\.pairs\.ended\(/g)).toHaveLength(1);
   });
+
+  it("agy 의 PATH 에 있는 ainecto 가 연결 우편을 모르는 판이어도 — 안내에 적힌 명령을 그대로 돌리면 답하고 물을 수 있다", async () => {
+    // 0.25.0·0.26.0 처럼 --peer 를 모른다. 읽기·확인·상태는 된다.
+    const old = join(rig.home, "bin", "ainecto");
+    writeFileSync(old, `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = --peer ] && { echo "TERM_USAGE: Unknown option --peer."; exit 1; }; done\n`
+      + `exec ${[process.execPath, ...rig.nodeArgs].map(quote).join(" ")} --json "$@"\n`);
+    chmodSync(old, 0o755);
+    const dev = await open("dev", "claude", "--continue");
+    const gem = await open("gem", "agy", "--continue");
+    await link("dev", "gem");
+    await greeted("dev");
+    await noticed("gem");
+    const hello = JSON.parse(await runsLine("gem", "ainecto term mail check"));
+    expect(hello.data).toMatchObject({ link: "paired", from: dev });
+    await runsLine("gem", `ainecto term mail ack ${hello.data.receipt}`);
+    expect(await runsLine("gem", `ainecto term mail send --peer --to ${dev} --seq 1 --type question --stdin`, "x"), "PATH 의 구판").toContain("Unknown option --peer");
+
+    const asked = await tool("dev", { action: "send", to: gem, seq: 1, type: "question", body: "표지-질문" }, true);
+    await noticed("gem", 2);
+    const read = JSON.parse(await runsLine("gem", "ainecto term mail check"));
+    expect(read.data).toMatchObject({ mailId: asked.mailId });
+    const answer = /Send it with: (.+)$/.exec(read.data.next)?.[1];
+    expect(answer, "질문 곁에 답하는 명령이 있다").toBeDefined();
+    expect(JSON.parse(await runsLine("gem", answer!, "근거"))).toMatchObject({ status: "stored" });
+    const { mail } = await tool("dev", { action: "take", noticeId: await noticed("dev", 2) }, true);
+    expect(mail).toMatchObject({ kind: "report", replyTo: asked.mailId, fromName: "gem", data: { body: "근거" } });
+
+    // 먼저 묻는 명령은 연결 알림과 status 의 규칙에 있다.
+    const { peerRules } = JSON.parse(await runsLine("gem", "ainecto term mail status")).data;
+    expect(hello.data.data.body).toContain(peerRules);
+    const ask = / send with (.+ --type question --stdin)/.exec(peerRules)![1]!.replace("<address>", dev).replace("<next>", "2");
+    expect(JSON.parse(await runsLine("gem", ask, "표지-되물음"))).toMatchObject({ status: "stored" });
+    expect((await tool("dev", { action: "take", noticeId: await noticed("dev", 3) }, true)).mail).toMatchObject({ kind: "question", data: { body: "표지-되물음" } });
+  }, LONG * 2);
 });

@@ -388,13 +388,17 @@ export async function runs(session: string, body: object): Promise<Reply> {
 
 /** 그 세션의 agy 가 스스로 진짜 CLI 한 번을 돌린다(--json) — {@link runs} 처럼 사람의 입력이 아니다. 성공이면 표준 출력, 아니면 표준 오류의 JSON. */
 export async function runsCli(session: string, argv: string[], stdin = ""): Promise<any> {
+  return JSON.parse(await runsLine(session, [process.execPath, ...rig.nodeArgs, "--json", ...argv].map(quote).join(" "), stdin));
+}
+
+/** 그 세션의 도구가 셸 한 줄을 그대로 돌린다 — 안내에 적힌 명령을 베껴 쓰는 자리. 나온 글(오류 포함). */
+export async function runsLine(session: string, line: string, stdin = ""): Promise<string> {
   counter += 1;
   const file = (suffix: string): string => join(rig.home, `own-${counter}.${suffix}`);
   writeFileSync(file("in"), stdin);
-  const line = [process.execPath, ...rig.nodeArgs, "--json", ...argv].map(quote).join(" ");
   replaceFile(agentFile(session, "run"), `${line} < ${quote(file("in"))} > ${quote(file("tmp"))} 2>&1; mv ${quote(file("tmp"))} ${quote(file("out"))}`);
-  await until(() => existsSync(file("out")), `${argv.slice(0, 3).join(" ")} run by ${session}`);
-  return JSON.parse(readFileSync(file("out"), "utf8"));
+  await until(() => existsSync(file("out")), `${line.slice(-60)} run by ${session}`);
+  return readFileSync(file("out"), "utf8");
 }
 
 /** 관리 PTY 밖(이 시험 프로세스)에서 한 번 — 사용자가 연 표준 새 실행 자리. */

@@ -6,7 +6,7 @@ import { MailWake } from "../src/core/term/mailWake";
 import { readMailPair } from "../src/core/term/mailView";
 import { runMailBridge } from "../src/core/term/mailBridge";
 import { PEER_DUTY } from "../src/core/term/mailbox";
-import { PairDesk, PEER_RULES } from "../src/core/term/pairDesk";
+import { PairDesk, peerRules } from "../src/core/term/pairDesk";
 import type { MailFlowAction, SessionOwner } from "../src/core/term/protocol";
 import type { TermSession } from "../src/core/term/session";
 import { WorkerDesk, type DeskContext, type DeskHost } from "../src/core/term/workerDesk";
@@ -16,6 +16,8 @@ import { FakeSession, SERVER } from "./support/fakeWakeSession";
  * 두 세션 연결 — 진짜 연결(PairDesk)·장부·우편함·깨우기. 가짜는 입력칸과 시계뿐이다.
  */
 const OWNER: SessionOwner = { endpoint: "https://ainecto.test/mcp", userId: "u", subject: "person", pcId: "p" };
+/** 이 holder 의 실행 배열 — 공백이 든 경로. */
+const COMMAND = ["/opt/node", "/home/me/term images/ainecto.js"];
 const real = (session: FakeSession): TermSession => session as unknown as TermSession;
 
 function rig() {
@@ -28,7 +30,7 @@ function rig() {
     return found && real(found);
   };
   const pairs: PairDesk = new PairDesk({ sessions: () => sessions.map(real), live, mailTool: (session) => desk.mailTool(session), linked: () => linked,
-    noted: (event) => events.push(event) });
+    command: COMMAND, noted: (event) => events.push(event) });
   const unused = (): never => {
     throw new Error("not used here");
   };
@@ -136,7 +138,7 @@ describe("세션 연결 — 누구와 이을 수 있나", () => {
     expect(first.created).toBe(true);
     expect(r.pairs.pair(y.instance, x.instance)).toEqual({ pairId: first.pairId, created: false });
     r.pairs.pair(x.instance, z.instance);
-    expect(r.pairs.peers(real(x))).toEqual({ peerRules: PEER_RULES, peers: [{ address: y.instance, name: "y", label: "TESTER", tool: "claude", ready: true },
+    expect(r.pairs.peers(real(x))).toEqual({ peerRules: peerRules(), peers: [{ address: y.instance, name: "y", label: "TESTER", tool: "claude", ready: true },
       { address: z.instance, name: "z", tool: "agy", ready: true }] });
     expect(r.pairs.unpair(y.instance, x.instance)).toBe(true);
     expect(r.pairs.unpair(y.instance, x.instance)).toBe(false);
@@ -155,10 +157,10 @@ describe("세션 연결 — 묻고 답하기", () => {
     expect([a.pasted.length, b.pasted.length, a.enters, b.enters]).toEqual([1, 1, 1, 1]);
     const { mail } = await r.take(a) as unknown as { mail: { fromName: string; from: string; link: string; receipt: string; data: { body: string } } };
     expect(mail).toMatchObject({ kind: "report", source: "holder", link: "paired", from: b.instance, fromName: "TESTER", trusted: false });
-    expect(mail.data.body).toContain(PEER_RULES);
+    expect(mail.data.body).toContain(peerRules());
     expect(mail.data.body).toContain(b.instance);
     expect(await r.flow(a, { kind: "ack", receipt: mail.receipt })).toMatchObject({ status: "acked", remaining: 0 });
-    expect(await r.flow(a, { kind: "status" })).toMatchObject({ peers: [{ address: b.instance, label: "TESTER" }], peerRules: PEER_RULES });
+    expect(await r.flow(a, { kind: "status" })).toMatchObject({ peers: [{ address: b.instance, label: "TESTER" }], peerRules: peerRules() });
     await settle();
     expect(a.pasted.length).toBe(1);
   });
@@ -197,7 +199,7 @@ describe("세션 연결 — 묻고 답하기", () => {
     await connected(r, a, b);
     await r.ask(a, b, 1);
     await settle();
-    expect(PEER_RULES).toContain(PEER_DUTY);
+    expect(peerRules()).toContain(PEER_DUTY);
     expect(b.mailbox.check()).toMatchObject({ next: expect.stringContaining(PEER_DUTY) });
     const [input, output] = [new PassThrough(), new PassThrough()];
     const listed = new Promise<string>((resolve) => output.once("data", (chunk: Buffer) => resolve(chunk.toString("utf8"))));
@@ -218,7 +220,13 @@ describe("세션 연결 — 묻고 답하기", () => {
     g.end();
     await settle();
     expect(g.pasted).toEqual([expect.stringMatching(/^\[Mail\] 1 messages \(notice \S+\)\. Run ainecto term mail check$/)]);
-    const question = g.mailbox.check() as { mailId: string };
+    const question = g.mailbox.check() as { mailId: string; next: string };
+    // 답하는 명령은 PATH 의 ainecto 가 아니라 이 holder 와 같은 판이다 — 규칙에도 같은 명령이 있고, 도구가 있는 상대의 글은 그대로다.
+    const cli = "/opt/node '/home/me/term images/ainecto.js' term mail";
+    expect(question.next).toMatch(new RegExp(`Send it with: ${cli} send --peer --to ${a.instance} --seq 1 --type report --reply-to ${question.mailId} --stdin$`));
+    const { peerRules: rules } = await r.status(g) as { peerRules: string };
+    for (const part of [" check and", " send --peer --to <address> --seq <next> --type question --stdin", " ack <receipt>"]) expect(rules).toContain(`${cli}${part}`);
+    expect(await r.status(a)).toMatchObject({ peerRules: peerRules() });
     expect(() => r.pairs.assertPlain(real(g), { to: a.instance, type: "question" })).toThrowError(expect.objectContaining({ code: "TERM_BAD_REQUEST", message: expect.stringContaining("--peer") }));
     r.pairs.assertPlain(real(g), { to: a.instance, type: "report" });
     r.pairs.send(real(g), { to: a.instance, seq: 1, type: "report", replyTo: question.mailId, body: "됐어" });
