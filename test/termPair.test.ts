@@ -43,7 +43,7 @@ function rig() {
     return await desk.flow(action, context) as Record<string, never>;
   };
   return {
-    pairs, events, flow,
+    pairs, desk, events, flow,
     link: (on: boolean) => {
       linked = on;
       wake.all();
@@ -183,7 +183,7 @@ describe("세션 연결 — 묻고 답하기", () => {
     expect([a.pasted.length, b.pasted.length]).toEqual([5, 5]);
   });
 
-  it("agy — 도구 없이 check 로 읽고 일반 보내기로 답한다 · 쉬는 때에만 안내", async () => {
+  it("agy — 도구 없이 check 로 읽고 답한다 · 쉬는 때에만 안내 · 이어진 상대에게 일반 우편으로 물으면 연결 우편으로 보내라고 거절한다", async () => {
     const r = rig();
     const [a, g] = [await r.open("a"), await r.open("g", { mail: { cli: true }, tool: "agy" })];
     await connected(r, a, g);
@@ -195,10 +195,9 @@ describe("세션 연결 — 묻고 답하기", () => {
     await settle();
     expect(g.pasted).toEqual([expect.stringMatching(/^\[Mail\] 1 messages \(notice \S+\)\. Run ainecto term mail check$/)]);
     const question = g.mailbox.check() as { mailId: string };
-    const reply = { to: a.instance, seq: 1, type: "report" as const, replyTo: question.mailId, body: "됐어" };
-    expect(r.pairs.carries(real(g), reply)).toBe(true);
-    expect(r.pairs.carries(real(g), { to: a.instance, type: "report" })).toBe(false);
-    r.pairs.send(real(g), reply);
+    expect(() => r.pairs.assertPlain(real(g), { to: a.instance, type: "question" })).toThrowError(expect.objectContaining({ code: "TERM_BAD_REQUEST", message: expect.stringContaining("--peer") }));
+    r.pairs.assertPlain(real(g), { to: a.instance, type: "report" });
+    r.pairs.send(real(g), { to: a.instance, seq: 1, type: "report", replyTo: question.mailId, body: "됐어" });
     await settle();
     expect(g.mailbox.status().pending).toBe(0);
     expect(a.pasted.length).toBe(1);
@@ -295,6 +294,64 @@ describe("세션 연결 — 해제와 끝남", () => {
     expect([a.pasted.length, c.pasted.length]).toEqual([1, 0]);
     expect(await r.take(a)).toMatchObject({ mail: { kind: "report", fromName: "b" } });
     expect(c.mailbox.status().pending).toBe(1);
+  });
+});
+
+const next = (session: FakeSession): number => session.mailbox.status().nextSeq;
+
+describe("세션 연결 — 끊긴 연결의 질문과 안내", () => {
+  /** 그 질문에 아무 길로도 답할 수 없다 — 저장 0 · 번호 그대로 · 질문은 남아 답 없이 처리할 수 있다. */
+  async function unanswerable(r: Rig, from: FakeSession, to: FakeSession, question: string, code: string): Promise<void> {
+    const [seq, pending] = [next(from), to.mailbox.status().pending];
+    await expect(r.answer(from, to, seq, question)).rejects.toMatchObject({ code });
+    expect(() => from.mailbox.send(to.mailbox, { to: to.instance, seq, type: "report", replyTo: question, body: "일반 우편으로" }))
+      .toThrowError(expect.objectContaining({ code: "TERM_MAIL_GONE" }));
+    expect([next(from), to.mailbox.status().pending]).toEqual([seq, pending]);
+  }
+
+  it("해제한 뒤에도, 같은 두 세션을 다시 이은 뒤에도 옛 질문의 답은 들어가지 않는다 — 화면에 «맞지 않는 답»으로 남지도 않는다", async () => {
+    const r = rig();
+    const [a, b] = [await r.open("a"), await r.open("b")];
+    await connected(r, a, b);
+    const old = await r.ask(a, b, 1);
+    await settle();
+    const { mail } = await r.take(b) as unknown as { mail: { receipt: string } };
+    r.pairs.unpair(a.instance, b.instance);
+    await unanswerable(r, b, a, old.mailId, "TERM_MAIL_NO_RECIPIENT");
+    await connected(r, a, b);
+    await unanswerable(r, b, a, old.mailId, "TERM_MAIL_GONE");
+    expect(r.pairs.list()[0]).not.toHaveProperty("note");
+    expect(b.mailbox.ack(mail.receipt)).toMatchObject({ status: "acked", remaining: 0 });
+    // 새 연결의 질문과 답은 그대로 된다.
+    const fresh = await r.ask(a, b, 2);
+    expect(await r.answer(b, a, 1, fresh.mailId)).toMatchObject({ status: "stored" });
+  });
+
+  it("잇기 전의 일반 질문은 연결의 답으로 닫히지 않고, 이은 뒤의 질문은 일반 우편으로 닫히지 않는다", async () => {
+    const r = rig();
+    const [a, b] = [await r.open("a"), await r.open("b")];
+    const plain = a.mailbox.send(b.mailbox, { to: b.instance, seq: 1, type: "question", body: "일반 질문" });
+    r.pairs.pair(a.instance, b.instance);
+    await expect(r.answer(b, a, 1, plain.mailId)).rejects.toMatchObject({ code: "TERM_MAIL_GONE" });
+    expect(b.mailbox.send(a.mailbox, { to: a.instance, seq: 1, type: "report", replyTo: plain.mailId, body: "일반 답" }), "기존 일반 우편은 그대로").toMatchObject({ status: "stored" });
+    const asked = await r.ask(a, b, 2);
+    expect(() => b.mailbox.send(a.mailbox, { to: a.instance, seq: 2, type: "report", replyTo: asked.mailId, body: "일반 답" }))
+      .toThrowError(expect.objectContaining({ code: "TERM_BAD_REQUEST", message: expect.stringContaining("--peer") }));
+    expect(await r.answer(b, a, 2, asked.mailId)).toMatchObject({ status: "stored" });
+  });
+
+  it("이미 저장된 답을 같은 번호로 다시 보내면 — 해제했거나 다시 이었어도 처음 영수증이다", async () => {
+    const r = rig();
+    const [a, b] = [await r.open("a"), await r.open("b")];
+    await connected(r, a, b);
+    const asked = await r.ask(a, b, 1);
+    const stored = await r.answer(b, a, 1, asked.mailId);
+    const pending = a.mailbox.status().pending;
+    r.pairs.unpair(a.instance, b.instance);
+    expect(await r.answer(b, a, 1, asked.mailId)).toEqual(stored);
+    r.pairs.pair(a.instance, b.instance);
+    expect(await r.answer(b, a, 1, asked.mailId)).toEqual(stored);
+    expect(a.mailbox.status().pending, "연결 알림 한 건만 늘었다").toBe(pending + 1);
   });
 });
 

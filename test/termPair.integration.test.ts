@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { agentFile, call, firstArgs, inside, LONG, mode, noticed, ok, pastes, personCli, runs, sleep, tool, typed, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
+import { agentFile, call, firstArgs, inside, LONG, mode, noticed, ok, pastes, personCli, runs, runsCli, sleep, tool, typed, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
 
 /**
  * 두 세션 연결 — 진짜 CLI·바깥·holder·PTY 와 가짜 도구 셋(claude·codex·agy 자리). 판정표는 termPair.test.ts, 실제 모델의 왕복은 docs/term-mail-wake-field-results.md 의 몫이다.
@@ -30,8 +30,8 @@ async function link(a: string, b: string): Promise<string> {
   return made.data.pairId as string;
 }
 /** 연결 알림을 읽고 확인한다. */
-async function greeted(session: string): Promise<any> {
-  const { mail } = await tool(session, { action: "take", noticeId: await noticed(session) }, true);
+async function greeted(session: string, nth = 1): Promise<any> {
+  const { mail } = await tool(session, { action: "take", noticeId: await noticed(session, nth) }, true);
   expect(await tool(session, { action: "ack", receipt: mail.receipt }, true)).toMatchObject({ status: "acked", remaining: 0 });
   return mail;
 }
@@ -83,14 +83,16 @@ describe.runIf(VERIFIED)("두 세션 연결 — 진짜 PTY", () => {
     await noticed("gem", 2);
     const read = await runs("gem", { op: "mail-check" }) as { data: any };
     expect(read.data).toMatchObject({ mailId: asked.mailId, fromName: "dev", data: { body: "표지-질문" } });
-    expect(await runs("gem", { op: "mail-send", to: dev, seq: 1, type: "report", replyTo: asked.mailId, body: "근거" })).toMatchObject({ ok: true, data: { status: "stored" } });
+    expect(await runsCli("gem", ["term", "mail", "send", "--peer", "--to", dev, "--seq", "1", "--type", "report", "--reply-to", asked.mailId, "--stdin"], "근거"))
+      .toMatchObject({ ok: true, data: { status: "stored" } });
     const { mail } = await tool("dev", { action: "take", noticeId: await noticed("dev", 2) }, true);
     expect(mail).toMatchObject({ replyTo: asked.mailId, fromName: "gem" });
     await tool("dev", { action: "ack", receipt: mail.receipt }, true);
 
     // 붙이는 순간 묻는 창이 떠 Enter 가 미뤄진 사이에 끊는다.
     mode("dev", "ask");
-    expect(await runs("gem", { op: "mail-send", to: dev, seq: 2, type: "question", body: "표지-늦음" })).toMatchObject({ ok: true });
+    expect(await runs("gem", { op: "mail-send", to: dev, seq: 2, type: "question", body: "표지-늦음" }), "일반 우편으로는 묻지 않는다").toMatchObject({ ok: false, code: "TERM_BAD_REQUEST" });
+    expect(await runsCli("gem", ["term", "mail", "send", "--peer", "--to", dev, "--seq", "2", "--type", "question", "--stdin"], "표지-늦음")).toMatchObject({ ok: true });
     await until(() => pastes("dev").filter((paste) => paste.includes("[Mail]")).length === 3, "third notice pasted");
     expect(pair("unpair", "gem", "dev")).toMatchObject({ ok: true, data: { unpaired: true } });
     mode("dev", "");
@@ -101,6 +103,47 @@ describe.runIf(VERIFIED)("두 세션 연결 — 진짜 PTY", () => {
     expect(left).toMatchObject({ ok: true, data: { pending: 0 } });
     expect(await tool("dev", { action: "status" }, true)).toMatchObject({ pending: 1 });
   }, LONG * 2);
+
+  it("agy — 읽은 뒤 해제되면 어떤 명령으로도 답이 들어가지 않는다 · 다시 이어도 옛 질문에는 답할 수 없다 · 되묻는 글은 답으로 바뀌지 않는다", async () => {
+    const dev = await open("dev", "claude", "--continue");
+    const gem = await open("gem", "agy", "--continue");
+    await link("dev", "gem");
+    await greeted("dev");
+    await noticed("gem");
+    const hello = await runsCli("gem", ["term", "mail", "check"]);
+    await runsCli("gem", ["term", "mail", "ack", hello.data.receipt]);
+    const pending = async (): Promise<number> => (await tool("dev", { action: "status" }, true)).pending;
+
+    const first = await tool("dev", { action: "send", to: gem, seq: 1, type: "question", body: "표지-첫째" }, true);
+    await noticed("gem", 2);
+    expect(await runsCli("gem", ["term", "mail", "check"])).toMatchObject({ data: { mailId: first.mailId } });
+    const send = (type: string, ...rest: string[]): Promise<any> => runsCli("gem", ["term", "mail", "send", "--to", dev, "--seq", "1", "--type", type, ...rest, "--stdin"], "근거");
+    // 되묻는 글에 원 질문을 달았다 — 답이 아니다. 질문은 그대로 남는다.
+    for (const how of [[], ["--peer"]]) expect(await send("question", "--reply-to", first.mailId, ...how), how.join()).toMatchObject({ ok: false });
+    expect(await runsCli("gem", ["term", "mail", "status"])).toMatchObject({ data: { pending: 1, nextSeq: 1 } });
+
+    expect(pair("unpair", "gem", "dev")).toMatchObject({ ok: true, data: { unpaired: true } });
+    expect(await send("report", "--reply-to", first.mailId)).toMatchObject({ ok: false, error: { code: "TERM_MAIL_GONE" } });
+    expect(await send("report", "--reply-to", first.mailId, "--peer")).toMatchObject({ ok: false, error: { code: "TERM_MAIL_NO_RECIPIENT" } });
+    expect(await send("question", "--peer")).toMatchObject({ ok: false, error: { code: "TERM_MAIL_NO_RECIPIENT" } });
+    expect(await pending()).toBe(0);
+
+    await link("dev", "gem");
+    await greeted("dev", 2);
+    expect(await send("report", "--reply-to", first.mailId, "--peer")).toMatchObject({ ok: false, error: { code: "TERM_MAIL_GONE" } });
+    expect(await pending()).toBe(0);
+    // 새 연결의 질문에는 답한다 — 끊긴 연결의 옛 질문보다 먼저 읽힌다.
+    await noticed("gem", 3);
+    const again = await runsCli("gem", ["term", "mail", "check"]);
+    expect(again.data).toMatchObject({ link: "paired" });
+    await runsCli("gem", ["term", "mail", "ack", again.data.receipt]);
+    const second = await tool("dev", { action: "send", to: gem, seq: 2, type: "question", body: "표지-둘째" }, true);
+    await noticed("gem", 4);
+    expect(await runsCli("gem", ["term", "mail", "check"])).toMatchObject({ data: { mailId: second.mailId } });
+    expect(await send("report", "--reply-to", second.mailId, "--peer")).toMatchObject({ ok: true, data: { status: "stored" } });
+    const { mail } = await tool("dev", { action: "take", noticeId: await noticed("dev", 3) }, true);
+    expect(mail).toMatchObject({ kind: "report", replyTo: second.mailId, fromName: "gem" });
+  }, LONG * 3);
 
   it("상대가 끝나도 이미 온 답은 받는다 · 모르는 낱말이 든 명령과 셸은 이을 수 없고 까닭을 말한다", async () => {
     const dev = await open("dev", "claude", "--continue");

@@ -104,7 +104,7 @@ describe("term new — 일반·표준 총괄·작업자 분기", () => {
 
 describe("term mail — 동작별 허용 옵션", () => {
   const MAIL_FLAGS = { to: "string", seq: "count", type: "string", "reply-to": "string", stdin: "boolean", "needs-user": "boolean", attempt: "string",
-    outcome: "string", decisions: "boolean", owner: "string", dismiss: "boolean", decision: "string", task: "string", version: "count", interrupt: "boolean" } as const;
+    outcome: "string", decisions: "boolean", owner: "string", dismiss: "boolean", decision: "string", task: "string", version: "count", interrupt: "boolean", peer: "boolean" } as const;
   const mail = (argv: string[]) => parseMailCommand(splitArgs(argv, MAIL_FLAGS));
 
   it("04 그대로 — status·check·ack·send report|question", () => {
@@ -129,12 +129,18 @@ describe("term mail — 동작별 허용 옵션", () => {
       .toEqual({ op: "mail-flow", to: M, seq: 6, type: "question", attemptId: A });
   });
 
-  it("두 세션 연결 — pair·unpair 는 두 이름, pairs 는 인자 없음 · 연결한 상대에게 «사람의 판단이 필요하다»고 답하기", () => {
+  it("두 세션 연결 — pair·unpair 는 두 이름, pairs 는 인자 없음 · 연결한 상대에게 보내는 글은 --peer 로 밝힌다", () => {
     expect(mail(["pair", "Claude-Dev", "TESTER"])).toEqual({ op: "mail-pair", action: "pair", sessions: ["Claude-Dev", "TESTER"] });
     expect(mail(["unpair", M, "TESTER"])).toEqual({ op: "mail-pair", action: "unpair", sessions: [M, "TESTER"] });
     expect(mail(["pairs"])).toEqual({ op: "mail-pair", action: "list" });
-    expect(mail(["send", "--to", M, "--seq", "1", "--type", "report", "--reply-to", A, "--needs-user", "--stdin"])).toEqual({ op: "mail-peer", to: M, seq: 1, replyTo: A });
-    for (const wrong of [["pair", "a"], ["pair", "a", "b", "c"], ["pairs", "a"], ["pair", "a", "b", "--stdin"], ["send", "--to", M, "--seq", "1", "--type", "report", "--needs-user", "--stdin"]]) {
+    const send = ["send", "--to", M, "--seq", "1", "--stdin"];
+    expect(mail([...send, "--peer", "--type", "question"])).toEqual({ op: "mail-peer", to: M, seq: 1, type: "question" });
+    expect(mail([...send, "--peer", "--type", "report", "--reply-to", A, "--needs-user"])).toEqual({ op: "mail-peer", to: M, seq: 1, type: "report", replyTo: A, needsUser: true });
+    // 종류와 답할 질문은 적은 그대로 넘긴다 — 짐작해 바꾸지 않고 우편 도구와 같은 파서가 거절한다.
+    expect(mail([...send, "--peer", "--type", "question", "--reply-to", A])).toEqual({ op: "mail-peer", to: M, seq: 1, type: "question", replyTo: A });
+    for (const wrong of [["pair", "a"], ["pair", "a", "b", "c"], ["pairs", "a"], ["pair", "a", "b", "--stdin"], [...send, "--type", "report", "--needs-user"],
+      [...send, "--type", "report", "--reply-to", A, "--needs-user"], [...send, "--peer"], [...send, "--peer", "--type", "report", "--attempt", A],
+      [...send, "--peer", "--type", "report", "--interrupt"]]) {
       expect(() => mail(wrong), wrong.join(" ")).toThrowError(expect.objectContaining({ code: "TERM_USAGE" }));
     }
   });

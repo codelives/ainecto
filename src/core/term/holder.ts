@@ -781,16 +781,11 @@ class Holder {
       }
       case "mail-send": {
         const session = await this.mailCaller(request.caller);
-        // 연결한 상대에게 가는 질문과 그 답은 상대를 깨운다 — 우편 도구가 없는 세션(agy)도 이 명령으로 묻고 답한다.
-        if (this.pairs.carries(session, request)) {
-          const { to, seq, body, replyTo } = request;
-          return { data: this.pairs.send(session, replyTo === undefined ? { to, seq, body, type: "question" } : { to, seq, body, type: "report", replyTo }) };
-        }
         // ★둘 다 일반이거나 같은 소유자일 때만 받는 세션이 있다 — 한쪽만 묶였거나 소유자가 다르면 «받을 세션 없음»(번호 소모·저장 0 · 05a).
         const recipient = [...this.sessions.values()].find((candidate) => candidate.instance === request.to
           && (candidate.owner === undefined ? session.owner === undefined : session.owner !== undefined && sameOwner(candidate.owner, session.owner)));
         return { data: session.mailbox.send(recipient?.mailbox, { to: request.to, seq: request.seq, type: request.type, body: request.body,
-          ...(request.replyTo !== undefined ? { replyTo: request.replyTo } : {}) }) };
+          ...(request.replyTo !== undefined ? { replyTo: request.replyTo } : {}) }, () => this.pairs.assertPlain(session, request)) };
       }
       case "mail-check":
         return { data: (await this.mailCaller(request.caller)).mailbox.check() };

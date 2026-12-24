@@ -25,7 +25,7 @@ import type { WorkerStop } from "./workerStops";
  *         본문·수령표는 take 가 제출된 묶음에서 한 건씩 준다(수령 기록). check 가 먼저 본 건은 수동으로 넘긴다. 보류 결과의 수령은 승격 뒤에도 같은 표로 잇는다.
  *         수신함에 넣는 곳은 deliver 한 곳이다. 시도 상태는 holder(workerAttempt)가 갖고, 여기는 guard·results 로만 묻는다.
  *   세션 연결(원본은 pairDesk.ts): 사람이 이은 두 세션 사이의 글은 pairId 를 달고 자동 안내된다. 질문은 답을 저장하는
- *         순간 닫힌다(답 없이는 ack 하지 못한다). 연결이 끝나면 표시만 떼어 일반 우편으로 남긴다(unlink).
+ *         순간 닫힌다(답 없이는 ack 하지 못한다). 답은 그 질문이 온 연결이 살아 있는 동안에만 받는다. 연결이 끝나면 표시만 떼어 일반 우편으로 남긴다(unlink).
  *   웹 알림(06): 알림마다 받을 때의 PC 연결 주체(owner)를 붙인다. 연결이 다른 주체로 바뀐 동안은 막힌다(relink) — 이미 붙인 안내로도 못 읽고 세지도 않는다.
  */
 export type MailType = "report" | "question";
@@ -45,8 +45,8 @@ export interface Letter {
   attempt?: { taskId: string; attemptId: string };
   /** 끼어들기로 보냈다 — 재전송 판정에만 쓴다(같은 번호로 이 칸만 바꾸면 다른 글). 실제로 끼어드는 것은 MailWake. */
   interrupt?: true;
-  /** 사람이 이은 상대에게(pairDesk) — 연결 번호와 받는 쪽에 보일 보낸 세션의 이름. asksUser = 사람의 판단이 필요하다는 표시(화면용). */
-  pair?: { pairId: string; fromName: string; asksUser?: true };
+  /** 사람이 이은 상대에게(pairDesk) — 연결 번호(지금 이어져 있지 않으면 없음)와 받는 쪽에 보일 보낸 세션의 이름. asksUser = 사람의 판단이 필요하다는 표시(화면용). */
+  pair?: { pairId?: string; fromName: string; asksUser?: true };
 }
 
 /** 작업자의 사람 결정 질문(07) — 시도 메타데이터는 holder 가 찾은 값. */
@@ -312,6 +312,9 @@ const unsent = (state: NoticeState): boolean => state === "claimed" || state ===
 /** 읽을 수 있는 미확인 — 다른 주체의 웹 알림은 없는 것과 같다. */
 const waiting = (mail: Mail): boolean => mail.unread && !mail.blocked;
 
+/** 이미 끊긴 연결의 글인가 — 이름(fromName)은 연결 우편에만 있고, 연결이 끝나면 번호만 뗀다({@link Mailbox.unlink}). */
+const cutOff = (mail: Mail): boolean => mail.fromName !== undefined && mail.pairId === undefined;
+
 /** 웹의 넣기·버리기가 다루는 미확인 — 연결한 상대의 글은 뺀다: 본문만 넣거나 버리면 물은 쪽이 끝없이 기다린다. */
 const byHand = (mail: Mail): boolean => waiting(mail) && mail.pairId === undefined;
 
@@ -332,6 +335,10 @@ const NOTICE_UNCONFIRMED = "A mail notice for this worker was typed and Enter wa
 /** 연결한 상대의 질문 곁에 늘 싣는다 — 연결 알림을 잊었거나(대화 압축) 규칙을 조심스럽게 읽은 앱이 «답해도 되나»를 사용자에게 되묻고 멈춘다(실물 12-24 Codex 0.178.0). */
 const ANSWER_PEER = "The user connected this session with the sender, so do not ask whether to answer. Do it now within what this session may already do, and send a report to the sender with "
   + "this mailId as the reply target. If you may not or could not do it, say so in that report.";
+
+/** 연결한 상대에게 일반 우편으로 묻거나 답하려 했다 — 그러면 상대가 깨지 않고 질문도 닫히지 않는다. */
+export const usePeerMail = (to: string): TermError => new TermError("TERM_BAD_REQUEST", `The user connected this session with ${to}. Send this with --peer `
+  + "(ainecto term mail send --peer) so that it is announced there; nothing was stored.");
 
 /** 보고 없는 종료의 고정 안내(holder 출처 report). */
 const MISSING_RESULT = "The worker ended before sending a result. Exit does not prove success; treat the task as unconfirmed and check its records.";
@@ -379,11 +386,17 @@ export class Mailbox {
     const data = letter.type === "done" ? parseResultBody(letter.body) : undefined;
     const fingerprint = createHash("sha256").update(JSON.stringify([letter.to, letter.type, "replyTo" in letter ? letter.replyTo ?? null : null,
       "needsUser" in letter ? true : null, "attemptId" in letter ? letter.attemptId : "attempt" in letter ? letter.attempt?.attemptId ?? null : null, letter.type === "done" ? letter.outcome : null, "interrupt" in letter,
-      "pair" in letter ? [letter.pair?.pairId, letter.pair?.asksUser === true] : null,
+      // 연결 번호는 넣지 않는다 — 이미 저장한 글의 재전송은 그 뒤 끊었거나 다시 이었어도 처음 영수증이다.
+      "pair" in letter ? [letter.pair?.asksUser === true] : null,
       data ? [data.result, data.evidence] : letter.body])).digest("hex");
     const earlier = this.admit(letter.seq, fingerprint);
     if (earlier) return earlier;
     if (letter.to === this.address) throw new TermError("TERM_MAIL_SELF", "You cannot send mail to your own session.");
+    const peer = "pair" in letter ? letter.pair : undefined;
+    if (peer && peer.pairId === undefined) {
+      throw new TermError("TERM_MAIL_NO_RECIPIENT", `You are not connected with ${letter.to}; nothing was stored. Only the user connects sessions. If they disconnected you, `
+        + "do not send this another way.");
+    }
     if (!recipient || recipient.closed) {
       throw new TermError("TERM_MAIL_NO_RECIPIENT", `No running session in this term holder has the address ${letter.to}; nothing was stored.`);
     }
@@ -396,6 +409,7 @@ export class Mailbox {
           + "and the reply must be a report; nothing was stored.");
       }
       if (letter.attempt) checkAttemptReply(question, letter.attempt.attemptId);
+      else checkPeerReply(question, peer?.pairId);
     }
     const notice = letter.type === "done" ? recipient.nextNotice() : undefined;
     if (!notice && recipient.items.length >= MAILBOX_MAX_ITEMS) {
@@ -412,12 +426,12 @@ export class Mailbox {
       const mailId = recipient.deliver("needsUser" in letter
         ? { kind: "question", from: this.address, body: letter.body, needsUser: true, decision: "open", taskId: letter.taskId, attemptId: letter.attemptId }
         : { kind: letter.type, from: this.address, body: letter.body, ...(letter.replyTo !== undefined ? { replyTo: letter.replyTo } : {}), ...letter.attempt,
-          ...(letter.pair ? { pairId: letter.pair.pairId, fromName: letter.pair.fromName, ...(letter.pair.asksUser ? { needsUser: true as const } : {}) } : {}) });
+          ...(peer?.pairId !== undefined ? { pairId: peer.pairId, fromName: peer.fromName, ...(peer.asksUser ? { needsUser: true as const } : {}) } : {}) });
       const attempt = "attempt" in letter ? letter.attempt : undefined;
       receipt = { status: "stored", mailId, to: letter.to, seq: letter.seq, ...(attempt ? { attemptId: attempt.attemptId } : {}) };
       const question = "replyTo" in letter && letter.replyTo !== undefined ? this.items.find((item) => item.mailId === letter.replyTo) : undefined;
       if (question && attempt) question.answeredBy = mailId;
-      if (question && "pair" in letter && letter.pair) this.answered(question);
+      if (question && peer) this.answered(question);
     }
     this.sent = { seq: letter.seq, fingerprint, receipt };
     return receipt;
@@ -903,9 +917,10 @@ export class Mailbox {
     return { status: "dropped", count, remaining: this.unread() };
   }
 
-  /** check 가 보는 맨 앞 미확인 건. */
+  /** check 가 보는 맨 앞 미확인 건 — 끊긴 연결의 글은 맨 뒤다: 안내를 받고 check 로 읽는 앱(agy)이 알린 글보다 옛 질문을 먼저 집지 않게. */
   private peekPending(): Mail | undefined {
-    return this.items.find(waiting);
+    const open = this.items.filter(waiting);
+    return open.find((item) => !cutOff(item)) ?? open[0];
   }
 
   /** 미확인 수(pending·remaining) — 읽은 열린 질문은 세지 않는다. */
@@ -946,6 +961,17 @@ function checkAttemptReply(question: Mail, attemptId: string): void {
   if (question.needsUser) throw refuse("Only the user can answer that question. Ask the user, then pass on their exact words with relay (term mail relay). "
     + "Send what is pending without --reply-to");
   if (question.answeredBy !== undefined) throw refuse(`That question already has the answer ${question.answeredBy}. Send further instructions without --reply-to`);
+}
+
+/**
+ * 연결한 상대의 질문에는 그 질문이 온 연결로만 답한다 — 끊긴 연결의 질문(같은 두 세션을 다시 이었어도)과 잇기 전의 일반 질문은 지금 연결의 답으로 닫히지 않는다.
+ * pairId = 이 답이 가는 연결(일반 우편이면 없음).
+ */
+function checkPeerReply(question: Mail, pairId: string | undefined): void {
+  if (question.pairId === pairId && !cutOff(question)) return;
+  if (question.pairId !== undefined && pairId === undefined) throw usePeerMail(question.from);
+  throw new TermError("TERM_MAIL_GONE", "That question did not come through your current connection: it was sent before you were connected, or the user ended the connection it came through. "
+    + "Nothing was stored; read it if you need it, then ack it.");
 }
 
 /** 일반 글·질문·사람 답의 글 검사(04) — 비었거나 MAIL_MAX_BYTES 를 넘으면 던진다. */

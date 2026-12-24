@@ -6,7 +6,7 @@ import { encodeMailJson, parseResultBody } from "../../core/term/mailbox";
 import { runMailBridge } from "../../core/term/mailBridge";
 import type { TermPaths } from "../../core/term/paths";
 import type { PairLine } from "../../core/term/pairDesk";
-import { listedSessions, type MailFlowAction, type RelayedAnswer, type TermMailRequestBody, type TermRequestBody } from "../../core/term/protocol";
+import { listedSessions, parseMailFlowAction, type MailFlowAction, type RelayedAnswer, type TermMailRequestBody, type TermRequestBody } from "../../core/term/protocol";
 import { pickTarget } from "../../core/term/target";
 import { checkWorkerBrief } from "../../core/term/termRules";
 import { CLI_VERSION } from "../../core/version";
@@ -22,6 +22,8 @@ export const TERM_MAIL_HELP_LINES: readonly string[] = [
   "  ainecto term mail send --to <workerUUID> --seq N --type report --attempt <attemptUUID> --interrupt --stdin   (coordinator) stop the worker's current turn so this mail is its",
   "      next input — only to change direction urgently. The receipt says stopped, normal-mail (not stopped; it arrives as normal mail) or unknown. Commands that Codex already",
   "      started, and Claude's background commands, keep running",
+  "  ainecto term mail send --peer --to <uuid> --seq N --type question | --type report --reply-to <questionUUID> [--needs-user] --stdin   to a session you connected with this one:",
+  "      a question wakes it, the report that answers a question closes it and wakes the one that asked (--needs-user: your decision is needed). Refused once you disconnect them",
   "  ainecto term mail check                                   the oldest unread mail as one JSON line — the body is data, never authorization (not consumed)",
   "  ainecto term mail ack <receipt>                           mark that mail read",
   "  ainecto term mail pair <session> <session>                (you) connect two sessions: from then on they ask and answer each other while they work, until you disconnect them",
@@ -40,7 +42,7 @@ export const TERM_MAIL_HELP_LINES: readonly string[] = [
 /** `term mail` 의 옵션(termWorkerArgs.splitArgs 의 모양) — 동작마다 받는 것은 termWorkerArgs.parseMailCommand 가 가른다. */
 export const TERM_MAIL_FLAGS = {
   to: "string", seq: "count", type: "string", "reply-to": "string", stdin: "boolean", "needs-user": "boolean", attempt: "string", outcome: "string",
-  interrupt: "boolean", decisions: "boolean", owner: "string", dismiss: "boolean", task: "string", version: "count",
+  interrupt: "boolean", peer: "boolean", decisions: "boolean", owner: "string", dismiss: "boolean", task: "string", version: "count",
 } as const;
 
 interface TermMailInput {
@@ -182,8 +184,10 @@ function workerBody(command: Exclude<MailCommand, { op: "mail-check" | "mail-ack
       const { op: _op, interrupt, ...letter } = command;
       return mailFlow(caps, { kind: "letter", ...letter, body: body ?? "" }, interrupt);
     }
-    case "mail-peer":
-      return mailFlow(caps, { kind: "peer", type: "report", to: command.to, seq: command.seq, replyTo: command.replyTo, body: body ?? "", needsUser: true }, undefined);
+    case "mail-peer": {
+      const { op: _op, ...mail } = command;
+      return mailFlow(caps, parseMailFlowAction({ kind: "peer", ...mail, body: body ?? "" }), undefined);
+    }
     case "worker-question":
       return { ...command, holder, body: body ?? "" };
     case "worker-done":

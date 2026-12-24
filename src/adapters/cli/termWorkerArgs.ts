@@ -115,7 +115,8 @@ export function permissionNote(tool: TermAgentTool, wanted: string, opened: stri
 
 const MAIL_USAGE = "term mail status [--attempt <attemptUUID> | --decisions] [--owner <coordinatorUUID>] | check | ack <receipt>"
   + " | pair <session> <session> | unpair <session> <session> | pairs"
-  + " | send --to <uuid> --seq N --type report --reply-to <mailId> --needs-user --stdin"
+  + " | send --peer --to <connectedUUID> --seq N --type question --stdin"
+  + " | send --peer --to <connectedUUID> --seq N --type report --reply-to <questionUUID> [--needs-user] --stdin"
   + " | send --to <uuid> --seq N --type report|question [--attempt <attemptUUID>] [--reply-to <mailId>] --stdin"
   + " | send --to <workerUUID> --seq N --type report --attempt <attemptUUID> [--reply-to <mailId>] --interrupt --stdin"
   + " | send --to <coordinatorUUID> --seq N --type question --needs-user --attempt <attemptUUID> --stdin"
@@ -133,8 +134,8 @@ export type MailCommand =
   /** 두 세션 연결 — sessions = 사람이 적은 두 이름이나 UUID(보내기 전에 지금 목록에서 푼다). */
   | { op: "mail-pair"; action: "list" }
   | { op: "mail-pair"; action: "pair" | "unpair"; sessions: [string, string] }
-  /** 연결한 상대에게 «사람의 판단이 필요하다»고 답한다 — 연결이 없으면 holder 가 거절한다. */
-  | { op: "mail-peer"; to: string; seq: number; replyTo: string }
+  /** 사람이 이은 상대에게(--peer) — 연결이 없으면 holder 가 거절한다. 종류·답할 질문의 조합은 우편 도구와 같은 파서가 본다(protocol.parseMailFlowAction). */
+  | { op: "mail-peer"; to: string; seq: number; type: string; replyTo?: string; needsUser?: true }
   | { op: "mail-flow"; to: string; seq: number; type: "report" | "question"; attemptId: string; replyTo?: string; interrupt?: true }
   | { op: "worker-status"; query: WorkerQuery }
   | { op: "worker-question"; to: string; seq: number; attemptId: string }
@@ -175,13 +176,18 @@ export function parseMailCommand(args: ParsedTermArgs): MailCommand {
       only([], 1);
       return { op: "mail-ack", receipt: rest[0]! };
     case "send": {
-      only(["to", "seq", "type", "reply-to", "stdin", "needs-user", "attempt", "outcome", "interrupt"]);
+      only(["to", "seq", "type", "reply-to", "stdin", "needs-user", "attempt", "outcome", "interrupt", "peer"]);
       stdin();
       // 끼어들기는 총괄이 그 시도의 작업자에게 보내는 글(report)에만.
       if (flags.interrupt === true && (flags.type !== "report" || flags.attempt === undefined)) throw usage(MAIL_USAGE);
       const to = uuidFlag("--to", flags.to);
       const number = seq();
       const replyTo = flags["reply-to"];
+      if (flags.peer === true) {
+        if (typeof flags.type !== "string" || flags.attempt !== undefined || flags.outcome !== undefined || flags.interrupt === true) throw usage(MAIL_USAGE);
+        return { op: "mail-peer", to, seq: number, type: flags.type, ...(replyTo !== undefined ? { replyTo: uuidFlag("--reply-to", replyTo) } : {}),
+          ...(flags["needs-user"] === true ? { needsUser: true } : {}) };
+      }
       if (flags.type === "done") {
         if (replyTo !== undefined || flags["needs-user"] === true || (flags.outcome !== "succeeded" && flags.outcome !== "failed")) throw usage(MAIL_USAGE);
         return { op: "worker-done", to, seq: number, attemptId: uuidFlag("--attempt", flags.attempt), outcome: flags.outcome };
@@ -189,9 +195,6 @@ export function parseMailCommand(args: ParsedTermArgs): MailCommand {
       if (flags.type === "question" && flags["needs-user"] === true) {
         if (replyTo !== undefined || flags.outcome !== undefined) throw usage(MAIL_USAGE);
         return { op: "worker-question", to, seq: number, attemptId: uuidFlag("--attempt", flags.attempt) };
-      }
-      if (flags.type === "report" && flags["needs-user"] === true && replyTo !== undefined && flags.attempt === undefined && flags.outcome === undefined && flags.interrupt !== true) {
-        return { op: "mail-peer", to, seq: number, replyTo: uuidFlag("--reply-to", replyTo) };
       }
       if ((flags.type !== "report" && flags.type !== "question") || flags["needs-user"] === true || flags.outcome !== undefined) throw usage(MAIL_USAGE);
       const type: "report" | "question" = flags.type;
