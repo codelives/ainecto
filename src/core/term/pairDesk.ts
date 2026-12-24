@@ -6,6 +6,7 @@ import type { PairNote, PairView } from "./mailView";
 import { sameOwner, type PeerMail } from "./protocol";
 import type { TermSession } from "./session";
 import { TERM_AGENT_TOOLS, type TermAgentTool } from "./termRules";
+import { fullAccessMode, webModeArgs } from "./webLaunch";
 
 /**
  * 두 세션 연결의 원본 — 사람이 이은 두 세션이 평소 대화 중에 서로 묻고 답한다. holder 메모리에만 있다.
@@ -180,7 +181,7 @@ export class PairDesk {
   /** 봉인 화면의 연결 칸 — 이 세션의 준비와, 이어진 상대(pairId 있음)·고를 수 있는 상대. 작업자·셸·우편 준비 없이 연 세션·이을 수 없는 곳이면 undefined. */
   view(session: TermSession): PairView | undefined {
     if (!pairsWork() || session.role === "sub") return undefined;
-    const tool = this.host.mailTool(session);
+    const tool = this.readiness(session);
     if (tool.state === "manual" && tool.reason === "plain") return undefined;
     const connected = this.of(session).map(({ pair, peer }) => {
       const note = this.note(pair, session, peer);
@@ -196,6 +197,18 @@ export class PairDesk {
     })] };
   }
 
+  /**
+   * 이 세션이 연결한 상대와 스스로 묻고 답할 수 있나 — 우편 준비에 더해, 우편을 명령으로 읽는 agy 는 «모두 허용»으로 연 것만. 그 밖에는 명령마다 사람에게 묻거나 샌드박스가 우편
+   * 소켓을 막는다(«자동» — agy 의 기본값). 연 때의 인자만 안다. ★원래 우편의 준비(host.mailTool)는 그대로 둔다 — 사람이 허가를 눌러 쓰는 총괄의 안내까지 끊긴다.
+   */
+  private readiness(session: TermSession): ReturnType<PairHost["mailTool"]> {
+    const tool = this.host.mailTool(session);
+    const { command, launch, mail } = session.spec;
+    const argv = launch ?? command ?? [];
+    const free = !mail || !("cli" in mail) || webModeArgs("agy", fullAccessMode("agy")).every((arg) => argv.includes(arg));
+    return tool.state === "ready" && !free ? { state: "manual", reason: "agy" } : tool;
+  }
+
   private viewed(peer: TermSession): PairView["peers"][number] {
     const { address, ...info } = this.info(peer);
     return { instance: address, ...info };
@@ -204,7 +217,7 @@ export class PairDesk {
   private info(session: TermSession): PeerInfo {
     const tool = TERM_AGENT_TOOLS.find((item) => item === session.spec.command?.[0]) ?? null;
     return { address: session.instance, name: session.name, ...(session.label !== undefined ? { label: session.label } : {}), tool,
-      ready: this.host.mailTool(session).state === "ready" };
+      ready: this.readiness(session).state === "ready" };
   }
 
   private of(session: TermSession): Array<{ pair: Pair; peer: TermSession }> {
@@ -234,7 +247,7 @@ export class PairDesk {
     const mismatch = this.mismatched(a, b);
     if (mismatch !== undefined) return mismatch;
     for (const session of [a, b]) {
-      const tool = this.host.mailTool(session);
+      const tool = this.readiness(session);
       if (tool.state === "starting") return `The mail tool of "${shownName(session)}" has not started yet; answer any question on its screen (such as folder trust), then try again`;
       if (tool.state === "manual") {
         return `"${shownName(session)}" was not opened with mail (${tool.reason}); save it, close it and open the same conversation again as a claude, codex or agy session`;

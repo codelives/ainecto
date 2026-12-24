@@ -72,8 +72,8 @@ describe.runIf(VERIFIED)("두 세션 연결 — 진짜 PTY", () => {
 
   it("agy — 명령으로 읽고 답한다 · 해제하면 붙어 있던 안내에 Enter 를 누르지 않고 글은 일반 우편으로 남는다", async () => {
     const dev = await open("dev", "claude", "--continue");
-    await open("gem", "agy", "--continue");
-    expect(firstArgs("gem")).toEqual(["--no-server", "--continue"]);
+    await open("gem", "agy", "--dangerously-skip-permissions", "--continue");
+    expect(firstArgs("gem")).toEqual(["--no-server", "--dangerously-skip-permissions", "--continue"]);
     await link("dev", "gem");
     await greeted("dev");
     const gem = (await tool("dev", { action: "status" }, true)).peers[0].address as string;
@@ -109,7 +109,7 @@ describe.runIf(VERIFIED)("두 세션 연결 — 진짜 PTY", () => {
 
   it("agy — 읽은 뒤 해제되면 어떤 명령으로도 답이 들어가지 않는다 · 다시 이어도 옛 질문에는 답할 수 없다 · 되묻는 글은 답으로 바뀌지 않는다", async () => {
     const dev = await open("dev", "claude", "--continue");
-    const gem = await open("gem", "agy", "--continue");
+    const gem = await open("gem", "agy", "--dangerously-skip-permissions", "--continue");
     await link("dev", "gem");
     await greeted("dev");
     await noticed("gem");
@@ -217,7 +217,7 @@ describe.runIf(VERIFIED)("두 세션 연결 — 진짜 PTY", () => {
   it("물은 상대를 끝내면 — 그 앱이 늦게 끝나도 그 질문이 다른 상대의 질문을 가리지 않고, 답 없이 확인할 수 있다", async () => {
     const dev = await open("dev", "claude", "--continue");
     await open("other", "claude", "--continue");
-    const gem = await open("gem", "agy", "--continue");
+    const gem = await open("gem", "agy", "--dangerously-skip-permissions", "--continue");
     for (const [index, name] of ["dev", "other"].entries()) {
       await link(name, "gem");
       await noticed("gem", index + 1);
@@ -243,6 +243,22 @@ describe.runIf(VERIFIED)("두 세션 연결 — 진짜 PTY", () => {
     expect(source.match(/this\.sessions\.(?:delete|clear)\(/g)).toEqual(["this.sessions.delete("]);
     expect(source.match(/this\.pairs\.ended\(/g)).toHaveLength(1);
   });
+
+  it("«모두 허용»이 아닌 agy — 우편 준비 없이 연 세션처럼 거절하고 바뀐 것 0 · 같은 대화를 «모두 허용»으로 열면 이어진다", async () => {
+    const dev = await open("dev", "claude", "--continue");
+    for (const [name, args] of [["own", ["--continue"]], ["auto", ["--mode", "auto", "--continue"]], ["edits", ["--mode", "accept-edits"]]] as const) await open(name, "agy", ...args);
+    await open("gem", "agy", "--dangerously-skip-permissions", "--continue");
+    await link("dev", "gem");
+    for (const name of ["own", "auto", "edits"]) {
+      for (const names of [["dev", name], [name, "gem"]]) {
+        expect(pair("pair", ...names), names.join()).toMatchObject({ ok: false, error: { code: "TERM_PAIR_REFUSED", message: expect.stringContaining(`"${name}" was not opened with mail (agy)`) } });
+      }
+    }
+    expect(pair("pairs").data.pairs).toMatchObject([{ sessions: [{ address: dev, ready: true }, { name: "gem", ready: true }] }]);
+    await noticed("gem");
+    await sleep(QUIET_MS);
+    for (const name of ["own", "auto", "edits"]) expect(pastes(name), name).toEqual([]);
+  }, LONG * 2);
 
   it.each(USER_CLIS)("agy 가 `ainecto …` 로 줄여 쳐도 — 사용자의 ainecto 가 %s 일 때, 읽고 답하고 먼저 묻는다 · 나머지 명령은 사용자의 것이 받는다", async (version) => {
     userCli(version);

@@ -87,7 +87,7 @@ describe.runIf(VERIFIED)("웹에서 두 세션 잇기 — 가짜 서버 한 바�
   it("잇기·끊기는 지금 등록된 «사람» 다리가 낸 것만 — 에이전트 연결 · 같은 표를 쥔 다른 프로세스 · 교체된 다리의 표는 거절하고 바뀐 것 0", async () => {
     await ok("term", "new", "keep", "--", "cat");
     const owner = (subject: string) => ({ endpoint: "https://ainecto.test", userId: "user-a", subject, pcId: PC_ID });
-    const open = (name: string) => ({ token: "link", body: { op: "rules-new", name, cwd: rig.home, tool: "agy", env: env(), intent: { kind: "plain", args: ["--continue"] } } });
+    const open = (name: string) => ({ token: "link", body: { op: "rules-new", name, cwd: rig.home, tool: "agy", env: env(), intent: { kind: "plain", args: ["--dangerously-skip-permissions", "--continue"] } } });
     const act = (kind: string, a: string, b: string) => ({ op: "mail-pair", web: true, action: { kind, a, b } });
     /** PC 연결 세션 안의 고정물 — 등록하고 단계를 돌린 뒤 연결을 쥐고 있는다. */
     const bridge = async (run: string, subject: string, steps: object[]): Promise<{ token: string; results: any[] }> => {

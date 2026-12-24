@@ -58,8 +58,10 @@ function rig() {
     },
     /** 세션을 열고(도구가 있으면) 등록까지 한다. */
     open: async (name: string, options: Partial<Pick<FakeSession, "owner" | "label">> & { role?: "main" | "sub" | "plain"; mail?: FakeSession["spec"]["mail"]; tool?: string;
-      project?: string; registered?: false } = {}): Promise<FakeSession> => {
+      args?: string[]; project?: string; registered?: false } = {}): Promise<FakeSession> => {
       const session = new FakeSession(name, options.role ?? "plain", options.mail, options.tool);
+      // agy 는 따로 적지 않으면 «모두 허용» — 그래야 이을 수 있다.
+      session.spec.command.push(...(options.args ?? (options.tool === "agy" ? ["--dangerously-skip-permissions"] : [])));
       session.owner = options.owner;
       session.label = options.label;
       if (options.project !== undefined) session.spec.project = options.project;
@@ -127,6 +129,26 @@ describe("세션 연결 — 누구와 이을 수 있나", () => {
     expect(a.mailbox.status().pending).toBe(0);
     // 고를 상대에는 아직 준비되지 않은 도구 세션만 까닭(ready)과 함께 보인다 — 셸·작업자·남의 세션은 없다.
     expect(r.pairs.view(real(a))).toEqual({ tool: "ready", peers: [{ instance: others[5]!.instance, name: "starting", tool: "claude", ready: false }] });
+  });
+
+  it("명령을 스스로 못 돌리는 agy 는 준비된 것이 아니다 — «모두 허용»으로 연 것만 이어진다 · 상대 목록과 제 화면도 같은 판정 · 원래 우편의 안내는 그대로", async () => {
+    const r = rig();
+    const a = await r.open("a", { owner: OWNER });
+    const agy = async (name: string, ...args: string[]) => await r.open(name, { owner: OWNER, role: "main", mail: { cli: true }, tool: "agy", args });
+    const low = [await agy("own"), await agy("auto", "--mode", "auto"), await agy("edits", "--mode", "accept-edits", "--continue"), await agy("plan", "--mode", "plan")];
+    const free = await agy("free", "--dangerously-skip-permissions", "--continue");
+    expect(r.pairs.view(real(a))!.peers.map(({ name, ready }) => [name, ready])).toEqual([["own", false], ["auto", false], ["edits", false], ["plan", false], ["free", true]]);
+    for (const session of low) {
+      const refused = expect.objectContaining({ code: "TERM_PAIR_REFUSED", message: expect.stringContaining(`"${session.name}" was not opened with mail (agy)`) });
+      for (const [x, y] of [[a, session], [session, free]] as const) expect(() => r.pairs.pair(x.instance, y.instance), session.name).toThrowError(refused);
+      const own = r.pairs.view(real(session));
+      expect(own).toMatchObject({ tool: "manual", reason: "agy" });
+      expect(readMailPair({ mailPair: JSON.parse(JSON.stringify(own)) }), "지금 배포된 웹도 읽는 모양").toEqual(own);
+      // 사람이 허가를 눌러 쓰는 총괄의 안내는 끊지 않는다.
+      expect(r.desk.mailTool(real(session))).toEqual({ state: "ready" });
+    }
+    expect(r.pairs.list()).toEqual([]);
+    expect(r.pairs.pair(a.instance, free.instance)).toMatchObject({ created: true });
   });
 
   it("역순·반복은 같은 연결 하나 · 프로젝트가 둘 다 없어도 된다 · 여러 상대와 따로 잇고 둘 사이만 끊는다", async () => {
