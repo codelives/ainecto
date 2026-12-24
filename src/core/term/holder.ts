@@ -449,9 +449,20 @@ class Holder {
     }
   }
 
+  /**
+   * 세션을 표에서 뺀다 — ★표에서 빼는 곳은 여기 하나다(끝내기·저절로 닫기·kill-server·스스로 끝남). 지금 표에 있던 세션이면 참.
+   * 연결도 이 순간 끝난다: PTY 가 실제로 끝나기를 기다리면 그동안 상대의 함에 답의 자리와 답할 수 없는 질문이 남는다. 상대가 이미 받은 답은 남는다({@link PairDesk.ended}).
+   */
+  private unlist(session: TermSession): boolean {
+    if (this.sessions.get(session.name) !== session) return false;
+    this.sessions.delete(session.name);
+    this.pairs.ended(session);
+    return true;
+  }
+
   /** 세션 하나를 끝낸다 — kill 요청과 07 작업자 폐기(만들었으나 배정하지 못함)가 같은 길. */
   private killSession(session: TermSession): void {
-    if (this.sessions.get(session.name) === session) this.sessions.delete(session.name);
+    this.unlist(session);
     // ★표에서 먼저 뺀다 — 뒤따르는 PTY 끝(sessionEnded)은 current 가 아니라 두 번째 기록을 만들지 않는다.
     this.recordEnd(session, "killed");
     this.end(session);
@@ -468,12 +479,12 @@ class Holder {
   /** 모든 세션을 끝낸다(끝 기록 · 매니페스트 비움) — 끝낸 이름들. */
   private endAll(): string[] {
     const names = [...this.sessions.keys()];
-    for (const session of this.sessions.values()) {
+    for (const session of [...this.sessions.values()]) {
+      this.unlist(session);
       // 사람이 세션마다 지운 것이 아니다 — killed(서버가 줄을 숨김)가 아니라 exited(«끝났습니다» + 지우기).
       this.recordEnd(session, "exited");
       session.kill();
     }
-    this.sessions.clear();
     this.updateManifest(() => []);
     return names;
   }
@@ -1469,16 +1480,14 @@ class Holder {
     }
     // ★07 — current 검사 «앞에서» 인스턴스별로(kill 로 표에서 먼저 빠진 작업자·총괄도 실제 끝에서 한 번).
     this.desk.ended(session);
-    this.pairs.ended(session);
     const agy = this.agyRules.get(session.instance);
     if (agy) {
       this.agyRules.delete(session.instance);
       void disposeAgyRules(agy).catch((error: unknown) => this.log.write({ event: "agy_rules_error", name: session.name, message: errorMessage(error) }));
     }
-    const current = this.sessions.get(session.name) === session;
+    const current = this.unlist(session);
     const kept = current && endedFromOutside(exitCode, signal);
     if (current) {
-      this.sessions.delete(session.name);
       this.recordEnd(session, "exited", exitCode, signal);
       if (!kept) {
         this.updateManifest((entries) => entries.filter((item) => item.instance !== session.instance));

@@ -78,6 +78,7 @@ if (server) {
  * 도는 차례(turn)에 Esc 하나가 오면 idle 로 끝낸다 · deaf: 그 Esc 를 무시 · returns: 끝내면서 방금 낸 글을 칸에 도로 넣는다(Claude 가 답을 내기 전에 멈췄을 때).
  * full: 대체 화면에 경고 0개 Codex 처럼 그린다(상태 줄 · 마지막 줄은 빈칸이면 단축키 안내, 글이 들면 빈 줄) · list: full 에서 글이 들면 위 선 바로 위에 완성 목록을 그린다.
  * 칸 속 줄바꿈은 다음 줄로(두 칸 들여) 그린다.
+ * linger: 끝내라는 신호(SIGHUP)를 받아도 이 낱말이 지워질 때까지 살아 있다(정리하느라 늦게 끝나는 앱).
  * agy 는 `> ` 와 하단(빈칸이면 대기 `? for shortcuts` · 작업 중 `esc to cancel` · 글이 들면 사라진다). tray: 하단 위에 뒤에서 도는 작업 목록 한 줄을 그린다(낱말이 바뀌면 다시 그린다).
  * 빈칸에는 진짜 agy(실측 1.6.2)처럼 회색(ESC[90m) 안내 글을 그린다. $HOME/agent-<세션>.cards 의 수만큼 칸 바로 위에 소식 카드를 그린다 — Esc 하나에 하나가
  * 사라지고, 입력을 내면 모두 사라진다. sticky: Esc 를 받아도 다시 그리기만 한다 · quiet 이면 그 Esc 에 아무것도 출력하지 않는다.
@@ -105,6 +106,15 @@ const windowText = () => {
     return undefined;
   }
 };
+process.on("SIGHUP", () => {
+  const timer = setInterval(() => {
+    if (has("linger")) return;
+    clearInterval(timer);
+    // 처리기가 없을 때와 같은 끝(신호로 끝남).
+    process.removeAllListeners("SIGHUP");
+    process.kill(process.pid, "SIGHUP");
+  }, has("linger") ? 50 : 0);
+});
 let cards = 0;
 /** 새로 뜬 소식 카드 — 파일은 한 번 읽고 지운다. */
 const news = () => {

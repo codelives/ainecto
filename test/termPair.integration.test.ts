@@ -1,5 +1,8 @@
-import { existsSync } from "node:fs";
-import { agentFile, call, firstArgs, inside, LONG, mode, noticed, ok, pastes, personCli, runs, runsCli, sleep, tool, typed, until, useAgentRig, useTermRig, VERIFIED } from "./termRig";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { MAILBOX_MAX_ITEMS } from "../src/core/term/limits";
+import { agentFile, call, firstArgs, inside, LONG, mode, noticed, ok, pastes, personCli, ROOT, runs, runsCli, sessions, sleep, tool, typed, until, useAgentRig, useTermRig,
+  VERIFIED } from "./termRig";
 
 /**
  * 두 세션 연결 — 진짜 CLI·바깥·holder·PTY 와 가짜 도구 셋(claude·codex·agy 자리). 판정표는 termPair.test.ts, 실제 모델의 왕복은 docs/term-mail-wake-field-results.md 의 몫이다.
@@ -167,4 +170,77 @@ describe.runIf(VERIFIED)("두 세션 연결 — 진짜 PTY", () => {
     const answer = await tool("dev", { action: "take", noticeId: await noticed("dev", 2) }, true);
     expect(answer.mail).toMatchObject({ kind: "report", replyTo: asked.mailId, fromName: "tester" });
   }, LONG * 2);
+
+  /** 끝내라고 했지만 아직 끝나지 않은 세션 — 목록에는 없다. 돌려주는 함수가 끝나게 둔다. */
+  async function lingering(name: string): Promise<() => Promise<void>> {
+    const { pid } = (await sessions()).find((session) => session.name === name)!;
+    const alive = (): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    mode(name, "linger");
+    await ok("term", "kill", name);
+    expect((await sessions()).map((session) => session.name)).not.toContain(name);
+    expect(alive(), `${name} is still closing`).toBe(true);
+    return async () => {
+      expect(alive(), `${name} was still closing until now`).toBe(true);
+      mode(name, "");
+      await until(() => !alive(), `${name} ended`);
+    };
+  }
+
+  it("답 128건을 기다리다 상대를 끝내면 — 그 앱이 늦게 끝나도 자리를 바로 놓는다: 같은 이름으로 다시 연 세션과 이어지고 이미 온 답은 남는다", async () => {
+    const dev = await open("dev", "claude", "--continue");
+    const tester = await open("tester", "codex", "resume", ID);
+    await link("dev", "tester");
+    await greeted("dev");
+    await greeted("tester");
+    const asked = await tool("dev", { action: "send", to: tester, seq: 1, type: "question", body: "표지-첫째" }, true);
+    const { mail } = await tool("tester", { action: "take", noticeId: await noticed("tester", 2) }, true);
+    await tool("tester", { action: "send", to: dev, seq: 1, type: "report", replyTo: mail.mailId, body: "근거" }, true);
+    for (let seq = 2; seq <= MAILBOX_MAX_ITEMS; seq += 1) await tool("dev", { action: "send", to: tester, seq, type: "question", body: `q${seq}` }, true);
+    expect(await tool("dev", { action: "send", to: tester, seq: MAILBOX_MAX_ITEMS + 1, type: "question", body: "x" }, true)).toContain("TERM_MAIL_FULL");
+    const finish = await lingering("tester");
+    const again = await open("tester", "codex", "resume", ID);
+    expect(again).not.toBe(tester);
+    await link("dev", "tester");
+    const answer = await tool("dev", { action: "take", noticeId: await noticed("dev", 2) }, true);
+    expect(answer.mail).toMatchObject({ kind: "report", replyTo: asked.mailId, fromName: "tester" });
+    await finish();
+    expect(pair("pairs").data.pairs, "늦은 끝이 새 연결을 건드리지 않는다").toMatchObject([{ sessions: [{ address: dev }, { address: again }] }]);
+  }, LONG * 3);
+
+  it("물은 상대를 끝내면 — 그 앱이 늦게 끝나도 그 질문이 다른 상대의 질문을 가리지 않고, 답 없이 확인할 수 있다", async () => {
+    const dev = await open("dev", "claude", "--continue");
+    await open("other", "claude", "--continue");
+    const gem = await open("gem", "agy", "--continue");
+    for (const [index, name] of ["dev", "other"].entries()) {
+      await link(name, "gem");
+      await noticed("gem", index + 1);
+      const hello = await runsCli("gem", ["term", "mail", "check"]);
+      await runsCli("gem", ["term", "mail", "ack", hello.data.receipt]);
+    }
+    const old = await tool("dev", { action: "send", to: gem, seq: 1, type: "question", body: "표지-끝난 상대" }, true);
+    await noticed("gem", 3);
+    const finish = await lingering("dev");
+    const fresh = await tool("other", { action: "send", to: gem, seq: 1, type: "question", body: "표지-산 상대" }, true);
+    await noticed("gem", 4);
+    expect(await runsCli("gem", ["term", "mail", "check"])).toMatchObject({ data: { mailId: fresh.mailId, fromName: "other" } });
+    const other = (await runsCli("gem", ["term", "mail", "status"])).data.peers[0].address;
+    expect(await runsCli("gem", ["term", "mail", "send", "--peer", "--to", other, "--seq", "1", "--type", "report", "--reply-to", fresh.mailId, "--stdin"], "근거")).toMatchObject({ ok: true });
+    const left = await runsCli("gem", ["term", "mail", "check"]);
+    expect(left).toMatchObject({ data: { mailId: old.mailId, from: dev } });
+    expect(await runsCli("gem", ["term", "mail", "ack", left.data.receipt])).toMatchObject({ ok: true, data: { status: "acked", remaining: 0 } });
+    await finish();
+  }, LONG * 2);
+
+  it("세션 표에서 빼는 곳은 holder 의 한 함수뿐이다 — 어느 길로 빠져도 연결 정리가 따라온다", () => {
+    const source = readFileSync(join(ROOT, "src/core/term/holder.ts"), "utf8");
+    expect(source.match(/this\.sessions\.(?:delete|clear)\(/g)).toEqual(["this.sessions.delete("]);
+    expect(source.match(/this\.pairs\.ended\(/g)).toHaveLength(1);
+  });
 });
