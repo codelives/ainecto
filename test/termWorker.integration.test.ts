@@ -239,12 +239,12 @@ describe.runIf(VERIFIED)("세션 전용 우편 도구 — 등록·계보(총괄 
 });
 
 describe.runIf(VERIFIED)("term 총괄 위임 — 표준 new -- codex(07d)", () => {
-  it("Codex 를 따로 띄워 묻지 않는다 — app-server 가 잠들어도 기존처럼 바로 원래 codex 한 번(시작문 없음 · 판정 불가)", async () => {
+  it("Codex 를 따로 띄워 묻지 않는다 — app-server 가 잠들어도 기존처럼 바로 원래 codex 한 번(시작문 없음 · 판정 불가 — 우편 준비만 붙는다)", async () => {
     await ok("term", "new", "keep", "--", "cat");
     const out = JSON.parse(await ok("--json", "term", "new", "c1", "--", "codex")) as { data: Record<string, unknown> };
     expect(out.data).toMatchObject({ role: "plain", rules: { role: "plain", applied: false, reason: "unverified" } });
     await until(() => existsSync(agentFile("c1", "args")), "c1 started");
-    expect(firstArgs("c1")).toEqual([]);
+    expect((firstArgs("c1") as string[]).filter((arg) => arg !== "-c" && !arg.startsWith("mcp_servers.ainecto_mail_"))).toEqual(["--no-daemon"]);
     expect(existsSync(join(rig.home, "codex-app-server.count"))).toBe(false);
   }, LONG);
 });
@@ -331,23 +331,24 @@ describe.runIf(VERIFIED)("term 총괄 — 지정 Claude 재개(총괄 웹·resum
     expect(await ok("term", "new", "lead2", "--", "claude", "--resume", randomUUID())).toContain("Opened as a coordinator");
   }, LONG);
 
-  it("도움말에 선언이 없으면 unsupported — 원래 재개 명령 그대로 한 번", async () => {
+  it("도움말에 선언이 없으면 unsupported — 총괄 규칙 없이 원래 재개 명령에 우편 준비만", async () => {
     claudeHelp(["  --append-system-prompt <prompt>  Add text"]);
     await ok("term", "new", "keep", "--", "cat");
     const plain = await outside({ op: "rules-new", name: "old", cwd: rig.home, tool: "claude", env: env(), intent: { kind: "resume", id: ID } });
     expect(plain).toMatchObject({ ok: true, data: { role: "plain", command: ["claude", "--resume", ID], rules: { role: "plain", applied: false, reason: "unsupported" } } });
     await until(() => existsSync(agentFile("old", "args")), "old started");
-    expect(firstArgs("old")).toEqual(["--resume", ID]);
+    expect(firstArgs("old")).toEqual(["--resume", ID, ...MAIL_TOOL_ARGS]);
     expect(helpCount()).toBe(1);
   }, LONG);
 
-  it("--no-rules·다른 재개 모양은 도움말 확인 없이 원래 명령 · 작업자에 재개 인자는 사용법 오류(생성 0)", async () => {
+  it("--no-rules·다른 재개 모양은 도움말 확인 없이 원래 명령(아는 옵션이면 우편 준비만 붙는다) · 작업자에 재개 인자는 사용법 오류(생성 0)", async () => {
     claudeHelp(SUPPORTED);
     await ok("term", "new", "keep", "--", "cat");
     expect(await json("term", "new", "plain1", "--no-rules", "--", "claude", "--resume", ID)).toMatchObject({ ok: true, data: { role: "plain" } });
     expect(await json("term", "new", "plain2", "--", "claude", "-r", ID)).toMatchObject({ ok: true, data: { command: ["claude", "-r", ID] } });
-    await until(() => existsSync(agentFile("plain2", "args")), "plain2 started");
-    expect(firstArgs("plain2")).toEqual(["-r", ID]);
+    await until(() => existsSync(agentFile("plain1", "args")) && existsSync(agentFile("plain2", "args")), "both started");
+    expect(firstArgs("plain1")).toEqual(["--resume", ID]);
+    expect(firstArgs("plain2")).toEqual(["-r", ID, ...MAIL_TOOL_ARGS]);
     expect(helpCount()).toBe(0);
     const worker = await json("term", "new", "w", "--parent", randomUUID(), "--task", randomUUID(), "--", "claude", "--resume", ID);
     expect(worker).toMatchObject({ ok: false, error: { code: "TERM_USAGE" } });
