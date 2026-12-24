@@ -544,7 +544,8 @@ interface GlobalArgs {
   positionals: string[];
 }
 
-function parseGlobalArgs(argv: string[]): GlobalArgs {
+/** ★`term` 앞에 올 수 있는 전역 옵션을 바꾸면 agy 의 작은 `ainecto`(core/term/mailBin.ts 의 셸 글)도 함께 바꾼다 — 같은 표로 시험한다(termMailBin). */
+export function parseGlobalArgs(argv: string[]): GlobalArgs {
   const result: GlobalArgs = { json: false, help: false, version: false, positionals: [] };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];

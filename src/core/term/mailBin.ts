@@ -16,18 +16,37 @@ const shellWord = (word: string): string => `'${word.replace(/'/g, "'\\''")}'`;
 
 /**
  * 그 셸 글. command = 이 holder 와 같은 판을 부르는 실행 배열(holderImage.runningCommand). 순수 함수.
+ * ★우편인지는 CLI 의 전역 인자 파서(ainectoCli.parseGlobalArgs)와 같게, 낱말을 하나씩 본다 — `--env dev` 가 앞에 있어도 우편이고 `'term mail'` 한 낱말은 아니다.
  * ★사용자의 것을 부를 때는 PATH 에서 이 파일이 있는 자리를 모두 빼고 넘긴다 — 제 자신을 다시 부르지 않고, 거기서 연 세션이 이 자리를 물려받지 않는다. 글자가 아니라 같은 파일인지(-ef)로 본다.
+ *   빈 항목(지금 폴더)은 그대로 둔다. 남는 항목이 없으면 여기서 끝낸다 — 빈 PATH 로 부르면 셸이 지금 폴더에서 이 파일을 다시 찾는다.
  */
 export function mailShim(command: readonly string[]): string {
   return `#!/bin/sh
-words=
-for word do [ "$word" = --json ] || words="$words $word"; done
-case "$words " in " term mail "*) exec ${command.map(shellWord).join(" ")} "$@" ;; esac
-set -f
-IFS=:
+is_mail() {
+  while [ $# -gt 0 ]; do
+    case $1 in
+      '' | --json | --help | -h) ;;
+      --env | --endpoint) [ $# -gt 1 ] || return 1; shift ;;
+      --role) case \${2:---} in --*) ;; *) shift ;; esac ;;
+      term) shift; break ;;
+      *) return 1 ;;
+    esac
+    shift
+  done
+  for word do
+    case $word in '' | --json | --help | -h) ;; *) [ "$word" = mail ]; return ;; esac
+  done
+  return 1
+}
+if is_mail "$@"; then exec ${command.map(shellWord).join(" ")} "$@"; fi
 rest=
-for dir in $PATH; do [ "\${dir:-.}/ainecto" -ef "$0" ] || rest="$rest:$dir"; done
-unset IFS
+left=$PATH:
+while [ -n "$left" ]; do
+  dir=\${left%%:*}
+  left=\${left#*:}
+  [ "\${dir:-.}/ainecto" -ef "$0" ] || rest="$rest:$dir"
+done
+[ -n "$rest" ] || { echo "ainecto: not found" >&2; exit 127; }
 PATH=\${rest#:}
 export PATH
 exec ainecto "$@"
