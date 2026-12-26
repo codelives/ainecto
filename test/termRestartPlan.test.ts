@@ -130,8 +130,34 @@ describe("Codex — 지금 대화 번호", () => {
     await rollout(A, { source: "vscode" });
     await rollout(B, { source: { subagent: {} } });
     expect(await plan(codex(), probe(at))).toMatchObject({ how: "resume", command: ["codex", "resume", A, "-s", "read-only"] });
+    // 그 서버가 대화를 잠시 더 쥔다 — 서버 밖에서 열지 않게 표시한다. 스스로 쥔 것과 새로 여는 것에는 없다.
+    const shared = async (id: number[], given: RestartProbe) => (await planRestart(id.map((pid) => codex({ pid })), given)).map((entry) => entry.reopen.shared);
+    expect(await shared([100], probe(at))).toEqual([true]);
+    expect(await shared([100], probe({ ...at, open: { 100: [`/h/.codex/thread-writer-locks/${A}.lock`] } }))).toEqual([undefined]);
+    expect(await shared([100], probe({ ...at, open: { 100: [`/h/.codex/thread-writer-locks/${B.replace("b", "c")}.lock`] } }))).toEqual([undefined]);
     await rollout(A, { cwd: "/work/sub" });
     expect(await plan(codex({ command: ["codex", "-C", "sub"] }), probe(at))).toMatchObject({ how: "resume", command: ["codex", "resume", A, "-C", "sub"] });
+  });
+
+  it("같은 폴더에 공용 서버의 Codex 가 여럿 — 시작 시각으로 주인을 가린다 · 말을 안 건 것이 남의 대화를 잡지 않는다 · 안에서 새 대화를 열었거나 비슷한 때 떴으면 목록", async () => {
+    const later = 60_000;
+    const began = (id: string, after: number) => rollout(id, { source: "vscode", timestamp: new Date(START + after).toISOString() }, START + 90_000);
+    const tables = { 100: direct(100, "codex"), 200: { ok: true as const, rows: [{ ...row(200, 1, 200, 200, "codex"), startedBy: START + later + 1000 }] } };
+    const both = async (second: Partial<ListedSession> = {}) => (await planRestart([codex(), codex({ name: "t", pid: 200, ...second })], probe({ tables })))
+      .map(({ how, command }) => [how, command!.find((word) => word === A || word === B)]);
+    await began(B, later + 1200);
+    expect(await both(), "첫째는 말을 안 걸었다").toEqual([["fresh", undefined], ["resume", B]]);
+    await began(A, 1200);
+    expect(await both()).toEqual([["resume", A], ["resume", B]]);
+    expect(await both({ command: ["codex", "resume", B] }), "이어 연 것은 청한 번호로").toEqual([["resume", A], ["resume", B]]);
+    await began("cccccccc-3333-4333-8333-333333333333", 30_000);
+    expect(await both(), "주인 모를 대화가 하나 더").toEqual([["list", undefined], ["list", undefined]]);
+    await rm(join(home, ".codex"), { recursive: true });
+    await began(A, 30_000);
+    expect(await both(), "이 터미널 밖의 것").toEqual([["list", undefined], ["list", undefined]]);
+    await began(A, 2500);
+    tables[200].rows[0]!.startedBy = START + 2000;
+    expect(await both(), "비슷한 때").toEqual([["list", undefined], ["list", undefined]]);
   });
 
   it("같은 폴더에 둘이어도 하나가 자기 파일을 열어 뒀으면 나머지도 정해진다", async () => {

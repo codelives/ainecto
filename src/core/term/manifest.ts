@@ -38,6 +38,8 @@ export interface ReopenFacts {
   /** 그 세션의 프로세스가 쓰던 계정 폴더 — 못 읽었으면 없음(지금 환경 그대로). */
   account?: AccountFolders;
   notify?: { filter: NotifyFilter; ownAgent?: string };
+  /** 공용 서버에 붙어 있던 Codex — 우편 준비를 붙이지 않고 그대로 다시 붙인다. 그 서버가 대화를 1분 가까이 더 쥐고 있어, 서버 밖(`--no-daemon`)에서 열면 «다른 앱에서 열려 있다»에 막힌다. */
+  shared?: true;
   cols?: number;
   rows?: number;
   /** 바로 끝나 버리면 이것으로 한 번 더 — 그 도구의 대화 목록. */
@@ -93,8 +95,8 @@ export function isEntry(value: unknown): value is ManifestEntry {
 
 function isReopen(value: unknown): value is ReopenFacts {
   if (!value || typeof value !== "object") return false;
-  const { owner, main, account, notify, cols, rows, list } = value as Record<string, unknown>;
-  return (owner === undefined || isOwner(owner)) && (main === undefined || main === true) && (account === undefined || isAccount(account))
+  const { owner, main, account, notify, shared, cols, rows, list } = value as Record<string, unknown>;
+  return (owner === undefined || isOwner(owner)) && (main === undefined || main === true) && (shared === undefined || shared === true) && (account === undefined || isAccount(account))
     && (notify === undefined || (!!notify && typeof notify === "object" && notifyFilter((notify as Record<string, unknown>).filter) !== undefined))
     && [cols, rows].every((size) => size === undefined || (Number.isInteger(size) && (size as number) > 0)) && (list === undefined || (isWords(list) && list.length > 0));
 }

@@ -5,6 +5,7 @@ import { foregroundOf } from "./agentPaste";
 import { conversationsOf } from "./agyConversation";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
 import { isUuid } from "./paths";
+import type { ReopenFacts } from "./manifest";
 import type { ListedSession } from "./protocol";
 import type { Reopening, RestartEntry } from "./restartBook";
 import { TERM_AGENT_TOOLS, toolOfExe, type TermAgentTool } from "./termRules";
@@ -20,7 +21,7 @@ export async function planRestart(sessions: readonly ListedSession[], probe: Res
   const seen = await Promise.all(sessions.map((session) => lookAt(session, probe)));
   // 연 파일로 번호를 안 Codex 의 대화는 다른 세션의 후보에서 뺀다 — 같은 폴더에 Codex 가 둘일 때 하나라도 알면 나머지도 정해진다.
   const claimed = new Set(seen.flatMap((sight) => sight.openThreads ?? []));
-  return await Promise.all(seen.map((sight) => entryOf(sight, claimed, probe)));
+  return await Promise.all(seen.map((sight) => entryOf(sight, { claimed, others: seen.filter((other) => other !== sight && other.tool === "codex" && other.openThreads?.length !== 1) }, probe)));
 }
 
 /** 다른 프로세스와 도구의 자료 폴더에서 읽는 것 — 시험이 바꿔 끼운다. */
@@ -42,9 +43,18 @@ export function systemRestartProbe(home: string, env: Record<string, string>): R
     files: (pid) => openFiles(pid, ms), folder: (pid) => processFolder(pid, ms) };
 }
 
+/** 다른 세션들이 하고 있는 Codex 대화 — claimed: 쥔 파일로 확인한 번호 · others: 나머지를 시작 시각으로 가릴 그 세션들. */
+interface Neighbours {
+  claimed: ReadonlySet<string>;
+  others: readonly SessionSight[];
+}
+
 /** 세션 하나를 한 번 본 것. */
 interface SessionSight {
   session: ListedSession;
+  tool: TermAgentTool | undefined;
+  /** 도구에 준 옵션 — 못 읽었거나 옮길 수 없으면 undefined. */
+  given: ToolOptions | undefined;
   /** 도구를 바로 띄운 세션이면 그 명령의 모양. */
   direct: DirectTool | undefined;
   /** 앞에 도는 도구 — 셸에서 사람이 띄운 것도. 앞을 볼 수 없는 곳(Windows)에서는 바로 띄운 도구의 세션 프로세스. */
@@ -80,8 +90,11 @@ async function lookAt(session: ListedSession, probe: RestartProbe): Promise<Sess
   const tool = direct?.tool ?? front?.tool;
   const [account, files, cwd] = await Promise.all([probe.account(pid), front && tool !== "claude" ? filesOf(front.processes.map((process) => process.pid), probe) : undefined,
     direct || !front ? session.cwd : probe.folder(pid)]);
+  // 옵션 — 준 명령에서. 셸에서 띄운 것과 제품이 옵션을 따로 붙인 작업자는 도는 프로세스의 낱말에서.
+  const running = !direct || (session.role === "sub" && direct.words.length === 0);
+  const words = running ? tool && (await probe.words(pid))?.slice(1) : direct.words;
   const threads = files?.flatMap((file) => ROLLOUT.exec(file)?.[1] ?? CODEX_LOCK.exec(file)?.[1] ?? []);
-  return { session, direct, front, account, files, cwd, openThreads: tool === "codex" && threads ? [...new Set(threads)] : undefined };
+  return { session, tool, given: tool && words && toolOptions(tool, words), direct, front, account, files, cwd, openThreads: tool === "codex" && threads ? [...new Set(threads)] : undefined };
 }
 
 async function filesOf(pids: readonly number[], probe: RestartProbe): Promise<string[] | undefined> {
@@ -123,10 +136,9 @@ export function frontTool(probe: ForegroundProbe, ptyPid: number): FrontTool | u
   return tool && { tool, processes: [leader, ...(inner ? [inner] : [])].map(({ pid, startedBy }) => ({ pid, startedBy })) };
 }
 
-async function entryOf(sight: SessionSight, claimed: ReadonlySet<string>, probe: RestartProbe): Promise<RestartEntry> {
-  const { session, direct, front, account } = sight;
-  const tool = direct?.tool ?? front?.tool;
-  const reopen = {
+async function entryOf(sight: SessionSight, neighbours: Neighbours, probe: RestartProbe): Promise<RestartEntry> {
+  const { session, tool, given, direct, account } = sight;
+  const reopen: ReopenFacts = {
     ...(session.owner ? { owner: session.owner } : {}),
     ...(session.role === "main" ? { main: true as const } : {}),
     ...(account ? { account } : {}),
@@ -142,16 +154,13 @@ async function entryOf(sight: SessionSight, claimed: ReadonlySet<string>, probe:
   // 옮길 수 없는 옵션이 있다 — 도구를 열지 않는다. 사람이 «다시 열기»를 누르면 그 폴더의 셸로 열려, 거기서 직접 고를 수 있다.
   const unclear = (): RestartEntry => ({ ...entry(null, "command"), failed: OPTIONS_UNCLEAR });
 
-  // 옵션 — 준 명령에서. 셸에서 띄운 것과 제품이 옵션을 따로 붙인 작업자는 도는 프로세스의 낱말에서.
-  const running = !direct || (session.role === "sub" && direct.words.length === 0);
-  const words = running ? (await probe.words(front?.processes.at(-1)?.pid ?? session.pid))?.slice(1) : direct.words;
-  const given = words && toolOptions(tool, words);
   // 도구의 대화는 폴더마다 따로라, 셸에서 띄운 도구가 어느 폴더에 있는지 모르면 찾을 수도 이어 열 수도 없다.
   if (!given || sight.cwd === undefined) return unclear();
   const build = direct?.build ?? ((next: readonly string[]) => insideShell([tool, ...next], probe.env));
-  const found = await conversationOf(tool, sight, given, claimed, probe);
+  const found = await conversationOf(tool, sight, given, neighbours, probe);
   const listing = listWords(tool, given.options);
   const list = listing && build(listing);
+  if (tool === "codex" && found.state !== "none" && sight.openThreads?.length === 0) reopen.shared = true;
   switch (found.state) {
     case "known":
       return entry(build(resumeWords(tool, found.id, given.options)), "resume", list);
@@ -296,14 +305,12 @@ type Conversation = { state: "known"; id: string } | { state: "none" } | { state
 const UNSURE: Conversation = { state: "unsure" };
 
 /** asked = 그 세션을 열 때 청한 번호(null 은 이어 열었지만 번호를 모름) — 안에서 다른 대화로 옮겼을 수 있어, 지금 번호를 확인할 길이 없으면 이것만으로는 믿지 않는다. */
-async function conversationOf(tool: TermAgentTool, sight: SessionSight, { asked, options }: ToolOptions, claimed: ReadonlySet<string>, probe: RestartProbe): Promise<Conversation> {
+async function conversationOf(tool: TermAgentTool, sight: SessionSight, { asked }: ToolOptions, neighbours: Neighbours, probe: RestartProbe): Promise<Conversation> {
   switch (tool) {
     case "claude":
       return await claudeConversation(folderOf("CLAUDE_CONFIG_DIR", ".claude", sight, probe), sight.front, asked);
-    case "codex": {
-      const at = Math.max(options.lastIndexOf("-C"), options.lastIndexOf("--cd"));
-      return await codexConversation(join(folderOf("CODEX_HOME", ".codex", sight, probe), "sessions"), sight, resolve(sight.cwd!, at < 0 ? "" : options[at + 1]!), asked, claimed);
-    }
+    case "codex":
+      return await codexConversation(join(folderOf("CODEX_HOME", ".codex", sight, probe), "sessions"), sight, asked, neighbours);
     case "agy": {
       // 대화가 안 보여도 «없음»이라고 말할 수 없다 — 공용 서버에 붙은 agy 는 대화를 그 서버가 쥔다.
       const [id, ...others] = conversationsOf(sight.files ?? []);
@@ -342,12 +349,30 @@ const ROLLOUT = /[\\/]rollout-[^\\/]*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 /** Codex 가 대화를 쓰는 동안 쥐는 잠금 — `thread-writer-locks/<번호>.lock`. 공용 서버에 붙지 않은 Codex 는 말을 걸기 전부터 쥔다. */
 const CODEX_LOCK = /[\\/]thread-writer-locks[\\/]([0-9a-f-]{36})\.lock$/;
 
+/** Codex 가 일하는 폴더 — `-C` 로 정했으면 거기. */
+function codexFolder({ cwd = "", given }: SessionSight): string {
+  const options = given?.options ?? [];
+  const at = Math.max(options.lastIndexOf("-C"), options.lastIndexOf("--cd"));
+  return resolve(cwd, at < 0 ? "" : options[at + 1]!);
+}
+
+/** Codex 는 뜨자마자 대화를 시작한다 — 재 보니 1.1초. 여럿을 한꺼번에 여는 느린 PC 까지 보아 넉넉히 잡은 값이고, 이 안에 같은 폴더에서 둘이 떴으면 가리지 않는다. */
+const CODEX_START_MS = 10_000;
+
+/** 그 대화가 이 Codex 의 처음 대화인가 — 이어 연 것이면 청한 번호, 아니면 뜬 때와 대화를 시작한 때로. */
+function beganWith({ id, startedAt }: { id: string; startedAt: number }, { given, front }: SessionSight): boolean {
+  const startedBy = front?.processes[0]?.startedBy ?? Number.NaN;
+  return typeof given?.asked === "string" ? given.asked === id : startedAt >= startedBy - 1000 && startedAt <= startedBy + CODEX_START_MS;
+}
+
 /**
  * Codex 의 지금 대화 — 쥐고 있는 대화가 하나면 그것(그 파일이 아직 없으면 말을 안 건 것). 쥔 것이 없으면(공용 서버에 붙었다 — 대화를 그 서버가 쥔다)
- * «이 프로세스가 뜬 뒤에 바뀐, 같은 폴더의 사람이 쓰는 대화»가 하나뿐일 때 그것. 하나인데 이 프로세스보다 먼저 시작한 대화면 청한 번호와 같을 때만 믿는다
- * (같은 폴더의 다른 Codex 의 것일 수 있다). 하나도 없으면 아직 말을 안 건 것이다.
+ * «이 프로세스가 뜬 뒤에 바뀐, 같은 폴더의 사람이 쓰는 대화» 가운데 다른 세션의 처음 대화({@link beganWith})를 뺀 것이 하나뿐이고 그것이 이 Codex 의
+ * 처음 대화일 때 그것. 안에서 새 대화를 열었거나 이 터미널 밖의 Codex 가 같은 폴더에서 돌면 주인 모를 대화가 남아 «모름»이 된다. 하나도 없으면 아직 말을 안 건 것이다.
  */
-async function codexConversation(folder: string, { front, openThreads }: SessionSight, cwd: string, asked: string | null | undefined, claimed: ReadonlySet<string>): Promise<Conversation> {
+async function codexConversation(folder: string, sight: SessionSight, asked: string | null | undefined, { claimed, others }: Neighbours): Promise<Conversation> {
+  const { front, openThreads } = sight;
+  const cwd = codexFolder(sight);
   if (openThreads === undefined || openThreads.length > 1) return UNSURE;
   const all = await rollouts(folder);
   const [held] = openThreads;
@@ -357,10 +382,15 @@ async function codexConversation(folder: string, { front, openThreads }: Session
   const since = startedBy - 1000;
   const files = all.filter(({ id }) => !claimed.has(id));
   const touched = (await Promise.all(files.map(async (file) => ({ ...file, at: await modifiedAt(file.path) })))).filter(({ at }) => at !== undefined && at >= since);
-  const mine = (await Promise.all(touched.map(async ({ id, path }) => ({ id, meta: await rolloutMeta(path) })))).filter(({ meta }) => meta?.cwd === cwd && meta.person);
-  const [only, ...others] = mine;
+  const here = (await Promise.all(touched.map(async ({ id, path }) => ({ id, meta: await rolloutMeta(path) }))))
+    .flatMap(({ id, meta }) => meta?.cwd === cwd && meta.person ? [{ id, startedAt: meta.startedAt }] : []);
+  const neighbours = others.filter((other) => codexFolder(other) === cwd);
+  const theirs = (thread: { id: string; startedAt: number }): boolean => neighbours.some((other) => beganWith(thread, other));
+  // 비슷한 때 뜬 둘 — 누구의 것인지 모른다.
+  if (here.some((thread) => beganWith(thread, sight) && theirs(thread))) return UNSURE;
+  const [only, ...more] = here.filter((thread) => !theirs(thread));
   if (!only) return asked === undefined ? { state: "none" } : asked !== null && files.some(({ id }) => id === asked) ? { state: "known", id: asked } : UNSURE;
-  return others.length === 0 && (only.meta!.startedAt >= since || only.id === asked) ? { state: "known", id: only.id } : UNSURE;
+  return more.length === 0 && beganWith(only, sight) ? { state: "known", id: only.id } : UNSURE;
 }
 
 async function rollouts(folder: string): Promise<{ id: string; path: string }[]> {

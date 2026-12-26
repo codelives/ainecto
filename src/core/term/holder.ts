@@ -977,12 +977,12 @@ class Holder {
    * reserved = 다시 여는 일이 잡아 둔 이름인가(사람의 `term restore` 는 아니다).
    */
   private async reopen(entry: ManifestEntry, command: string[] | null, given: Record<string, string>, reserved = true): Promise<TermSession> {
-    const { owner, main, account, notify, cols, rows } = entry.reopen ?? {};
+    const { owner, main, account, notify, shared, cols, rows } = entry.reopen ?? {};
     const by: SessionOrigin = { owner, ...(reserved ? { reserved: true as const } : {}) };
     const env = account ? withAccount(given, account) : given;
     const size = { ...(cols !== undefined ? { cols } : {}), ...(rows !== undefined ? { rows } : {}) };
     const project = entry.project !== undefined ? { project: entry.project } : {};
-    const tool = command ? plainTool(command) : undefined;
+    const tool = command && !shared ? plainTool(command) : undefined;
     let session: TermSession;
     if (command === null || tool === undefined) {
       const line: ManifestEntry = { name: entry.name, cwd: entry.cwd, command, createdAt: new Date().toISOString(), ...project, kind: "user" };
