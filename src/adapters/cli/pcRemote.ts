@@ -9,12 +9,13 @@ import { acquirePcBridgeLock } from "../../core/term/daemonLock";
 import { accountKey, loadPcSettings, pcSettingsPath } from "../../core/pc/pcSettings";
 import type { AccountSummary } from "../../core/setup/accountSummary";
 import { appHome, termPaths, type TermPaths } from "../../core/term/paths";
-import { createRemoteHttp, openRemoteLog, runRemoteBridge, type BridgeAnswer, type BridgeTrust, type OwnerExpectation, type RemoteLogRecord, type RemoteResult } from "../../core/term/remote";
+import { createRemoteHttp, openRemoteLog, runRemoteBridge, type BridgeAnswer, type BridgeTrust, type OwnerExpectation, type RemoteLogRecord, type RemoteResult, type SessionRestarter } from "../../core/term/remote";
 import type { DaemonLog } from "../../core/term/daemonLog";
 import { CLI_VERSION, CLI_VERSION_LABEL } from "../../core/version";
 import { daemonCaps, spawnResident, type SpawnOutcome } from "../../core/term/client";
 import { daemonPlan } from "../../core/pc/pcSession";
 import type { CliIO } from "./ainectoCli";
+import { dropRequest } from "./pcRestart";
 import { stringEnv } from "./termCommand";
 
 /**
@@ -142,7 +143,7 @@ export async function pullOuterHandover(paths: TermPaths, cliVersion: string = C
 
 /** 다리를 돌린다 — 자기 pc 세션은 목록에서 뺀다. 다리가 던지면 한 줄 남기고 1 로 끝낸다(Agent 는 계속). */
 export async function runPcRemote(setup: PcRemoteSetup, signal: AbortSignal,
-  onAnswer?: (answer: BridgeAnswer) => void): Promise<RemoteResult> {
+  onAnswer?: (answer: BridgeAnswer) => void, restarter?: SessionRestarter): Promise<RemoteResult> {
   const { log } = setup;
   log.write({ event: "remote_start", pid: process.pid, version: CLI_VERSION_LABEL, endpoint: setup.endpoint, host: setup.hostName,
     pcId: setup.pcId, remote: setup.remoteEnabled ? "on" : "off" });
@@ -156,6 +157,7 @@ export async function runPcRemote(setup: PcRemoteSetup, signal: AbortSignal,
   }
   let result: RemoteResult;
   try {
+    await dropRequest(setup.paths.restart);
     try {
       const handover = await pullOuterHandover(setup.paths);
       if (handover) log.write({ event: "remote_outer_handover", status: handover.status, ...("message" in handover ? { message: handover.message } : {}) });
@@ -184,6 +186,7 @@ export async function runPcRemote(setup: PcRemoteSetup, signal: AbortSignal,
       signal,
       print: (line) => setup.io.stderr.write(`${line}\n`),
       ...(onAnswer ? { onAnswer } : {}),
+      ...(restarter ? { restarter } : {}),
     });
   } catch (error) {
     const reason = `error: ${error instanceof Error ? error.message : String(error)}`;

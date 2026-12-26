@@ -30,6 +30,7 @@ import { SESSION_ENV } from "../../core/term/session";
 import { npxCliCommand, pcReadyDeadlineMs, pcStopDeadlineMs, skipUpgradeOf } from "../../core/pc/pcSession";
 import { executePcSwap } from "./pcSwap";
 import { swapArgsOf } from "./pcAutoUpgrade";
+import { executePcRestart, finishRestart, restartProbe } from "./pcRestart";
 import { openAgentLog } from "../../core/agent/log";
 import { ensurePrivateDir } from "../../core/fs/privateFiles";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -243,7 +244,8 @@ export async function runAinectoCli(argv: string[], io: CliIO): Promise<number> 
       if (rest.length > 0 || (domain === "start" && action !== undefined)) {
         throw new CliCommandError("USAGE", "Usage: ainecto start [--env prod|dev] [--endpoint URL]");
       }
-      return await executePcStart(pcDeps());
+      const deps = pcDeps();
+      return await executePcStart({ ...deps, finishRestart: (note) => finishRestart(deps, restartProbe(deps.sessionEnv), openAgentLog(agentPaths()), note) });
     }
     if (domain === "stop") {
       return await executePcStop(pcDeps(), parsed.positionals.slice(1));
@@ -342,6 +344,16 @@ export async function runAinectoCli(argv: string[], io: CliIO): Promise<number> 
         home: homedir(),
         log: openAgentLog(swapPaths),
       });
+    }
+    if (domain === "pc" && action === "restart") {
+      // 내부 명령 — 웹에서 누른 «모든 세션 다시 시작»을 PC 연결이 세션 밖에 맡긴다. 그 요청이 없으면 아무것도 하지 않는다.
+      const log = agentPaths();
+      await ensurePrivateDir(log.dir);
+      const [flag, request] = parsed.positionals.slice(2);
+      const deps = pcDeps();
+      return await executePcRestart({ request: flag === "--request" ? request : undefined, pc: deps, probe: restartProbe(deps.sessionEnv),
+        // 짧은 이름 — macOS 의 소켓 경로 상한(104바이트)에 임시 폴더 경로가 이미 절반을 쓴다.
+        makeTempDir: () => mkdtemp(join(tmpdir(), "art-")), removeDir: (path) => rm(path, { recursive: true, force: true }), log: openAgentLog(log) });
     }
     if (domain === "agent" && action === "serve") {
       // ★두 방식 금지 — 앞에서 따로 돌리면 pc 연결과 서버 링크를 서로 뺏는다.

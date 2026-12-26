@@ -26,6 +26,8 @@ import { agentOwner, AgentSessionMap } from "../../core/agent/sessions";
 import { CLI_BUILD, CLI_RELEASE, CLI_VERSION, CLI_VERSION_LABEL } from "../../core/version";
 import type { LaunchFlags } from "../../core/pc/pcSession";
 import { launchSwapHelper, upgradeWatch } from "./pcAutoUpgrade";
+import { idleRestartWatch, launchRestartHelper, restartProbe, WebRestart } from "./pcRestart";
+import type { BridgeAnswer } from "../../core/term/remote";
 import type { CliIO } from "./ainectoCli";
 import { pcPlan, pcRemoteSetup, runPcParts, runPcRemote } from "./pcRemote";
 import { readAccount } from "../../core/setup/accountSummary";
@@ -135,6 +137,14 @@ export async function executeAgentServe(input: {
     agentBusy: () => agentBusy(),
     launch: (target) => launchSwapHelper({ from: CLI_VERSION, to: target, flags: input.launchFlags, log }),
   });
+  const restarts = { paths: remote.paths, log, launch: launchRestartHelper({ flags: input.launchFlags, log }) };
+  const restarter = new WebRestart({ ...restarts, probe: restartProbe(remote.env) });
+  // ★저절로 하는 다시 시작은 게시판만(자동 업그레이드와 같다) — PC 연결은 npm 의 그 판으로 다시 뜬다.
+  const idleRestart = CLI_RELEASE ? idleRestartWatch({ ...restarts, cliVersion: CLI_VERSION, agentBusy: () => agentBusy() }) : undefined;
+  const onAnswer = (answer: BridgeAnswer): void => {
+    upgrades(answer);
+    idleRestart?.(answer);
+  };
   const controller = new AbortController();
   const onSignal = () => controller.abort();
   // ★SIGHUP 도(term kill·데몬 끝) · 두 번 와도(npx 아래 Ctrl+C) 처리기가 남는다 — onStopSignals 한 곳.
@@ -143,7 +153,7 @@ export async function executeAgentServe(input: {
     if (plan === "remote-only") {
       log.write({ event: "serve_stop", pid: process.pid, reason: NO_AGENTS_REASON });
       input.io.stderr.write(`${AGENT_MISSING_LINE}\n`);
-      return await runPcParts(Promise.resolve(0), (stop) => runPcRemote(remote, stop, upgrades), controller.signal);
+      return await runPcParts(Promise.resolve(0), (stop) => runPcRemote(remote, stop, onAnswer, restarter), controller.signal);
     }
     const adapters = new Map<AgentId, AgentAdapter>(all.filter((adapter) => agents.some((a) => a.id === adapter.id))
       .map((adapter) => [adapter.id, adapter]));
@@ -172,7 +182,7 @@ export async function executeAgentServe(input: {
       log.write({ event: "serve_stop", pid: process.pid, reason: `error: ${error instanceof Error ? error.message : String(error)}` });
       throw error;
     });
-    return await runPcParts(agent, (stop) => runPcRemote(remote, stop, upgrades), controller.signal);
+    return await runPcParts(agent, (stop) => runPcRemote(remote, stop, onAnswer, restarter), controller.signal);
   } finally {
     offSignals();
   }

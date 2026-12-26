@@ -252,7 +252,7 @@ ainecto term restore                              # after a reboot: start again 
   Sign-in, trust and permission prompts are left to you. Works with Claude Code, with Codex versions that have
   `--no-daemon` and with Antigravity versions that have `--no-server` (1.6.0 or later; it is woken only between turns
   and reads its mail with `ainecto term mail check`; a news card that covers its empty input box is closed with Esc first). Sessions started before this version keep running, but
-  new workers cannot be started until you close all terminal sessions and run `ainecto` again.
+  new workers cannot be started until you restart them (see "Restart all sessions" below).
 - Connect two sessions so they ask and answer each other while they work: `ainecto term mail pair <session> <session>` in
   your own terminal, or on the web from the screen of a session. Then just say it in a normal message, such as "fix this
   and have TESTER check it". Each session is told once about the other. A question wakes the other session when nothing
@@ -288,8 +288,8 @@ ainecto term restore                              # after a reboot: start again 
   When that prompt closes, another mail follows if the coordinator has read the first; otherwise the first is taken back.
   Nothing is sent while the worker waits for an answer or for mail that is about to wake it, or while a command it started
   still runs. The mail never contains what is on the worker's screen, and prompts are still answered only by you. Sessions
-  you start yourself are not watched. If sessions started before this version are still open, close all terminal sessions
-  and run `ainecto` again to get these mails.
+  you start yourself are not watched. If sessions started before this version are still open, restart them
+  (see "Restart all sessions" below) to get these mails.
 - Finished workers close on their own: after a worker reports its result, the coordinator has handled it and finished
   its turn, and the worker is idle. Its result stays in `ainecto term mail status`. A worker stays open while it is still
   working, someone is watching it or has typed into it since the report, or mail is unread. To keep one open, start it
@@ -342,10 +342,17 @@ ainecto term restore                              # after a reboot: start again 
   session is left behind and the web lets you choose again or start with the default settings. Antigravity does not show
   full access on its screen, so there only the model and the reasoning level are compared. Your settings files
   are not changed. Claude Code starts with its own settings — change the model inside it with `/model`. If sessions
-  started before this version are still open, close all terminal sessions and run `ainecto` again to get these choices.
+  started before this version are still open, restart them (see "Restart all sessions" below) to get these choices.
 - `restore` starts again each session that was running (name, folder, command) with the environment of the
   shell you run it from. It does not bring back what the programs had in memory, and nothing restarts on its
   own after a reboot. A session that exits by itself is forgotten; `kill` and `kill-server` forget theirs.
+- Restart all sessions: an update replaces the PC connection right away, but open sessions keep the version they started
+  with. When that matters, the terminal list on the web shows **Restart all sessions**. After you confirm, this PC closes
+  every session and reopens it on the new version with its name, folder, project and options: Claude Code, Codex and
+  Antigravity continue the same conversation. If a conversation can't be told apart for sure, the tool's own list of
+  conversations opens instead, so nothing is lost. What is lost is text you had not sent, commands running in a terminal,
+  unread mail and the links between sessions. If it is cut short, run `npx -y ainecto@latest` on the PC and it carries on
+  from where it stopped. When no session is open, the switch happens by itself.
 - From AiNecto on the web: `ainecto` (the PC connection) lists every term session of this PC in Terminal
   on the web — see a session as plain text (no colors yet), type into it, and start, rename or end
   sessions there. Allow it once with `ainecto remote on` (`ainecto remote off` blocks it). «Disconnect»

@@ -19,6 +19,7 @@ import {
   answerCodeOf,
   ChannelBook,
   ChannelSealError,
+  isRestartAction,
   wireCommand,
   type ChannelBrowser,
   type ChannelCommand,
@@ -27,6 +28,7 @@ import {
   type HelloTrust,
   type ImageSkip,
   type PairCommand,
+  type RestartAction,
   type WireCommand,
 } from "./remoteChannel";
 import { pruneImages, saveImage, type ImagePrune } from "./remoteImage";
@@ -132,7 +134,8 @@ export type RemoteLogRecord =
   | { event: "remote_channel"; channelId: string; state: "active" | "closed"; by?: "pc" | "web" | "local"; reason?: string; browserKeyId?: string }
   /** 같은 번호·같은 암호문 재도착(확인만) · 모르는 채널의 명령(실행 안 함) · 받지 않는 이미지(버림 — 채널은 그대로). */
   | { event: "remote_command_skipped"; channelId: string; n: number; why: "duplicate" | "unknown-channel" | "malformed" | ImageSkip }
-  | { event: "remote_command"; type: string; channelId: string; n: number; session?: string; opId?: string; requestId?: string; bytes?: number;
+  /** action = 기기 관리·다시 시작 명령의 이름(device 만). */
+  | { event: "remote_command"; type: string; channelId: string; n: number; session?: string; opId?: string; requestId?: string; action?: string; bytes?: number;
       mime?: string; parts?: number }
   | { event: "remote_command_result"; type: string; channelId: string; n: number; session?: string; requestId?: string; ok: boolean; code?: string;
       executedThrough?: number }
@@ -209,6 +212,11 @@ export interface BridgeTrust {
   userId: string;
 }
 
+/** «모든 세션 다시 시작»의 창구(pcRestart.WebRestart) — viewer 는 지금 이 다리로 온 사람이다(다른 계정의 세션은 이름을 보이지 않는다). */
+export interface SessionRestarter {
+  command(action: RestartAction, viewer: SessionOwner): Promise<Record<string, unknown>>;
+}
+
 export interface BridgeDeps {
   paths: TermPaths;
   http: RemoteHttp;
@@ -235,6 +243,8 @@ export interface BridgeDeps {
   appHome: string;
   /** 새 기기 허용 요청의 등록 중계(pcPairRelay — requestId 로 연다). 없으면 pair-request 를 받지 않는다(시험·옛 조립). */
   pairRelay?: (requestId: string) => RequestRelay;
+  /** «모든 세션 다시 시작» — 없으면 그 명령을 거절한다(시험·옛 조립). */
+  restarter?: SessionRestarter;
   /**
    * 이 다리가 기대하는 연결 주체(term 우편함 05a) — 같은 인증의 identity_get_self 로 읽은 사용자·에이전트(사람이면 null)와 서버 주소.
    * open 답 principal 이 이것과 같을 때만 holder 에 소유자를 등록한다. 없으면(옛 서버·계정 모름) 등록하지 않는다.
@@ -797,6 +807,7 @@ export async function runRemoteBridge(deps: BridgeDeps): Promise<RemoteResult> {
         }
       },
       devices: () => devices,
+      person: () => (person ? linkOwner(deps.owner, link.principal, deps.pcId) : undefined),
       trusted: async (keyId) => (await loadTrust(deps))?.browsers.some((item) => item.keyId === keyId) === true,
       closeChannel,
       refreshChannel,
@@ -1204,6 +1215,8 @@ interface RunnerHooks {
   listed(session: string, instance: string): Promise<boolean>;
   /** 기기 관리 — 없으면 device 명령은 거절 답. */
   devices(): DeviceManager | undefined;
+  /** 이 링크의 주체가 사람이면 그 사람(holder 에 등록된 것) — 에이전트의 연결이면 undefined. */
+  person(): SessionOwner | undefined;
   /** 그 브라우저 키가 지금 핀에 있나(confirm 때 다시 본다 — hello 뒤 지운 키가 활성되지 않게). */
   trusted(keyId: string): Promise<boolean>;
   closeChannel(channelId: string, reason: CloseReason, browser?: ChannelBrowser): Promise<void>;
@@ -1432,12 +1445,22 @@ class CommandRunner {
   /** 기기 관리 명령(approve-new-device §3-4) — 답 봉투 {opId, kind:"device", ok, detail?, result}. 세션 없음(AAD session ""). */
   private async device(wire: WireCommand, command: Extract<ChannelCommand, { kind: "device" }>, browser: ChannelBrowser): Promise<void> {
     this.deps.log.write({ event: "remote_command", type: "device", channelId: wire.channelId, n: wire.n, opId: command.opId,
-      ...(wire.requestId ? { requestId: wire.requestId } : {}) });
+      ...(wire.requestId ? { requestId: wire.requestId } : {}), action: command.action.action });
     const devices = this.hooks.devices();
     let failure: { code: string; message: string } | undefined;
     let result: Record<string, unknown> = {};
     if (this.remote() !== "on") {
       failure = { code: "REMOTE_OFF", message: "Terminals from the web are turned off on this PC." };
+    } else if (isRestartAction(command.action)) {
+      const viewer = this.hooks.person();
+      try {
+        if (!this.deps.restarter || !viewer) {
+          throw new TermError("TERM_BAD_REQUEST", "Only a person, through this PC's own connection, can restart its terminal sessions; nothing was changed.");
+        }
+        result = await this.deps.restarter.command(command.action, viewer);
+      } catch (error) {
+        failure = { code: errorCode(error), message: error instanceof Error ? error.message : String(error) };
+      }
     } else if (!devices) {
       failure = { code: "TERM_BAD_REQUEST", message: "This PC cannot manage devices (account unknown)." };
     } else {

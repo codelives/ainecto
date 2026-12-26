@@ -5,6 +5,8 @@ import type { AgentLogRecord } from "../../core/agent/log";
 import { runningPcs } from "../../core/pc/pcSession";
 import { auditPassed, provenanceWorkflow, reportsVersion, sameWorkflow, type ProvenanceWorkflow } from "../../core/pc/pcUpgrade";
 import { lastLine, type CommandResult, type CommandRunner } from "../../core/setup/commandRunner";
+import { ensurePrivateDir } from "../../core/fs/privateFiles";
+import { acquirePcSwapLock } from "../../core/term/daemonLock";
 import type { DaemonLog } from "../../core/term/daemonLog";
 import { listed, startPcSession, stopPc, type PcDeps } from "./pcCommand";
 
@@ -52,6 +54,23 @@ class Failed extends Error {
 }
 
 export async function executePcSwap(deps: SwapDeps): Promise<number> {
+  const { from, to, log } = deps;
+  const { paths } = deps.pc(from);
+  await ensurePrivateDir(paths.dir);
+  // «모든 세션 다시 시작» 도우미와 같은 잠금 — 겹치면 서로 띄운 PC 연결을 끈다. 이 목표는 다음 PC 연결이 다시 해 본다.
+  const lock = await acquirePcSwapLock(paths);
+  if (!lock) {
+    log.write({ event: "upgrade_failed", from, to, step: "lock", reason: "this PC's connection is being updated or restarted right now" });
+    return 1;
+  }
+  try {
+    return await swap(deps);
+  } finally {
+    lock.release();
+  }
+}
+
+async function swap(deps: SwapDeps): Promise<number> {
   const { from, to, log } = deps;
   const started = Date.now();
   log.write({ event: "upgrade_start", from, to });

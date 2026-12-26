@@ -93,6 +93,8 @@ export interface PcDeps {
   account: () => Promise<AccountSummary>;
   /** `ainecto setup` 그대로. */
   setup: () => Promise<number>;
+  /** 끊긴 «모든 세션 다시 시작»을 마저 한다(pcRestart.finishRestart) — 없으면 하지 않는다(시험). */
+  finishRestart?: (note: (line: string) => void) => Promise<void>;
   /** 브라우저 자동 등록(설계 auto-register-0.15.2) — 없으면 하지 않는다(시험). */
   register?: BrowserRegisterDeps;
 }
@@ -167,6 +169,8 @@ export async function executePcStart(deps: PcDeps): Promise<number> {
     await savePcSettings(deps.settingsPath, settings);
   }
 
+  // 터미널 세션 안에서는 하지 않는다 — 남은 세션을 닫는 일이라 이 명령까지 닫힌다.
+  if (!deps.register?.insideTermSession) await deps.finishRestart?.(note);
   if ((await upgradeDaemon(deps, note, key)) === "kept-old") {
     // ★옛 구조를 그대로 뒀으면 떠 있는 PC 연결도 그대로 — 갈아끼우면(stopPc) 유지를 고른 사람의 연결이 바뀐다(리뷰 r1 P0-2).
     const [pc] = runningPcs(await listed(deps));
@@ -804,12 +808,12 @@ export async function stopPc(deps: PcDeps, pc: RunningPc): Promise<string> {
 }
 
 /** 끄려던 세션이 이미 없다 — 끝났거나, 같은 이름의 다른 세션으로 바뀌었다(그 세션은 끄지 않는다). */
-function gone(error: unknown): boolean {
+export function gone(error: unknown): boolean {
   return error instanceof TermError && (error.code === "TERM_NO_SESSION" || error.code === "SESSION_REPLACED");
 }
 
 /** 관리 명령을 한 번 돌려 본다(--version) — npx 첫 설치·네트워크 실패를 세션 밖에서 보인다. */
-async function prepare(deps: PcDeps): Promise<void> {
+export async function prepare(deps: PcDeps): Promise<void> {
   const [command, ...args] = deps.managedCommand(["--version"]);
   if (!command) {
     throw new Error("The PC connection command is empty.");
@@ -821,7 +825,7 @@ async function prepare(deps: PcDeps): Promise<void> {
   }
 }
 
-export async function listed(deps: PcDeps, connect: TermConnectOptions = { start: false }): Promise<ListedSession[]> {
+export async function listed(deps: Pick<PcDeps, "paths">, connect: TermConnectOptions = { start: false }): Promise<ListedSession[]> {
   const result = await termRequest(deps.paths, { op: "ls" }, connect);
   return listedSessions(result.daemon ? result.data : undefined);
 }

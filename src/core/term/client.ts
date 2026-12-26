@@ -381,8 +381,9 @@ export type SpawnOutcome = DaemonReadiness | { status: "silent" };
 
 /**
  * 상주 프로세스 하나를 띄운다 — CLI 가 바깥(`term daemon`)을, 바깥이 holder(`term holder`)를. 같은 node·같은 실행 인자·같은 진입 파일.
+ * ★env 는 다른 홈 폴더에서 시험 삼아 띄울 때만 준다(paths 와 그 환경의 홈이 같은 곳이어야 한다 — 띄운 프로세스는 제 홈에서 자리를 찾는다).
  */
-export async function spawnResident(paths: TermPaths, role: "daemon" | "holder"): Promise<SpawnOutcome> {
+export async function spawnResident(paths: TermPaths, role: "daemon" | "holder", env: NodeJS.ProcessEnv = process.env): Promise<SpawnOutcome> {
   // holder 는 자기 사본에서(설계 3-1 — 설치본·npx 캐시가 지워져도 새 PTY) · 번들 밖 실행은 지금 진입 그대로.
   const image = role === "holder" ? await prepareHolderImage(paths) : undefined;
   const entry = image?.entry ?? process.argv[1];
@@ -397,7 +398,7 @@ export async function spawnResident(paths: TermPaths, role: "daemon" | "holder")
     child = spawnDetached(process.execPath, [...process.execArgv, entry, "term", role, "--ready-fd", "3"], {
       cwd: paths.dir,
       stdio: ["ignore", "ignore", stderrFd, "pipe"],
-      env: process.env,
+      env,
     });
   } finally {
     closeSync(stderrFd);

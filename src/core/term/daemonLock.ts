@@ -96,6 +96,17 @@ export async function acquirePcBridgeLock(paths: TermPaths): Promise<{ release()
 }
 
 /**
+ * PC 연결을 갈아 끼우는 도우미 하나를 지키는 잠금 — 자동 업그레이드(pc swap)와 «모든 세션 다시 시작»(pc restart)이 같은 잠금을 쓴다: 둘이 겹치면 한쪽이 방금 띄운
+ * PC 연결을 다른 쪽이 끈다. 도우미가 끝날 때까지 쥔다(죽으면 OS 가 푼다). 남이 쥐고 있으면 undefined.
+ */
+export async function acquirePcSwapLock(paths: TermPaths): Promise<{ release(): void } | undefined> {
+  return await acquireProcessLock({
+    lockFile: paths.lockFile.replace(/daemon\.lock$/, "pc-swap.lock"),
+    abstractLockName: paths.abstractLockName.replace(/\.lock$/, "-pc-swap.lock"),
+  });
+}
+
+/**
  * 바깥 시작 잠금(세션 유지 구조 설계 3-4) — 바깥 시작·넘기기를 한 줄로 세운다(두 바깥이 동시에 임대를 다투거나 포인터를 바꾸지 않게).
  * 쥘 때까지 기다린다(최대 ms) — 못 쥐면 undefined. 바깥은 준비를 알리기 전에 놓는다. 데몬 잠금과 같은 수단 · 다른 이름.
  */

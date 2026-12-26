@@ -78,6 +78,12 @@ export type AgentLogRecord =
    * 자동 업그레이드(KAN-738 next.10) — pc run 이 도우미를 띄움(launch) · 도우미의 시작·끝·실패(어느 단계·사유·되돌림)·거절(증명 없음·
    * workflow 다름·audit 실패). 도우미가 부르는 바깥 명령·registry 는 upgrade_call 1줄 + upgrade_call_response 1줄(같은 callId).
    */
+  /** «모든 세션 다시 시작»(pcRestart.ts) — 도우미 띄움 · 시작 · 닫기 전에 적은 줄들(이름과 무엇으로 다시 여는지 — 명령은 남기지 않는다) · 끝 · 그만둔 자리와 까닭. */
+  | { event: "restart_launch"; id: string; pid?: number; error?: string }
+  | { event: "restart_start"; id: string; idle: boolean }
+  | { event: "restart_closing"; id: string; sessions: { name: string; how: string }[] }
+  | { event: "restart_done"; id: string; ms: number }
+  | { event: "restart_failed"; id?: string; step: string; reason: string }
   | { event: "upgrade_launch"; from: string; to: string; pid?: number; error?: string }
   | { event: "upgrade_start"; from: string; to: string }
   | { event: "upgrade_call"; callId: string; step: string; command: string }

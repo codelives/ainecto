@@ -119,7 +119,7 @@ export type ChannelCommand =
   | { kind: "kill"; opId: string; session: string; instance: string }
   | { kind: "label"; opId: string; session: string; instance: string; label: string }
   /** 기기 관리(approve-new-device §3-4) — 세션 없음 · 답 있음. 무엇을 하는지는 봉인 안에만(서버는 kind 만 본다). */
-  | { kind: "device"; opId: string; action: DeviceAction }
+  | { kind: "device"; opId: string; action: DeviceAction | RestartAction }
   /** 이미지 붙여넣기(계약 §1) — kill 과 같은 선 위 칸 · 답 result.path. mime·크기·magic 검사는 저장하는 곳(remoteImage)이 한다. */
   | { kind: "image"; opId: string; session: string; instance: string; mime: string; bytes: Buffer }
   /**
@@ -145,6 +145,20 @@ export type DeviceAction =
   | { action: "approve"; transcript: Uint8Array; accept: boolean }
   | { action: "list" }
   | { action: "remove"; keyId: string };
+
+/**
+ * «모든 세션 다시 시작» — 등록한 브라우저의 사람만(연결 주체까지 다리가 본다). restart-plan: 무엇이 닫히나 · restart: 그 확인 창(plan)대로 닫고 다시 연다 ·
+ * restart-result: 결과 · restore: 못 연 것을 한 번 더.
+ */
+export type RestartAction =
+  | { action: "restart-plan" }
+  | { action: "restart"; plan: string }
+  | { action: "restart-result"; id?: string }
+  | { action: "restore" };
+
+export function isRestartAction(action: DeviceAction | RestartAction): action is RestartAction {
+  return action.action === "restore" || action.action.startsWith("restart");
+}
 
 /** hello 를 검증할 신뢰 — 다리가 hello 마다 pc-keys.json 에서 다시 읽는다(§6). */
 export interface HelloTrust {
@@ -613,7 +627,7 @@ function base64Bytes(value: unknown): Buffer | undefined {
 }
 
 /** device 본문의 action(순수) — 모양이 틀리면 undefined. */
-function deviceAction(body: Record<string, unknown>): DeviceAction | undefined {
+function deviceAction(body: Record<string, unknown>): DeviceAction | RestartAction | undefined {
   switch (body.action) {
     case "pending":
       return { action: "pending" };
@@ -627,6 +641,15 @@ function deviceAction(body: Record<string, unknown>): DeviceAction | undefined {
       const keyId = text(body.keyId);
       return keyId ? { action: "remove", keyId } : undefined;
     }
+    case "restart-plan":
+    case "restore":
+      return { action: body.action };
+    case "restart": {
+      const plan = text(body.plan);
+      return plan ? { action: "restart", plan } : undefined;
+    }
+    case "restart-result":
+      return body.id === undefined || text(body.id) ? { action: "restart-result", ...(text(body.id) ? { id: text(body.id) } : {}) } : undefined;
     default:
       return undefined;
   }
