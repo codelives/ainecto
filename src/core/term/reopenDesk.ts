@@ -2,6 +2,7 @@ import type { DaemonLog } from "./daemonLog";
 import { errorCode, errorMessage } from "./errors";
 import type { ManifestEntry } from "./manifest";
 import type { RestartBook, RestartEntry } from "./restartBook";
+import { OPTIONS_UNCLEAR } from "./restartPlan";
 import type { TermSession } from "./session";
 
 /**
@@ -131,6 +132,11 @@ export class ReopenDesk {
   private async openOne(book: RestartBook, entry: RestartEntry, command: string[] | null): Promise<void> {
     if (this.host.signal.aborted) return;
     delete entry.opened;
+    if (entry.failed === OPTIONS_UNCLEAR) {
+      this.waiting.delete(entry.name);
+      this.fail(entry, OPTIONS_UNCLEAR, "its options could not be carried over, so the tool was not started");
+      return await this.save(book);
+    }
     this.waiting.add(entry.name);
     try {
       const session = await this.host.open(entry, command);

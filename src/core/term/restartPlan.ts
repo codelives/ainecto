@@ -1,6 +1,6 @@
 import { open, readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { foregroundProcesses, openFiles, processAccountFolders, processWords, shellLineCommand, type AccountFolders, type ForegroundProbe, type ProcessWords } from "../os/launch";
+import { foregroundProcesses, openFiles, processAccountFolders, processWords, shellLineCommand, type AccountFolders, type ForegroundProbe } from "../os/launch";
 import { foregroundOf } from "./agentPaste";
 import { conversationsOf } from "./agyConversation";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
@@ -12,7 +12,8 @@ import { TERM_AGENT_TOOLS, toolOfExe, type TermAgentTool } from "./termRules";
 /**
  * «모든 세션 다시 시작»에서 세션 하나를 무엇으로 다시 열지 정한다 — ★대화를 잃지 않는 것이 먼저다.
  *   번호를 확인했으면 그 대화로 · 번호를 모르거나 못 믿으면 새로 열지 않고 그 도구의 대화 목록으로 · 아직 말을 건 적이 없다고 확인했을 때만 새로.
- *   처음 줬던 명령을 그대로 다시 돌리지 않는다(첫 질문이 들어 있으면 같은 질문이 또 간다) — 아는 옵션만 남긴다.
+ *   처음 줬던 명령을 그대로 다시 돌리지 않는다(첫 질문이 들어 있으면 같은 질문이 또 간다) — 대화와 질문만 빼고 옵션은 남긴다.
+ * ★권한이 전보다 넓어지지 않는다: 제한이었을 수 있는 옵션을 옮길 수 없으면 도구를 열지 않는다({@link OPTIONS_UNCLEAR} — 못 연 것으로 알린다).
  * 다른 프로세스에게서 읽는 것은 실행 파일·실행 낱말·연 파일 이름·계정 폴더 두 값뿐이다. 읽은 글은 판정에만 쓰고 남기지 않는다.
  */
 export async function planRestart(sessions: readonly ListedSession[], probe: RestartProbe): Promise<RestartEntry[]> {
@@ -25,7 +26,7 @@ export async function planRestart(sessions: readonly ListedSession[], probe: Res
 /** 다른 프로세스와 도구의 자료 폴더에서 읽는 것 — 시험이 바꿔 끼운다. */
 export interface RestartProbe {
   foreground(ptyPid: number): Promise<ForegroundProbe>;
-  words(pid: number): Promise<ProcessWords | undefined>;
+  words(pid: number): Promise<string[] | undefined>;
   account(pid: number): Promise<AccountFolders | undefined>;
   files(pid: number): Promise<string[] | undefined>;
   /** `~` — 계정 폴더를 따로 정하지 않은 Claude·Codex 의 자료가 여기 아래에 있다. */
@@ -127,24 +128,30 @@ async function entryOf(sight: SessionSight, claimed: ReadonlySet<string>, probe:
     cols: session.cols,
     rows: session.rows,
   };
-  const entry = (command: string[] | null, how: Reopening, list?: string[]): RestartEntry => ({ name: session.name, cwd: session.cwd, command,
+  const entry = (command: string[] | null, how: Reopening, list?: string[] | false): RestartEntry => ({ name: session.name, cwd: session.cwd, command,
     createdAt: new Date().toISOString(), kind: "user", instance: session.instance ?? "", ...(session.label !== undefined ? { label: session.label } : {}),
     ...(session.project !== undefined ? { project: session.project } : {}), reopen: { ...reopen, ...(list ? { list } : {}) }, how });
   if (!tool) return entry(withoutTool(session.command), "command");
 
+  // 옮길 수 없는 옵션이 있다 — 도구를 열지 않는다. 사람이 «다시 열기»를 누르면 그 폴더의 셸로 열려, 거기서 직접 고를 수 있다.
+  const unclear = (): RestartEntry => ({ ...entry(null, "command"), failed: OPTIONS_UNCLEAR });
+
   // 옵션 — 준 명령에서. 셸에서 띄운 것과 제품이 옵션을 따로 붙인 작업자는 도는 프로세스의 낱말에서.
-  const running = !direct || (session.role === "sub" && direct.words.length === 0) ? front && await probe.words(front.processes.at(-1)!.pid) : undefined;
-  const given = running ? knownWords(tool, running.words.slice(1), running.exact) : knownWords(tool, direct?.words ?? [], true);
-  const build = direct?.build ?? ((words: readonly string[]) => insideShell([tool, ...words], probe.env));
-  const found = await conversationOf(tool, sight, given.conversation, claimed, probe);
-  const list = build(listWords(tool, given.options));
+  const running = !direct || (session.role === "sub" && direct.words.length === 0);
+  const words = running ? (await probe.words(front?.processes.at(-1)?.pid ?? session.pid))?.slice(1) : direct.words;
+  const given = words && toolOptions(tool, words);
+  if (!given) return unclear();
+  const build = direct?.build ?? ((next: readonly string[]) => insideShell([tool, ...next], probe.env));
+  const found = await conversationOf(tool, sight, given.asked, claimed, probe);
+  const listing = listWords(tool, given.options);
+  const list = listing && build(listing);
   switch (found.state) {
     case "known":
       return entry(build(resumeWords(tool, found.id, given.options)), "resume", list);
     case "none":
       return entry(build(given.options), "fresh");
     case "unsure":
-      return entry(list, "list");
+      return list ? entry(list, "list") : unclear();
   }
 }
 
@@ -171,51 +178,103 @@ function resumeWords(tool: TermAgentTool, id: string, options: readonly string[]
   return [tool === "claude" ? "--resume" : tool === "codex" ? "resume" : "--conversation", id, ...options];
 }
 
-/** 그 도구의 대화 목록 — agy 는 목록 화면이 하위 명령이고 옵션을 함께 받는지 알 수 없어 붙이지 않는다. */
-function listWords(tool: TermAgentTool, options: readonly string[]): string[] {
-  return tool === "agy" ? ["agentview"] : [tool === "claude" ? "--resume" : "resume", ...options];
-}
-
-/** 다시 열 때 남기는 옵션과 뒤따르는 값의 수. */
-const KEPT: Readonly<Record<TermAgentTool, Readonly<Record<string, 0 | 1>>>> = {
-  claude: { "--permission-mode": 1, "--dangerously-skip-permissions": 0, "--model": 1, "--effort": 1 },
-  codex: { "-s": 1, "--sandbox": 1, "-a": 1, "--ask-for-approval": 1, "-m": 1, "--model": 1, "-c": 1, "--approve-for-me": 0,
-    "--dangerously-bypass-approvals-and-sandbox": 0 },
-  agy: { "--mode": 1, "--model": 1, "--effort": 1, "--dangerously-skip-permissions": 0 },
-};
-
-/** 알지만 옮기지 않는 것 — 어느 대화를 열지(다시 정한다)와 제품이 세션마다 새로 붙이는 것. id: 뒤에 대화 번호가 올 수 있다. */
-const DROPPED: Readonly<Record<TermAgentTool, Readonly<Record<string, 0 | "id">>>> = {
-  claude: { "--resume": "id", "-r": "id", "--session-id": "id", "--continue": 0, "-c": 0 },
-  codex: { resume: "id", "--last": 0, "--all": 0, "--no-daemon": 0 },
-  agy: { "--conversation": "id", "--resume": "id", "-r": "id", "--continue": 0, "-c": 0, "--no-server": 0 },
-};
+/** agy 의 옵션 중 빠져도 권한이 넓어지지 않는 것. */
+const AGY_LOSABLE: readonly string[] = ["--dangerously-skip-permissions", "--model", "--effort", "--add-dir", "--log-file"];
 
 /**
- * 도구에 준 낱말 → 남길 옵션과 그때 청한 대화 번호. 모르는 낱말(첫 질문·모르는 옵션과 그 값)은 뺀다. 순수 함수.
- * ★exact 가 아니면(공백으로 가른 글) 모르는 낱말에서 멈춘다 — 그 뒤는 질문 속의 글일 수 있고, 질문에 적힌 `--dangerously-skip-permissions` 를 옵션으로 읽으면
- *   권한이 넓어진다. 따옴표가 든 `-c` 값도 잘린 것일 수 있어 뺀다.
+ * 그 도구의 대화 목록 — agy 는 목록 화면이 하위 명령이고 권한 옵션을 받지 않는다(1.6.4 도움말). 빠지면 권한이 넓어질 수 있는 옵션이 있으면 undefined.
  */
-export function knownWords(tool: TermAgentTool, words: readonly string[], exact: boolean): { options: string[]; conversation?: string } {
+function listWords(tool: TermAgentTool, options: readonly string[]): string[] | undefined {
+  if (tool !== "agy") return [tool === "claude" ? "--resume" : "resume", ...options];
+  return options.every((word) => !word.startsWith("-") || AGY_LOSABLE.includes(word)) ? ["agentview"] : undefined;
+}
+
+/** 옮길 수 없는 옵션이 있어 열지 않은 줄의 `failed`(restartBook) — 새 holder 도 처음에는 열지 않는다(reopenDesk). */
+export const OPTIONS_UNCLEAR = "TERM_RESTART_OPTIONS";
+
+/** 옵션 뒤에 오는 값 — 0: 없음 · 1: 한 낱말 · "?": 다음 낱말이 옵션이 아니면 그것 · "*": 한 낱말과, 다음 옵션 앞까지 모두. */
+type Values = 0 | 1 | "?" | "*";
+type OptionTable = Readonly<Record<TermAgentTool, Readonly<Record<string, Values>>>>;
+
+/** 다시 열 때 그대로 남기는 옵션 — 권한·제한·설정·모델. 값의 모양은 각 도구의 `--help`(Claude 2.1.358 · Codex 0.178.0 · agy 1.6.4)에서. */
+const KEPT: OptionTable = {
+  claude: {
+    "--permission-mode": 1, "--dangerously-skip-permissions": 0, "--allow-dangerously-skip-permissions": 0, "--restricted": 0,
+    "--allowedTools": "*", "--allowed-tools": "*", "--disallowedTools": "*", "--disallowed-tools": "*", "--tools": "*", "--add-dir": "*",
+    "--settings": 1, "--setting-sources": 1, "--mcp-config": "*", "--strict-mcp-config": 0, "--plugin-dir": 1, "--plugin-url": 1, "--safe-mode": 0, "--bare": 0,
+    "--model": 1, "--fallback-model": 1, "--effort": 1, "--betas": "*", "--autocompact": 1, "--agent": 1, "--agents": 1,
+    "--system-prompt": 1, "--append-system-prompt": 1, "--system-prompt-snapshot": 1, "--exclude-dynamic-system-prompt-sections": 0, "--disable-slash-commands": 0,
+    "--chrome": 0, "--no-chrome": 0, "--ide": 0, "--brief": 0, "--name": 1, "-n": 1, "--verbose": 0, "--debug": "?", "-d": "?", "--debug-file": 1,
+    "--ax-screen-reader": 0, "--remote-control": "?", "--remote-control-session-name-prefix": 1, "--prompt-suggestions": "?",
+  },
+  codex: {
+    "--sandbox": 1, "-s": 1, "--ask-for-approval": 1, "-a": 1, "--approve-for-me": 0, "--dangerously-bypass-approvals-and-sandbox": 0,
+    "--dangerously-bypass-hook-trust": 0, "--add-dir": 1, "--cd": 1, "-C": 1, "--config": 1, "-c": 1, "--profile": 1, "-p": 1, "--strict-config": 0,
+    "--enable": 1, "--disable": 1, "--model": 1, "-m": 1, "--oss": 0, "--local-provider": 1, "--search": 0, "--no-alt-screen": 0,
+    "--remote": 1, "--remote-auth-token-env": 1,
+  },
+  agy: {
+    "--mode": 1, "--sandbox": 0, "--dangerously-skip-permissions": 0, "--settings": 1, "--add-dir": 1, "--project": 1, "--agent": 1, "--model": 1, "--effort": 1,
+    "--disable-slash-commands": 0, "--server": 0, "--remote-agent": 0, "--remote-control": 0, "--log-file": 1,
+  },
+};
+
+/** 빼는 옵션 — 어느 대화를 열지(다시 정한다) · 첫 질문에 딸린 것 · 제품이 세션마다 새로 붙이는 것. */
+const DROPPED: OptionTable = {
+  claude: { "--resume": "?", "-r": "?", "--continue": 0, "-c": 0, "--session-id": 1, "--fork-session": 0, "--from-pr": "?", "--teleport": "?", "--file": "*" },
+  codex: { "--last": 0, "--all": 0, "--include-non-interactive": 0, "--image": "*", "-i": "*", "--no-daemon": 0 },
+  agy: { "--conversation": 1, "--resume": 1, "-r": 1, "--continue": 0, "-c": 0, "--prompt-interactive": 1, "-i": 1, "--new-project": 0, "--no-server": 0 },
+};
+
+/** 다시 주면 다른 자리에서 새로 시작하는 옵션 — 옮기지도 빼지도 못한다(빼면 격리한 폴더가 아니라 원래 폴더에서 일한다). */
+const ELSEWHERE: Readonly<Record<TermAgentTool, readonly string[]>> = {
+  claude: ["--worktree", "-w", "--tmux", "--cloud", "--background", "--bg"],
+  codex: ["--worktree", "--cloud"],
+  agy: [],
+};
+
+/** 우리 우편 도구의 인자(mailLaunch.withMailTool) — 다시 열 때 새로 붙는다. */
+const OUR_MAIL = /^(mcp_servers\.|\{"mcpServers":\{"|mcp__)ainecto_mail_/;
+
+/**
+ * 도구에 준 낱말 → 남길 옵션과 그때 청한 대화(번호 · 이어 열기는 했는데 번호를 모르면 null). 첫 질문과 하위 명령은 뺀다. 순수 함수.
+ * 표에 없는 옵션은 그대로 넘긴다(그 도구가 아는 것이라 떴다). ★단 뒤에 글이 오면 그 옵션의 값인지 첫 질문인지 알 수 없다 — undefined(열지 않는다).
+ */
+export function toolOptions(tool: TermAgentTool, words: readonly string[]): { options: string[]; asked?: string | null } | undefined {
   const options: string[] = [];
-  let conversation: string | undefined;
-  for (let at = 0; at < words.length && words[at] !== "--"; at += 1) {
+  let asked: string | null | undefined;
+  for (let at = 0; at < words.length && words[at] !== "--"; ) {
     const word = words[at]!;
-    const next = words[at + 1];
-    if (Object.hasOwn(DROPPED[tool], word)) {
-      if (DROPPED[tool][word] === "id" && next !== undefined && isUuid(next)) {
-        conversation = next;
-        at += 1;
-      }
-    } else if (!Object.hasOwn(KEPT[tool], word)) {
-      if (!exact) break;
-    } else if (KEPT[tool][word] === 0) options.push(word);
-    else if (next !== undefined && next !== "" && !next.startsWith("-")) {
-      if (!next.startsWith("mcp_servers.ainecto_mail_") && (exact || !/["']/.test(next))) options.push(word, next);
-      at += 1;
+    at += 1;
+    if (!/^-./.test(word)) {
+      // Codex 는 이어 열기가 하위 명령이고 번호는 그 뒤 어디에나 온다.
+      if (tool === "codex" && asked === undefined && (word === "resume" || word === "fork")) asked = null;
+      else if (asked === null && tool === "codex" && isUuid(word)) asked = word;
+      continue;
     }
+    const name = word.startsWith("--") ? word.split("=", 1)[0]! : word;
+    const dropped = Object.hasOwn(DROPPED[tool], name);
+    const takes = dropped ? DROPPED[tool][name] : Object.hasOwn(KEPT[tool], name) ? KEPT[tool][name] : undefined;
+    const values = name === word ? valuesAt(words, at, takes ?? "?") : [];
+    at += values.length;
+    if (dropped) {
+      const id = values[0] ?? word.slice(name.length + 1);
+      if (RESUMES.includes(name)) asked = isUuid(id) ? id : null;
+    } else if (ELSEWHERE[tool].includes(name) || (takes === undefined && values.length > 0)) return undefined;
+    else if (values.length === 0 || !values.every((value) => OUR_MAIL.test(value))) options.push(word, ...values);
   }
-  return { options, ...(conversation !== undefined ? { conversation } : {}) };
+  return { options, ...(asked !== undefined ? { asked } : {}) };
+}
+
+/** 이어 열기 — 뒤의 값이 대화 번호다. */
+const RESUMES: readonly string[] = ["--resume", "-r", "--session-id", "--conversation", "--continue", "-c"];
+
+function valuesAt(words: readonly string[], at: number, takes: Values): string[] {
+  const isValue = (word: string | undefined): boolean => word !== undefined && !/^-./.test(word);
+  if (takes === 0 || (takes === "?" && !isValue(words[at]))) return [];
+  let end = at + 1;
+  while (takes === "*" && isValue(words[end])) end += 1;
+  return words.slice(at, end);
 }
 
 /** 지금 그 세션이 하고 있는 대화 — known: 확인함 · none: 아직 대화가 없음을 확인함 · unsure: 모르거나 여럿이다. */
@@ -223,8 +282,8 @@ type Conversation = { state: "known"; id: string } | { state: "none" } | { state
 
 const UNSURE: Conversation = { state: "unsure" };
 
-/** asked = 그 세션을 열 때 청한 번호 — 안에서 다른 대화로 옮겼을 수 있어, 지금 번호를 확인할 길이 없으면 이것만으로는 믿지 않는다. */
-async function conversationOf(tool: TermAgentTool, sight: SessionSight, asked: string | undefined, claimed: ReadonlySet<string>, probe: RestartProbe): Promise<Conversation> {
+/** asked = 그 세션을 열 때 청한 번호(null 은 이어 열었지만 번호를 모름) — 안에서 다른 대화로 옮겼을 수 있어, 지금 번호를 확인할 길이 없으면 이것만으로는 믿지 않는다. */
+async function conversationOf(tool: TermAgentTool, sight: SessionSight, asked: string | null | undefined, claimed: ReadonlySet<string>, probe: RestartProbe): Promise<Conversation> {
   switch (tool) {
     case "claude":
       return await claudeConversation(folderOf("CLAUDE_CONFIG_DIR", ".claude", sight, probe), sight.front, asked);
@@ -244,7 +303,7 @@ function folderOf(name: keyof AccountFolders, base: string, { account }: Session
 }
 
 /** Claude 는 도는 프로세스마다 `<설정 폴더>/sessions/<pid>.json` 에 지금 대화 번호를 적는다. 말을 건 적이 있으면 `projects/<폴더>/<번호>.jsonl` 이 있다. */
-async function claudeConversation(folder: string, front: FrontTool | undefined, asked: string | undefined): Promise<Conversation> {
+async function claudeConversation(folder: string, front: FrontTool | undefined, asked: string | null | undefined): Promise<Conversation> {
   for (const { pid, startedBy } of front?.processes ?? []) {
     const record = await readJson(join(folder, "sessions", `${pid}.json`));
     // 앞서 같은 pid 를 쓰던 프로세스가 남긴 것이면 이 프로세스보다 먼저 적혔다. 생성 시각은 1초 단위라 그만큼 늦춰 잡은 상한이다.
@@ -252,7 +311,7 @@ async function claudeConversation(folder: string, front: FrontTool | undefined, 
     if (record?.pid !== pid || typeof record.sessionId !== "string" || !isUuid(record.sessionId) || !fresh) continue;
     if (await hasClaudeConversation(folder, record.sessionId)) return { state: "known", id: record.sessionId };
     // 이어 열고 아직 말을 안 걸었으면 새 번호에는 파일이 없다 — 청한 대화가 그 대화다.
-    return asked !== undefined && await hasClaudeConversation(folder, asked) ? { state: "known", id: asked } : { state: "none" };
+    return asked && await hasClaudeConversation(folder, asked) ? { state: "known", id: asked } : { state: "none" };
   }
   return UNSURE;
 }
@@ -269,7 +328,7 @@ const ROLLOUT = /[\\/]rollout-[^\\/]*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
  * Codex 의 지금 대화 — 연 대화 파일이 하나면 그것. 안 열어 뒀으면 «이 프로세스가 뜬 뒤에 바뀐, 같은 폴더의 사람이 쓰는 대화»가 하나뿐일 때 그것.
  * 하나인데 이 프로세스보다 먼저 시작한 대화면 청한 번호와 같을 때만 믿는다(같은 폴더의 다른 Codex 의 것일 수 있다). 하나도 없으면 아직 말을 안 건 것이다.
  */
-async function codexConversation(folder: string, { front, session, openRollout }: SessionSight, asked: string | undefined, claimed: ReadonlySet<string>): Promise<Conversation> {
+async function codexConversation(folder: string, { front, session, openRollout }: SessionSight, asked: string | null | undefined, claimed: ReadonlySet<string>): Promise<Conversation> {
   if (openRollout?.length === 1) return { state: "known", id: openRollout[0]! };
   const startedBy = front?.processes[0]?.startedBy;
   if (openRollout === undefined || openRollout.length > 1 || startedBy === undefined || !Number.isFinite(startedBy)) return UNSURE;
@@ -278,7 +337,7 @@ async function codexConversation(folder: string, { front, session, openRollout }
   const touched = (await Promise.all(files.map(async (file) => ({ ...file, at: await modifiedAt(file.path) })))).filter(({ at }) => at !== undefined && at >= since);
   const mine = (await Promise.all(touched.map(async ({ id, path }) => ({ id, meta: await rolloutMeta(path) })))).filter(({ meta }) => meta?.cwd === session.cwd && meta.person);
   const [only, ...others] = mine;
-  if (!only) return asked === undefined ? { state: "none" } : files.some(({ id }) => id === asked) ? { state: "known", id: asked } : UNSURE;
+  if (!only) return asked === undefined ? { state: "none" } : asked !== null && files.some(({ id }) => id === asked) ? { state: "known", id: asked } : UNSURE;
   return others.length === 0 && (only.meta!.startedAt >= since || only.id === asked) ? { state: "known", id: only.id } : UNSURE;
 }
 

@@ -1,10 +1,12 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { parseDarwinAccountFolders, type ForegroundProbe, type ProcessWords } from "../src/core/os/launch";
+import { processAccountFolders, processWords, type ForegroundProbe } from "../src/core/os/launch";
 import type { ListedSession } from "../src/core/term/protocol";
-import { directTool, frontTool, knownWords, planRestart, withoutTool, type RestartProbe } from "../src/core/term/restartPlan";
+import { directTool, frontTool, OPTIONS_UNCLEAR, planRestart, toolOptions, withoutTool, type RestartProbe } from "../src/core/term/restartPlan";
 
 /** «모든 세션 다시 시작»에서 무엇으로 다시 열지 — 대화 번호 찾기와 다시 열 명령. 프로세스에서 읽는 것만 대역, 도구의 자료 폴더는 진짜 파일. */
 const A = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -56,11 +58,12 @@ const plan = async (one: ListedSession, given: RestartProbe) => {
 describe("Claude — 지금 대화 번호", () => {
   const at = { tables: { 100: direct(100, "claude") } };
 
-  it("프로세스가 적어 둔 번호로 · 옵션은 그대로 · 첫 질문과 모르는 옵션은 뺀다", async () => {
+  it("프로세스가 적어 둔 번호로 · 옵션은 그대로 · 첫 질문은 뺀다", async () => {
     await claudeNow(100, A);
     await claudeTalk(A);
-    expect(await plan(session({ command: ["claude", "--resume", B, "--permission-mode", "plan", "--add-dir", "/x", "--model", "opus", "고쳐 줘"] }), probe(at))).toEqual({
-      command: ["claude", "--resume", A, "--permission-mode", "plan", "--model", "opus"], how: "resume", list: ["claude", "--resume", "--permission-mode", "plan", "--model", "opus"] });
+    expect(await plan(session({ command: ["claude", "--resume", B, "--permission-mode", "plan", "--disallowedTools", "Bash", "Edit", "--model", "opus", "고쳐 줘"] }), probe(at))).toEqual({
+      command: ["claude", "--resume", A, "--permission-mode", "plan", "--disallowedTools", "Bash", "Edit", "--model", "opus"], how: "resume",
+      list: ["claude", "--resume", "--permission-mode", "plan", "--disallowedTools", "Bash", "Edit", "--model", "opus"] });
   });
 
   it("번호는 있는데 말을 건 적이 없으면 새로 · 이어 열고 말을 안 걸었으면 청한 그 대화", async () => {
@@ -127,6 +130,8 @@ describe("Codex — 지금 대화 번호", () => {
     expect(await plan(codex(), probe(at))).toMatchObject({ how: "fresh", command: ["codex", "-s", "read-only"] });
     expect(await plan(codex({ command: ["codex", "resume", A] }), probe(at))).toMatchObject({ how: "resume", command: ["codex", "resume", A] });
     expect(await plan(codex({ command: ["codex", "resume", B] }), probe(at))).toMatchObject({ how: "list" });
+    // 목록에서 골라 이어 연 것은 번호를 모른다 — «아직 말을 안 건 것»이 아니다.
+    expect(await plan(codex({ command: ["codex", "resume", "-s", "read-only"] }), probe(at))).toMatchObject({ how: "list", command: ["codex", "resume", "-s", "read-only"] });
   });
 
   it("먼저 시작한 대화 하나만 바뀌었으면 — 청한 번호와 같을 때만 믿는다", async () => {
@@ -144,19 +149,23 @@ describe("Codex — 지금 대화 번호", () => {
 describe("agy · 셸 · 그 밖의 명령", () => {
   const lock = (id: string) => `/u/.gemini/antigravity-cli/presence/${id}.lock`;
 
-  it("agy — 연 대화가 하나면 그것 · 없거나 여럿이면 대화 목록 화면", async () => {
-    const agy = session({ command: ["agy", "--mode", "plan"] });
+  it("agy — 연 대화가 하나면 그것 · 없거나 여럿이면 대화 목록 화면 · 목록이 못 받는 제한이 있으면 열지 않는다", async () => {
+    const agy = session({ command: ["agy", "--dangerously-skip-permissions", "--model", "m"] });
     const at = { tables: { 100: direct(100, "/opt/agy") } };
-    expect(await plan(agy, probe({ ...at, open: { 100: [lock(A)] } }))).toEqual({ command: ["agy", "--conversation", A, "--mode", "plan"], how: "resume", list: ["agy", "agentview"] });
+    expect(await plan(agy, probe({ ...at, open: { 100: [lock(A)] } }))).toEqual({ command: ["agy", "--conversation", A, "--dangerously-skip-permissions", "--model", "m"], how: "resume",
+      list: ["agy", "agentview"] });
     for (const open of [[], [lock(A), lock(B)]]) expect(await plan(agy, probe({ ...at, open: { 100: open } }))).toMatchObject({ command: ["agy", "agentview"], how: "list" });
+    const limited = session({ command: ["agy", "--sandbox"] });
+    expect(await plan(limited, probe({ ...at, open: { 100: [lock(A)] } }))).toEqual({ command: ["agy", "--conversation", A, "--sandbox"], how: "resume", list: undefined });
+    expect((await planRestart([limited], probe(at)))[0]).toMatchObject({ command: null, failed: OPTIONS_UNCLEAR });
   });
 
-  it("셸에서 띄운 도구 — 그 대화로 열고 끝나면 셸로 · 옵션은 첫 모르는 낱말 앞까지만(질문에 적힌 옵션을 읽지 않는다)", async () => {
+  it("셸에서 띄운 도구 — 그 대화로 열고 끝나면 셸로 · 제한은 남고, 질문에 적힌 옵션은 읽지 않는다", async () => {
     await claudeNow(101, A);
     await claudeTalk(A);
-    const words = async (): Promise<ProcessWords> => ({ words: ["claude", "--model", "opus", "왜", "--dangerously-skip-permissions", "가"], exact: false });
+    const words = async (): Promise<string[]> => ["claude", "왜 --dangerously-skip-permissions 가", "--disallowedTools", "Bash(git *)"];
     expect(await plan(session({ command: null }), probe({ tables: { 100: inShell(100, "claude") }, words }))).toMatchObject({ how: "resume",
-      command: ["/bin/zsh", "-lic", `claude --resume ${A} --model opus; exec /bin/zsh -l`] });
+      command: ["/bin/zsh", "-lic", `claude --resume ${A} --disallowedTools 'Bash(git *)'; exec /bin/zsh -l`] });
   });
 
   it("로그인 셸 한 줄로 연 도구(웹의 기본 Agent) — 같은 셸 모양 그대로", async () => {
@@ -165,13 +174,17 @@ describe("agy · 셸 · 그 밖의 명령", () => {
     expect(await plan(session({ command: ["/bin/zsh", "-lc", "claude"] }), probe({ tables: { 100: direct(100, "claude") } }))).toMatchObject({ command: ["/bin/zsh", "-lc", `claude --resume ${A}`] });
   });
 
-  it("작업자 — 제품이 따로 붙인 권한을 도는 프로세스에서 읽는다 · 총괄 관계는 옮기지 않는다", async () => {
+  it("작업자 — 제품이 따로 붙인 권한을 도는 프로세스에서 읽는다 · 못 읽으면 열지 않는다 · 총괄 관계는 옮기지 않는다", async () => {
     await claudeNow(100, A);
     await claudeTalk(A);
-    const words = async (): Promise<ProcessWords> => ({ words: ["claude", "--session-id", A, "--permission-mode", "bypassPermissions", "--mcp-config", "{}"], exact: false });
-    const [entry] = await planRestart([session({ role: "sub", parentInstance: B })], probe({ tables: { 100: direct(100, "claude") }, words }));
+    const words = async (): Promise<string[]> => ["claude", "--session-id", A, "--permission-mode", "bypassPermissions", "--mcp-config", '{"mcpServers":{"ainecto_mail_1":{}}}', "--allowedTools",
+      "mcp__ainecto_mail_1__mail_exchange"];
+    const worker = session({ role: "sub", parentInstance: B });
+    const at = { tables: { 100: direct(100, "claude") } };
+    const [entry] = await planRestart([worker], probe({ ...at, words }));
     expect(entry).toMatchObject({ command: ["claude", "--resume", A, "--permission-mode", "bypassPermissions"], reopen: { cols: 120, rows: 40 } });
     expect(entry!.reopen).not.toHaveProperty("main");
+    expect((await planRestart([worker], probe(at)))[0]).toMatchObject({ command: null, how: "command", failed: OPTIONS_UNCLEAR });
   });
 
   it("도구가 아닌 것 — 셸은 셸로, 명령은 그 명령으로 · 도구 이름이 든 셸 줄은 다시 돌리지 않는다", async () => {
@@ -183,11 +196,30 @@ describe("agy · 셸 · 그 밖의 명령", () => {
 });
 
 describe("읽기 — 순수 함수", () => {
-  it("knownWords — 아는 옵션만 · 이어 열기와 제품이 붙인 것은 뺀다 · `--` 뒤는 질문이다", () => {
-    expect(knownWords("codex", ["resume", "--no-daemon", "-c", "mcp_servers.ainecto_mail_1.command=\"x\"", A, "-c", "a=1", "-m", "gpt", "--", "-s", "x"], true)).toEqual({ options: ["-c", "a=1", "-m", "gpt"] });
-    expect(knownWords("claude", ["-r", A, "--dangerously-skip-permissions", "--model"], true)).toEqual({ options: ["--dangerously-skip-permissions"], conversation: A });
-    expect(knownWords("codex", ["-c", "x=\"a", "b\"", "-m", "gpt"], false)).toEqual({ options: [] });
-    expect(knownWords("agy", ["--no-server", "--conversation", A, "--mode", "plan"], false)).toEqual({ options: ["--mode", "plan"], conversation: A });
+  it("toolOptions — 대화 고르기·첫 질문·제품이 붙인 것은 빼고 옵션은 그대로 · `--` 뒤는 질문이다", () => {
+    expect(toolOptions("codex", ["-s", "read-only", "resume", "--no-daemon", "-c", "mcp_servers.ainecto_mail_1.command=\"x\"", A, "-c", "a=\"b c\"", "-i", "x.png", "y.png", "--", "-s", "x"]))
+      .toEqual({ options: ["-s", "read-only", "-c", "a=\"b c\""], asked: A });
+    expect(toolOptions("claude", [`--resume=${A}`, "--fork-session", "--tools", "", "--settings={\"a\": 1}", "--append-system-prompt", "- 짧게", "해 줘"]))
+      .toEqual({ options: ["--tools", "", "--settings={\"a\": 1}", "--append-system-prompt", "- 짧게"], asked: A });
+    expect(toolOptions("claude", ["-r", "보고서 정리"])).toEqual({ options: [], asked: null });
+    expect(toolOptions("agy", ["--no-server", "--conversation", A, "--mode", "plan", "-i", "--sandbox"])).toEqual({ options: ["--mode", "plan"], asked: A });
+  });
+
+  it("toolOptions — 세 도구의 제한 옵션이 하나도 빠지지 않는다", () => {
+    const limits: [Parameters<typeof toolOptions>[0], string[]][] = [
+      ["claude", ["--permission-mode", "plan", "--disallowed-tools", "Bash", "WebFetch", "--allowedTools", "Read", "--tools", "Read,Grep", "--restricted", "--strict-mcp-config", "--mcp-config", "a.json",
+        "--settings", "s.json", "--setting-sources", "project", "--add-dir", "../a", "../b", "--safe-mode"]],
+      ["codex", ["-s", "read-only", "-a", "on-request", "-c", "sandbox_mode=\"read-only\"", "-p", "careful", "--disable", "shell", "--add-dir", "../a", "-C", "sub"]],
+      ["agy", ["--mode", "plan", "--sandbox", "--settings", "s.json", "--add-dir", "../a"]],
+    ];
+    for (const [tool, words] of limits) expect(toolOptions(tool, [...words, "--", "질문"])).toEqual({ options: words });
+  });
+
+  it("toolOptions — 모르는 옵션은 그대로 넘기고, 뒤의 글이 값인지 질문인지 모르거나 다른 자리에서 새로 시작하는 것이면 열지 않는다", () => {
+    expect(toolOptions("claude", ["--new-limit", "--other=1", "--model", "opus"])).toEqual({ options: ["--new-limit", "--other=1", "--model", "opus"] });
+    expect(toolOptions("claude", ["--new-limit", "Bash"])).toBeUndefined();
+    expect(toolOptions("claude", ["--worktree"])).toBeUndefined();
+    expect(toolOptions("codex", ["--worktree", "-s", "read-only"])).toBeUndefined();
   });
 
   it("directTool — 따옴표·연산자가 든 셸 줄은 바로 띄운 것으로 보지 않는다", () => {
@@ -203,12 +235,15 @@ describe("읽기 — 순수 함수", () => {
     expect(frontTool({ ok: true, rows: rows.slice(0, 1) }, 100)).toBeUndefined();
   });
 
-  it("계정 폴더(macOS) — 다음 환경 이름을 떼고 · 인자에 적힌 같은 글은 세지 않고 · 환경이 가려졌으면 모른다", () => {
-    const text = (home: number, blocks: [string[], string[]][]) => `${home}\n${blocks.map(([all, args]) => `${all.map((line) => `${line}\n`).join("")}--\n${args.map((line) => `${line}\n`).join("")}==\n`).join("")}`;
-    const there = (path: string) => ["/a/my dir", "/c"].includes(path);
-    expect(parseDarwinAccountFolders(text(1, [[[" CLAUDE_CONFIG_DIR=/a/my dir CODEX_HOME"], []], [[" CODEX_HOME=/c"], []]]), there)).toEqual({ CLAUDE_CONFIG_DIR: "/a/my dir", CODEX_HOME: "/c" });
-    expect(parseDarwinAccountFolders(text(1, [[[" CLAUDE_CONFIG_DIR=/c x"], [" CLAUDE_CONFIG_DIR=/c x"]], [[], []]]), there)).toEqual({ CLAUDE_CONFIG_DIR: null, CODEX_HOME: null });
-    expect(parseDarwinAccountFolders(text(0, [[[], []], [[], []]]), there)).toBeUndefined();
-    expect(parseDarwinAccountFolders(text(1, [[[" CLAUDE_CONFIG_DIR=/gone"], []], [[], []]]), there)).toBeUndefined();
+  it.runIf(process.platform !== "win32")("도는 프로세스의 낱말과 계정 폴더 — 공백·빈 낱말까지 그대로 · 다른 환경 값은 오지 않는다", async () => {
+    const words = ["-e", "console.log('up'); setInterval(() => undefined, 1000)", "--", "왜 --model x", "", "CODEX_HOME=/in/words"];
+    const child = spawn(process.execPath, words, { env: { HOME: home, CLAUDE_CONFIG_DIR: "/a/my dir", OTHER: "1" }, stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      await once(child.stdout, "data");
+      expect((await processWords(child.pid!, 5000))!.slice(1)).toEqual(words);
+      expect(await processAccountFolders(child.pid!, 5000)).toEqual({ CLAUDE_CONFIG_DIR: "/a/my dir", CODEX_HOME: null });
+    } finally {
+      child.kill("SIGKILL");
+    }
   });
 });

@@ -6,7 +6,7 @@ import {
   type ChildProcessWithoutNullStreams,
   type StdioOptions,
 } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { readdir, readFile, readlink, rename, stat, symlink, unlink } from "node:fs/promises";
 import type { Socket } from "node:net";
 import { userInfo } from "node:os";
@@ -555,22 +555,26 @@ export async function openFiles(pid: number, timeoutMs: number, platform: NodeJS
   });
 }
 
-/** 그 프로세스의 실행 낱말들 — exact 가 거짓이면(macOS ps) 공백으로 이어진 글을 가른 것이라 따옴표로 묶인 한 낱말도 여럿으로 보인다. 못 보면 undefined. */
-export interface ProcessWords {
-  words: string[];
-  exact: boolean;
-}
+/**
+ * macOS 의 실행 낱말과 환경 — sysctl(KERN_PROCARGS2)이 주는 NUL 로 갈린 원래 배열. `ps` 는 공백으로 이어 붙여서, 첫 질문에 적힌 글과 옵션을 가를 수 없다.
+ * Node 에는 이 호출이 없어 macOS 에 들어 있는 perl 로 부른다: 202 = SYS_sysctl · (1, 49) = (CTL_KERN, KERN_PROCARGS2) · 1MB = KERN_ARGMAX.
+ * 받는 모양은 «낱말 수(int) · 실행 파일 · NUL 채움 · 낱말들 · 환경들». 환경은 perl 이 청한 이름만 남기고 버린다 — HOME 도 없으면 가려진 것이라 2 로 끝난다(모름).
+ */
+const DARWIN_ARGUMENTS = String.raw`my ($pid, @names) = @ARGV; my $text = "\0" x 1048576; my $size = pack("Q", length $text);
+syscall(202, pack("i3", 1, 49, $pid), 3, $text, $size, 0, 0) == 0 or exit 1;
+my $count = unpack("i", $text); $text = substr($text, 4, unpack("Q", $size) - 4); $text =~ s/^[^\0]*\0+//;
+my @env = split(/\0/, $text, -1); my @words = splice(@env, 0, $count);
+if (@names) { grep { /^HOME=/ } @env or exit 2; @words = grep { my $pair = $_; grep { index($pair, "$_=") == 0 } @names } @env; }
+print map { "$_\0" } @words;`;
 
-/** macOS `ps -ww -o command=` · Linux `/proc/<pid>/cmdline`. ★내용은 판정에만 쓴다 — 로그에 싣지 않는다(첫 질문이 들어 있을 수 있다). */
-export async function processWords(pid: number, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<ProcessWords | undefined> {
-  if (platform === "linux") {
-    const text = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "");
-    return text === "" ? undefined : { words: text.replace(/\0$/, "").split("\0"), exact: true };
-  }
-  if (platform !== "darwin") return undefined;
-  const probe = await captured("ps", ["-ww", "-o", "command=", "-p", String(pid)], undefined, timeoutMs);
-  const text = probe.ok ? probe.text.trim() : "";
-  return text === "" ? undefined : { words: text.split(/\s+/), exact: false };
+/** 그 프로세스의 실행 낱말들(정확한 배열) — 못 보면 undefined. ★내용은 판정에만 쓴다 — 로그에 싣지 않는다(첫 질문이 들어 있을 수 있다). */
+export async function processWords(pid: number, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string[] | undefined> {
+  const text = platform === "linux" ? await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "")
+    : platform === "darwin" ? await captured("/usr/bin/perl", ["-e", DARWIN_ARGUMENTS, String(pid)], undefined, timeoutMs).then((probe) => probe.ok ? probe.text : "") : "";
+  const words = text.split("\0").slice(0, -1);
+  // Node 프로그램이 제 이름(process.title)을 바꾸면 그 자리의 낱말이 지워지고 수만 남는다 — 스크립트 하나뿐이었으면 인자가 없던 것, 더 있었으면 모른다.
+  const erased = words.length > 1 && words.slice(1).every((word) => word === "");
+  return words.length === 0 || (erased && words.length > 2) ? undefined : erased ? words.slice(0, 1) : words;
 }
 
 /** Claude·Codex 의 계정 폴더를 정하는 두 환경 값 — null 은 «없음»(도구의 기본 폴더). */
@@ -579,42 +583,14 @@ export type AccountFolders = Record<(typeof ACCOUNT_FOLDERS)[number], string | n
 
 /**
  * 그 프로세스의 계정 폴더 두 값({@link ACCOUNT_FOLDERS}) — 못 보면 undefined(모름은 «없음»이 아니다).
- * ★이 프로세스로 들어오는 것은 이 두 값뿐이다: 다른 환경 값은 `grep` 이 먼저 버린다.
- *   macOS : `ps -E` 는 «인자들 뒤에 환경»을 한 줄로 낸다. 인자 속의 같은 글은 인자만 낸 줄(`ps` 두 번째)에도 있으니 그 수만큼 앞에서 뺀다.
- *           HOME 도 안 보이면 환경이 가려진 프로세스다(모름).
- *   Linux : `/proc/<pid>/environ`(NUL 로 갈린 정확한 값) — 끝 코드 1 은 «없음», 2 는 못 읽음.
+ * ★이 프로세스로 들어오는 것은 이 두 값뿐이다: 다른 환경 값은 `grep`·perl 이 먼저 버린다.
+ *   macOS : {@link DARWIN_ARGUMENTS} · Linux : `/proc/<pid>/environ`(NUL 로 갈린 정확한 값) — 끝 코드 1 은 «없음», 2 는 못 읽음.
  */
 export async function processAccountFolders(pid: number, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<AccountFolders | undefined> {
-  if (platform === "linux") {
-    const probe = await captured("sh", ["-c", `grep -azE "^(${ACCOUNT_FOLDERS.join("|")})=" "/proc/$1/environ"; [ $? -le 1 ]`, "sh", String(pid)], undefined, timeoutMs);
-    return probe.ok ? accountFolders(probe.text.split("\0")) : undefined;
-  }
-  if (platform !== "darwin") return undefined;
-  const script = `all=$(ps -ww -E -o command= -p "$1"); args=$(ps -ww -o command= -p "$1"); printf '%s\\n' "$all" | grep -cE " HOME="; `
-    + `for name in ${ACCOUNT_FOLDERS.join(" ")}; do printf '%s\\n' "$all" | grep -oE " $name=[^=]*"; echo --; printf '%s\\n' "$args" | grep -oE " $name=[^=]*"; echo ==; done`;
-  const probe = await captured("sh", ["-c", script, "sh", String(pid)], undefined, timeoutMs);
-  return probe.ok ? parseDarwinAccountFolders(probe.text, existsSync) : undefined;
-}
-
-/**
- * {@link processAccountFolders} 의 macOS 출력 → 두 값. 첫 줄은 HOME 이 보인 줄 수, 그 뒤 값마다 «환경까지의 줄들 · `--` · 인자만의 줄들 · `==`». `[^=]*` 라서 값 뒤에
- * 다음 환경 이름이 붙어 온다 — 그 낱말을 뗀 것과 그대로인 것 가운데 실제로 있는 폴더를 고른다(폴더 이름의 공백과 가를 다른 길이 없다). 둘 다 없는 폴더면 모른다. 순수 함수.
- */
-export function parseDarwinAccountFolders(text: string, exists: (path: string) => boolean): AccountFolders | undefined {
-  const at = text.indexOf("\n");
-  const blocks = text.slice(at + 1).split("==\n");
-  if (at < 0 || !(Number(text.slice(0, at)) > 0) || blocks.length <= ACCOUNT_FOLDERS.length) return undefined;
-  const pairs: string[] = [];
-  for (const [index, name] of ACCOUNT_FOLDERS.entries()) {
-    const [all = "", inArguments = ""] = blocks[index]!.split("--\n").map((part) => part.split("\n").filter((line) => line !== ""));
-    const line = all[inArguments.length];
-    if (line === undefined) continue;
-    const given = line.slice(name.length + 2);
-    const value = [given.replace(/ [A-Za-z_][A-Za-z0-9_]*$/, ""), given].find(exists);
-    if (value === undefined) return undefined;
-    pairs.push(`${name}=${value}`);
-  }
-  return accountFolders(pairs);
+  const probe = platform === "linux"
+    ? await captured("sh", ["-c", `grep -azE "^(${ACCOUNT_FOLDERS.join("|")})=" "/proc/$1/environ"; [ $? -le 1 ]`, "sh", String(pid)], undefined, timeoutMs)
+    : platform === "darwin" ? await captured("/usr/bin/perl", ["-e", DARWIN_ARGUMENTS, String(pid), ...ACCOUNT_FOLDERS], undefined, timeoutMs) : undefined;
+  return probe?.ok ? accountFolders(probe.text.split("\0")) : undefined;
 }
 
 function accountFolders(pairs: readonly string[]): AccountFolders {
