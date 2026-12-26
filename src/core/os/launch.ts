@@ -567,6 +567,14 @@ my @env = split(/\0/, $text, -1); my @words = splice(@env, 0, $count);
 if (@names) { grep { /^HOME=/ } @env or exit 2; @words = grep { my $pair = $_; grep { index($pair, "$_=") == 0 } @names } @env; }
 print map { "$_\0" } @words;`;
 
+/** 그 프로세스가 지금 있는 폴더 — 셸에서 폴더를 옮긴 뒤 띄운 도구는 세션을 연 폴더에 있지 않다. 다른 OS 이거나 못 보면 undefined. */
+export async function processFolder(pid: number, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
+  if (platform === "linux") return await readlink(`/proc/${pid}/cwd`).catch(() => undefined);
+  if (platform !== "darwin") return undefined;
+  const probe = await captured("/usr/sbin/lsof", ["-nPw", "-a", "-p", String(pid), "-d", "cwd", "-Fn"], undefined, timeoutMs);
+  return probe.ok ? probe.text.split("\n").find((line) => line.startsWith("n"))?.slice(1) : undefined;
+}
+
 /** 그 프로세스의 실행 낱말들(정확한 배열) — 못 보면 undefined. ★내용은 판정에만 쓴다 — 로그에 싣지 않는다(첫 질문이 들어 있을 수 있다). */
 export async function processWords(pid: number, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string[] | undefined> {
   const text = platform === "linux" ? await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "")

@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { processAccountFolders, processWords, type ForegroundProbe } from "../src/core/os/launch";
+import { processAccountFolders, processFolder, processWords, type ForegroundProbe } from "../src/core/os/launch";
 import type { ListedSession } from "../src/core/term/protocol";
 import { directTool, frontTool, OPTIONS_UNCLEAR, planRestart, toolOptions, withoutTool, type RestartProbe } from "../src/core/term/restartPlan";
 
@@ -33,7 +33,7 @@ const session = (over: Partial<ListedSession>): ListedSession => ({ name: "s", p
 
 function probe(over: Partial<RestartProbe> & { tables?: Record<number, ForegroundProbe>; open?: Record<number, string[]> }): RestartProbe {
   return { home, env: { SHELL: "/bin/zsh" }, foreground: async (pid) => over.tables?.[pid] ?? { ok: false, reason: "no table" }, words: async () => undefined, account: async () => undefined,
-    files: async (pid) => over.open?.[pid] ?? [], ...over };
+    files: async (pid) => over.open?.[pid] ?? [], folder: async () => "/work", ...over };
 }
 
 async function file(path: string, text: string, at?: number): Promise<string> {
@@ -118,6 +118,22 @@ describe("Codex — 지금 대화 번호", () => {
     expect(await plan(codex(), probe(at))).toMatchObject({ how: "list", command: ["codex", "resume", "-s", "read-only"] });
   });
 
+  it("쓰기 잠금을 쥐었으면 그 번호 — 대화 파일이 없으면 아직 말을 안 건 것(같은 폴더의 다른 대화와 섞이지 않는다)", async () => {
+    await rollout(A);
+    const lock = (id: string) => ({ ...at, open: { 100: [`/h/.codex/thread-writer-locks/${id}.lock`] } });
+    expect(await plan(codex(), probe(lock(A)))).toMatchObject({ how: "resume", command: ["codex", "resume", A, "-s", "read-only"] });
+    expect(await plan(codex(), probe(lock(B)))).toMatchObject({ how: "fresh" });
+    expect(await plan(codex({ command: ["codex", "resume", B] }), probe(lock(B)))).toMatchObject({ how: "list" });
+  });
+
+  it("공용 서버를 거친 화면의 대화(source 가 vscode)도 사람 대화다 · 하위 에이전트의 것은 아니다 · -C 로 옮긴 폴더에서 찾는다", async () => {
+    await rollout(A, { source: "vscode" });
+    await rollout(B, { source: { subagent: {} } });
+    expect(await plan(codex(), probe(at))).toMatchObject({ how: "resume", command: ["codex", "resume", A, "-s", "read-only"] });
+    await rollout(A, { cwd: "/work/sub" });
+    expect(await plan(codex({ command: ["codex", "-C", "sub"] }), probe(at))).toMatchObject({ how: "resume", command: ["codex", "resume", A, "-C", "sub"] });
+  });
+
   it("같은 폴더에 둘이어도 하나가 자기 파일을 열어 뒀으면 나머지도 정해진다", async () => {
     const path = await rollout(A);
     await rollout(B);
@@ -166,6 +182,13 @@ describe("agy · 셸 · 그 밖의 명령", () => {
     const words = async (): Promise<string[]> => ["claude", "왜 --dangerously-skip-permissions 가", "--disallowedTools", "Bash(git *)"];
     expect(await plan(session({ command: null }), probe({ tables: { 100: inShell(100, "claude") }, words }))).toMatchObject({ how: "resume",
       command: ["/bin/zsh", "-lic", `claude --resume ${A} --disallowedTools 'Bash(git *)'; exec /bin/zsh -l`] });
+  });
+
+  it("셸에서 폴더를 옮긴 뒤 띄운 도구 — 그 폴더에서 찾고 그 폴더에서 다시 연다 · 폴더를 못 보면 열지 않는다", async () => {
+    await rollout(A, { cwd: "/moved" });
+    const at = { tables: { 100: inShell(100, "/opt/codex") }, words: async () => ["codex"] };
+    expect((await planRestart([session({ command: null })], probe({ ...at, folder: async () => "/moved" })))[0]).toMatchObject({ how: "resume", cwd: "/moved" });
+    expect((await planRestart([session({ command: null })], probe({ ...at, folder: async () => undefined })))[0]).toMatchObject({ command: null, cwd: "/work", failed: OPTIONS_UNCLEAR });
   });
 
   it("로그인 셸 한 줄로 연 도구(웹의 기본 Agent) — 같은 셸 모양 그대로", async () => {
@@ -237,11 +260,12 @@ describe("읽기 — 순수 함수", () => {
 
   it.runIf(process.platform !== "win32")("도는 프로세스의 낱말과 계정 폴더 — 공백·빈 낱말까지 그대로 · 다른 환경 값은 오지 않는다", async () => {
     const words = ["-e", "console.log('up'); setInterval(() => undefined, 1000)", "--", "왜 --model x", "", "CODEX_HOME=/in/words"];
-    const child = spawn(process.execPath, words, { env: { HOME: home, CLAUDE_CONFIG_DIR: "/a/my dir", OTHER: "1" }, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(process.execPath, words, { cwd: home, env: { HOME: home, CLAUDE_CONFIG_DIR: "/a/my dir", OTHER: "1" }, stdio: ["ignore", "pipe", "ignore"] });
     try {
       await once(child.stdout, "data");
       expect((await processWords(child.pid!, 5000))!.slice(1)).toEqual(words);
       expect(await processAccountFolders(child.pid!, 5000)).toEqual({ CLAUDE_CONFIG_DIR: "/a/my dir", CODEX_HOME: null });
+      expect(await processFolder(child.pid!, 5000)).toBe(await realpath(home));
     } finally {
       child.kill("SIGKILL");
     }

@@ -1,6 +1,6 @@
 import { open, readdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
-import { foregroundProcesses, openFiles, processAccountFolders, processWords, shellLineCommand, type AccountFolders, type ForegroundProbe } from "../os/launch";
+import { join, resolve } from "node:path";
+import { foregroundProcesses, openFiles, processAccountFolders, processFolder, processWords, shellLineCommand, type AccountFolders, type ForegroundProbe } from "../os/launch";
 import { foregroundOf } from "./agentPaste";
 import { conversationsOf } from "./agyConversation";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
@@ -19,7 +19,7 @@ import { TERM_AGENT_TOOLS, toolOfExe, type TermAgentTool } from "./termRules";
 export async function planRestart(sessions: readonly ListedSession[], probe: RestartProbe): Promise<RestartEntry[]> {
   const seen = await Promise.all(sessions.map((session) => lookAt(session, probe)));
   // 연 파일로 번호를 안 Codex 의 대화는 다른 세션의 후보에서 뺀다 — 같은 폴더에 Codex 가 둘일 때 하나라도 알면 나머지도 정해진다.
-  const claimed = new Set(seen.flatMap((sight) => sight.openRollout ?? []));
+  const claimed = new Set(seen.flatMap((sight) => sight.openThreads ?? []));
   return await Promise.all(seen.map((sight) => entryOf(sight, claimed, probe)));
 }
 
@@ -29,6 +29,7 @@ export interface RestartProbe {
   words(pid: number): Promise<string[] | undefined>;
   account(pid: number): Promise<AccountFolders | undefined>;
   files(pid: number): Promise<string[] | undefined>;
+  folder(pid: number): Promise<string | undefined>;
   /** `~` — 계정 폴더를 따로 정하지 않은 Claude·Codex 의 자료가 여기 아래에 있다. */
   home: string;
   /** 다시 열 때의 환경 — 셸 줄을 만들 로그인 셸을 고른다. */
@@ -38,7 +39,7 @@ export interface RestartProbe {
 export function systemRestartProbe(home: string, env: Record<string, string>): RestartProbe {
   const ms = DAEMON_RESPONSE_TIMEOUT_MS;
   return { home, env, foreground: (pid) => foregroundProcesses(pid, ms), words: (pid) => processWords(pid, ms), account: (pid) => processAccountFolders(pid, ms),
-    files: (pid) => openFiles(pid, ms) };
+    files: (pid) => openFiles(pid, ms), folder: (pid) => processFolder(pid, ms) };
 }
 
 /** 세션 하나를 한 번 본 것. */
@@ -51,7 +52,10 @@ interface SessionSight {
   account: AccountFolders | undefined;
   /** 앞의 도구가 연 파일들 — Codex·agy 만. 못 보면 undefined. */
   files: string[] | undefined;
-  openRollout: string[] | undefined;
+  /** Codex 가 쥐고 있는 대화들의 번호 — 대화 파일이거나 쓰기 잠금({@link CODEX_LOCK}). */
+  openThreads: string[] | undefined;
+  /** 도구가 있는 폴더 — 셸에서 띄운 것은 그 도구의 지금 폴더(셸에서 옮겨 갔을 수 있다). 못 보면 undefined. */
+  cwd: string | undefined;
 }
 
 interface DirectTool {
@@ -74,8 +78,10 @@ async function lookAt(session: ListedSession, probe: RestartProbe): Promise<Sess
     ?? (direct && { tool: direct.tool, processes: [{ pid: session.pid, startedBy: Date.parse(session.createdAt ?? "") + 1000 }] });
   const pid = front?.processes.at(-1)?.pid ?? session.pid;
   const tool = direct?.tool ?? front?.tool;
-  const [account, files] = await Promise.all([probe.account(pid), front && tool !== "claude" ? filesOf(front.processes.map((process) => process.pid), probe) : undefined]);
-  return { session, direct, front, account, files, openRollout: tool === "codex" ? files?.flatMap((file) => ROLLOUT.exec(file)?.[1] ?? []) : undefined };
+  const [account, files, cwd] = await Promise.all([probe.account(pid), front && tool !== "claude" ? filesOf(front.processes.map((process) => process.pid), probe) : undefined,
+    direct || !front ? session.cwd : probe.folder(pid)]);
+  const threads = files?.flatMap((file) => ROLLOUT.exec(file)?.[1] ?? CODEX_LOCK.exec(file)?.[1] ?? []);
+  return { session, direct, front, account, files, cwd, openThreads: tool === "codex" && threads ? [...new Set(threads)] : undefined };
 }
 
 async function filesOf(pids: readonly number[], probe: RestartProbe): Promise<string[] | undefined> {
@@ -128,7 +134,7 @@ async function entryOf(sight: SessionSight, claimed: ReadonlySet<string>, probe:
     cols: session.cols,
     rows: session.rows,
   };
-  const entry = (command: string[] | null, how: Reopening, list?: string[] | false): RestartEntry => ({ name: session.name, cwd: session.cwd, command,
+  const entry = (command: string[] | null, how: Reopening, list?: string[] | false): RestartEntry => ({ name: session.name, cwd: sight.cwd ?? session.cwd, command,
     createdAt: new Date().toISOString(), kind: "user", instance: session.instance ?? "", ...(session.label !== undefined ? { label: session.label } : {}),
     ...(session.project !== undefined ? { project: session.project } : {}), reopen: { ...reopen, ...(list ? { list } : {}) }, how });
   if (!tool) return entry(withoutTool(session.command), "command");
@@ -140,9 +146,10 @@ async function entryOf(sight: SessionSight, claimed: ReadonlySet<string>, probe:
   const running = !direct || (session.role === "sub" && direct.words.length === 0);
   const words = running ? (await probe.words(front?.processes.at(-1)?.pid ?? session.pid))?.slice(1) : direct.words;
   const given = words && toolOptions(tool, words);
-  if (!given) return unclear();
+  // 도구의 대화는 폴더마다 따로라, 셸에서 띄운 도구가 어느 폴더에 있는지 모르면 찾을 수도 이어 열 수도 없다.
+  if (!given || sight.cwd === undefined) return unclear();
   const build = direct?.build ?? ((next: readonly string[]) => insideShell([tool, ...next], probe.env));
-  const found = await conversationOf(tool, sight, given.asked, claimed, probe);
+  const found = await conversationOf(tool, sight, given, claimed, probe);
   const listing = listWords(tool, given.options);
   const list = listing && build(listing);
   switch (found.state) {
@@ -233,6 +240,12 @@ const ELSEWHERE: Readonly<Record<TermAgentTool, readonly string[]>> = {
   agy: [],
 };
 
+interface ToolOptions {
+  options: string[];
+  /** 이어 열라고 청한 대화 — null 은 번호를 모름 · 없으면 청하지 않았다. */
+  asked?: string | null;
+}
+
 /** 우리 우편 도구의 인자(mailLaunch.withMailTool) — 다시 열 때 새로 붙는다. */
 const OUR_MAIL = /^(mcp_servers\.|\{"mcpServers":\{"|mcp__)ainecto_mail_/;
 
@@ -240,7 +253,7 @@ const OUR_MAIL = /^(mcp_servers\.|\{"mcpServers":\{"|mcp__)ainecto_mail_/;
  * 도구에 준 낱말 → 남길 옵션과 그때 청한 대화(번호 · 이어 열기는 했는데 번호를 모르면 null). 첫 질문과 하위 명령은 뺀다. 순수 함수.
  * 표에 없는 옵션은 그대로 넘긴다(그 도구가 아는 것이라 떴다). ★단 뒤에 글이 오면 그 옵션의 값인지 첫 질문인지 알 수 없다 — undefined(열지 않는다).
  */
-export function toolOptions(tool: TermAgentTool, words: readonly string[]): { options: string[]; asked?: string | null } | undefined {
+export function toolOptions(tool: TermAgentTool, words: readonly string[]): ToolOptions | undefined {
   const options: string[] = [];
   let asked: string | null | undefined;
   for (let at = 0; at < words.length && words[at] !== "--"; ) {
@@ -283,12 +296,14 @@ type Conversation = { state: "known"; id: string } | { state: "none" } | { state
 const UNSURE: Conversation = { state: "unsure" };
 
 /** asked = 그 세션을 열 때 청한 번호(null 은 이어 열었지만 번호를 모름) — 안에서 다른 대화로 옮겼을 수 있어, 지금 번호를 확인할 길이 없으면 이것만으로는 믿지 않는다. */
-async function conversationOf(tool: TermAgentTool, sight: SessionSight, asked: string | null | undefined, claimed: ReadonlySet<string>, probe: RestartProbe): Promise<Conversation> {
+async function conversationOf(tool: TermAgentTool, sight: SessionSight, { asked, options }: ToolOptions, claimed: ReadonlySet<string>, probe: RestartProbe): Promise<Conversation> {
   switch (tool) {
     case "claude":
       return await claudeConversation(folderOf("CLAUDE_CONFIG_DIR", ".claude", sight, probe), sight.front, asked);
-    case "codex":
-      return await codexConversation(join(folderOf("CODEX_HOME", ".codex", sight, probe), "sessions"), sight, asked, claimed);
+    case "codex": {
+      const at = Math.max(options.lastIndexOf("-C"), options.lastIndexOf("--cd"));
+      return await codexConversation(join(folderOf("CODEX_HOME", ".codex", sight, probe), "sessions"), sight, resolve(sight.cwd!, at < 0 ? "" : options[at + 1]!), asked, claimed);
+    }
     case "agy": {
       // 대화가 안 보여도 «없음»이라고 말할 수 없다 — 공용 서버에 붙은 agy 는 대화를 그 서버가 쥔다.
       const [id, ...others] = conversationsOf(sight.files ?? []);
@@ -324,18 +339,25 @@ async function hasClaudeConversation(folder: string, id: string): Promise<boolea
 /** Codex 대화 파일 — `sessions/<년>/<월>/<일>/rollout-<시각>-<번호>.jsonl`. */
 const ROLLOUT = /[\\/]rollout-[^\\/]*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
 
+/** Codex 가 대화를 쓰는 동안 쥐는 잠금 — `thread-writer-locks/<번호>.lock`. 공용 서버에 붙지 않은 Codex 는 말을 걸기 전부터 쥔다. */
+const CODEX_LOCK = /[\\/]thread-writer-locks[\\/]([0-9a-f-]{36})\.lock$/;
+
 /**
- * Codex 의 지금 대화 — 연 대화 파일이 하나면 그것. 안 열어 뒀으면 «이 프로세스가 뜬 뒤에 바뀐, 같은 폴더의 사람이 쓰는 대화»가 하나뿐일 때 그것.
- * 하나인데 이 프로세스보다 먼저 시작한 대화면 청한 번호와 같을 때만 믿는다(같은 폴더의 다른 Codex 의 것일 수 있다). 하나도 없으면 아직 말을 안 건 것이다.
+ * Codex 의 지금 대화 — 쥐고 있는 대화가 하나면 그것(그 파일이 아직 없으면 말을 안 건 것). 쥔 것이 없으면(공용 서버에 붙었다 — 대화를 그 서버가 쥔다)
+ * «이 프로세스가 뜬 뒤에 바뀐, 같은 폴더의 사람이 쓰는 대화»가 하나뿐일 때 그것. 하나인데 이 프로세스보다 먼저 시작한 대화면 청한 번호와 같을 때만 믿는다
+ * (같은 폴더의 다른 Codex 의 것일 수 있다). 하나도 없으면 아직 말을 안 건 것이다.
  */
-async function codexConversation(folder: string, { front, session, openRollout }: SessionSight, asked: string | null | undefined, claimed: ReadonlySet<string>): Promise<Conversation> {
-  if (openRollout?.length === 1) return { state: "known", id: openRollout[0]! };
+async function codexConversation(folder: string, { front, openThreads }: SessionSight, cwd: string, asked: string | null | undefined, claimed: ReadonlySet<string>): Promise<Conversation> {
+  if (openThreads === undefined || openThreads.length > 1) return UNSURE;
+  const all = await rollouts(folder);
+  const [held] = openThreads;
+  if (held !== undefined) return all.some(({ id }) => id === held) ? { state: "known", id: held } : asked === undefined ? { state: "none" } : UNSURE;
   const startedBy = front?.processes[0]?.startedBy;
-  if (openRollout === undefined || openRollout.length > 1 || startedBy === undefined || !Number.isFinite(startedBy)) return UNSURE;
+  if (startedBy === undefined || !Number.isFinite(startedBy)) return UNSURE;
   const since = startedBy - 1000;
-  const files = (await rollouts(folder)).filter(({ id }) => !claimed.has(id));
+  const files = all.filter(({ id }) => !claimed.has(id));
   const touched = (await Promise.all(files.map(async (file) => ({ ...file, at: await modifiedAt(file.path) })))).filter(({ at }) => at !== undefined && at >= since);
-  const mine = (await Promise.all(touched.map(async ({ id, path }) => ({ id, meta: await rolloutMeta(path) })))).filter(({ meta }) => meta?.cwd === session.cwd && meta.person);
+  const mine = (await Promise.all(touched.map(async ({ id, path }) => ({ id, meta: await rolloutMeta(path) })))).filter(({ meta }) => meta?.cwd === cwd && meta.person);
   const [only, ...others] = mine;
   if (!only) return asked === undefined ? { state: "none" } : asked !== null && files.some(({ id }) => id === asked) ? { state: "known", id: asked } : UNSURE;
   return others.length === 0 && (only.meta!.startedAt >= since || only.id === asked) ? { state: "known", id: only.id } : UNSURE;
@@ -356,7 +378,10 @@ async function rollouts(folder: string): Promise<{ id: string; path: string }[]>
 /** 대화 파일의 첫 줄을 읽는 상한 — 첫 줄에 기본 지시문(base_instructions)이 통째로 들어 있어 길다. 넉넉히 잡은 어림값이고, 넘으면 모르는 파일로 본다. */
 const META_MAX_BYTES = 1_000_000;
 
-/** 대화 파일의 첫 줄(session_meta) — 폴더·시작 시각·사람이 여는 화면의 대화인가(`codex exec` 와 하위 에이전트의 것은 아니다). */
+/**
+ * 대화 파일의 첫 줄(session_meta) — 폴더·시작 시각·사람이 여는 화면의 대화인가. source 는 `codex exec` 가 "exec", 하위 에이전트가 객체이고, 사람의 화면은 "cli" 이거나
+ * 공용 서버를 거치면 "vscode" 다(0.178.0 실측) — 아는 값만 고르면 새 값이 «대화 없음»이 되므로, 아닌 것만 뺀다.
+ */
 async function rolloutMeta(path: string): Promise<{ cwd: string; startedAt: number; person: boolean } | undefined> {
   const file = await open(path, "r").catch(() => undefined);
   if (!file) return undefined;
@@ -371,7 +396,7 @@ async function rolloutMeta(path: string): Promise<{ cwd: string; startedAt: numb
     }
     const meta = parsed(Buffer.from(text.split("\n", 1)[0]!, "latin1").toString("utf8"))?.payload as Record<string, unknown> | undefined;
     const startedAt = typeof meta?.timestamp === "string" ? Date.parse(meta.timestamp) : Number.NaN;
-    return typeof meta?.cwd === "string" && Number.isFinite(startedAt) ? { cwd: meta.cwd, startedAt, person: meta.source === "cli" } : undefined;
+    return typeof meta?.cwd === "string" && Number.isFinite(startedAt) ? { cwd: meta.cwd, startedAt, person: typeof meta.source === "string" && meta.source !== "exec" } : undefined;
   } finally {
     await file.close();
   }
