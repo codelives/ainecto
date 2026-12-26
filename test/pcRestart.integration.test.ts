@@ -5,13 +5,18 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { termRequest } from "../src/core/term/client";
+import { idleRestartWatch } from "../src/adapters/cli/pcRestart";
+import { openAgentLog } from "../src/core/agent/log";
+import { accountKey } from "../src/core/pc/pcSettings";
+import { LOCAL_SCOPE, termRequest } from "../src/core/term/client";
 import { acquirePcSwapLock } from "../src/core/term/daemonLock";
 import { readEndedBook } from "../src/core/term/endedBook";
 import { readManifest } from "../src/core/term/manifest";
 import { termPaths } from "../src/core/term/paths";
 import { readRestartBook, writeRestartBook, type RestartBook } from "../src/core/term/restartBook";
-import { cli, env, holderPids, json, LONG, ok, outside, quote, rig, ROOT, sessions, TSX, until, useTermRig, VERIFIED } from "./termRig";
+import { FakeRemoteServer } from "./support/fakeRemoteServer";
+import { FakeWeb } from "./support/fakeWeb";
+import { cli, env, holderPids, json, LONG, ok, outside, pcBridgeSession, quote, rig, ROOT, sessions, sleep, startOuterAt, TSX, until, useTermRig, VERIFIED } from "./termRig";
 
 /**
  * «모든 세션 다시 시작» — 격리 HOME 의 진짜 도우미 프로세스·바깥·holder·PTY. 도구는 대화 파일의 모양만 흉내 낸 것(fixtures/fakeConversation.mjs), PC 연결의 명령만 대역.
@@ -104,7 +109,7 @@ const names = async () => (await sessions()).map((session) => session.name).sort
 describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
   it("대화·이름·프로젝트·옵션·계정 폴더·총괄까지 그대로 새 holder 에서 다시 열린다", async () => {
     await ok("term", "new", "shell", "--project", PROJECT);
-    await ok("term", "label", "shell", "배포 스크립트").catch(() => undefined);
+    expect(await outside({ op: "label", name: "shell", label: "배포 스크립트" })).toMatchObject({ ok: true });
     await tool("claude", ["claude", "--permission-mode", "plan", "첫 질문"], "사과");
     await tool("silent", ["claude", "--model", "opus"]);
     writeFileSync(join(rig.home, "codex-open"), "");
@@ -129,7 +134,7 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
     expect(after.map((session) => session.name).sort()).toEqual(before.map((session) => session.name).sort());
     expect(holderPids()).toHaveLength(1);
     expect(holderPids()).not.toContain(old);
-    expect(after.find((session) => session.name === "shell")).toMatchObject({ project: PROJECT, command: null });
+    expect(after.find((session) => session.name === "shell")).toMatchObject({ project: PROJECT, label: "배포 스크립트", command: null });
     // 같은 대화 · 첫 질문은 다시 가지 않는다 · 옵션은 그대로.
     const claude = runs("claude")[1]!;
     expect(claude).toMatchObject({ talk: ["사과"], listing: false });
@@ -254,6 +259,21 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
     expect((await readManifest(paths().manifest)).find((line) => line.name === "claude")!.reopen).toBeDefined();
   }, LONG * 2);
 
+  it("옮길 수 없는 옵션이 섞인 세션 — 도구를 열지 않고 못 연 것으로 알린다 · 제한 옵션은 그대로 옮긴다 · «다시 열기»는 그 폴더의 셸", async () => {
+    await tool("limited", ["claude", "--disallowedTools", "Bash", "--settings", "limits.json", "첫 질문"], "사과");
+    await tool("strange", ["claude", "--new-limit", "Bash"], "포도");
+    await run("pc");
+    expect((await restart()).code).toBe(0);
+    await done();
+    expect(runs("limited")[1]).toMatchObject({ talk: ["사과"], args: ["--resume", expect.any(String), "--disallowedTools", "Bash", "--settings", "limits.json"] });
+    expect(runs("strange")).toHaveLength(1);
+    expect((await book()).sessions.find((entry) => entry.name === "strange")).toMatchObject({ failed: "TERM_RESTART_OPTIONS" });
+    expect(await names()).toEqual(["ainecto-pc", "limited"]);
+    expect(await outside({ op: "reopen" })).toMatchObject({ ok: true, data: { sessions: 1 } });
+    await until(async () => (await sessions()).some((session) => session.name === "strange" && session.command === null), "a shell in its place");
+    expect(runs("strange")).toHaveLength(1);
+  }, LONG * 2);
+
   it("닫기 전에 그만두는 것들 — 요청 없음 · 다른 번호 · 새 판이 안 뜸 · 업데이트와 겹침 → 세션은 하나도 안 닫힌다", async () => {
     await tool("claude", ["claude"], "사과");
     await run("pc");
@@ -287,6 +307,83 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
     expect(await names()).toEqual(["ainecto-pc"]);
     expect((await readManifest(paths().manifest)).map((entry) => entry.name)).toContain("nap");
   }, LONG * 2);
+});
+
+describe.runIf(VERIFIED)("PC 연결과 함께 — 진짜 다리 + 서버 대역", () => {
+  const USER_ID = "5b1f2c9e-0a7d-4e63-8f41-9c2d7b6a3e10";
+  const PC_ID = "6f2c1d3e-0000-4000-8000-000000000001";
+
+  it("웹에서 만든 세션은 그 소유자의 것으로 다시 열리고, 웹 알림은 PC 연결이 붙으면 다시 켜진다", async () => {
+    const fake = new FakeRemoteServer();
+    fake.features = ["submitV1", "mailV1", "notifyV1", "termRulesV1"];
+    fake.principal = { userId: USER_ID, callerAgentUuid: null, pcId: PC_ID };
+    await fake.start();
+    try {
+      const keysPath = join(rig.home, ".ainecto", "pc-keys.json");
+      const key = accountKey(fake.endpoint, USER_ID);
+      const browser = await FakeWeb.create(fake, { userId: USER_ID, pcId: PC_ID, keysPath, accountKey: key });
+      const bridge = (): Promise<void> => pcBridgeSession([process.execPath, "--import", TSX, `--conditions=${rig.marker}`, join(ROOT, "test/fixtures/bridgeAt.ts"), fake.endpoint, PC_ID,
+        USER_ID, "null", JSON.stringify({ keysPath, accountKey: key, userId: USER_ID })]);
+      await bridge();
+      await until(() => fake.mailV1 === true, "linked");
+      await (await browser.connect()).createMain({ name: "mine", tool: "claude", mode: "plan", projectUuid: PROJECT });
+      await until(() => runs("mine").length === 1, "mine started");
+      await talk("mine", "사과");
+      await ok("term", "notify", "on", "mine", "--project", PROJECT);
+      const line = async (): Promise<Record<string, any>> => {
+        const listed = await termRequest(paths(), { op: "ls" }, { start: false, scope: LOCAL_SCOPE });
+        return (listed as { data: { sessions: Record<string, any>[] } }).data.sessions.find((session) => session.name === "mine")!;
+      };
+      const before = await line();
+      expect(before).toMatchObject({ role: "main", owner: { userId: USER_ID, subject: "person" }, notify: { filter: { projects: [PROJECT] } } });
+
+      expect(await restart()).toMatchObject({ code: 0 });
+      await done();
+      const after = await line();
+      expect(after.instance).not.toBe(before.instance);
+      expect(after).toMatchObject({ role: "main", owner: before.owner, project: PROJECT });
+      expect(after.notify ?? null).toBeNull();
+      expect(runs("mine")[1]).toMatchObject({ talk: ["사과"] });
+
+      // 도우미가 띄운 대역 대신 진짜 다리를 붙인다.
+      await ok("term", "kill", "ainecto-pc");
+      await bridge();
+      await until(async () => (await line()).notify !== undefined, "notifications are on again", LONG);
+      expect((await line()).notify.filter).toEqual(before.notify.filter);
+    } finally {
+      await fake.stop();
+    }
+  }, LONG * 2);
+
+  it("저절로 — holder 가 옛 판이고 세션이 0개일 때 도우미를 한 번 부른다 · 같은 판이거나 세션이 있거나 보는 사람이 있으면 부르지 않는다", async () => {
+    // 시험의 소스에는 판 번호가 없다 — 번호가 있는 holder 를 띄운다.
+    await startOuterAt("0.27.0");
+    await run("pc");
+    await ok("term", "new", "work");
+    const launched: string[] = [];
+    let agent = false;
+    const log = openAgentLog({ log: join(rig.home, "watch.log"), previousLog: join(rig.home, "watch.log.1") } as Parameters<typeof openAgentLog>[0]);
+    const watch = (cliVersion: string) => idleRestartWatch({ paths: paths(), log, launch: (id) => void launched.push(id), cliVersion, agentBusy: () => agent });
+    const look = async (seen: ReturnType<typeof watch>, watching = 0): Promise<void> => {
+      seen({ watching, remote: "on" } as Parameters<typeof seen>[0]);
+      await sleep(400);
+    };
+    const newer = watch("0.28.0");
+    await look(newer);
+    expect(launched, "세션이 있다").toEqual([]);
+    await ok("term", "kill", "work");
+    await look(watch("0.27.0"));
+    expect(launched, "같은 판").toEqual([]);
+    await look(newer, 1);
+    agent = true;
+    await look(newer);
+    agent = false;
+    expect(launched, "보는 사람 · 일하는 Agent").toEqual([]);
+    await look(newer);
+    await look(newer);
+    expect(launched).toHaveLength(1);
+    expect(await book()).toMatchObject({ id: launched[0], phase: "requested", idle: true, sessions: [] });
+  }, LONG);
 });
 
 describe.runIf(VERIFIED)("이미 나간 판의 holder 에서 — 새 판의 도우미가 혼자 간다", () => {
