@@ -7,7 +7,9 @@ import { dropRequest, restartOutcome, restartView } from "../src/adapters/cli/pc
 import { accountKey } from "../src/core/pc/pcSettings";
 import type { ListedSession, SessionOwner } from "../src/core/term/protocol";
 import { termPaths } from "../src/core/term/paths";
+import { sealedCommand } from "../src/core/term/remoteChannel";
 import { readRestartBook, writeRestartBook, type RestartBook, type RestartEntry } from "../src/core/term/restartBook";
+import contract from "./fixtures/restart-contract.json";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
 import { FakeWeb, type WebChannel } from "./support/fakeWeb";
 import { LONG, ok, pcBridgeSession, rig, ROOT, sessions, TSX, until, useTermRig, VERIFIED } from "./termRig";
@@ -39,6 +41,33 @@ describe("확인 창의 재료", () => {
     expect(restartView([shell], ME, false).lose).toEqual({});
     expect(restartView([shell, session("a", { mailPending: 2 }), session("b", { paired: true })], ME, true).lose).toEqual({ typed: true, commands: true, mails: 2, links: true });
     expect(restartView([session("a", { parentInstance: PROJECT })], ME, false).lose).toMatchObject({ links: true });
+  });
+});
+
+describe("웹과 같은 예시 파일(restart-contract.json)", () => {
+  const { requests, answers } = contract;
+
+  it("웹이 보내는 명령을 그대로 읽는다", () => {
+    for (const request of requests) {
+      const body = Buffer.from(JSON.stringify({ opId: PROJECT, ...request }));
+      expect(sealedCommand({ channelId: "c", n: 1, c: "x", kind: "device", opId: PROJECT }, body)).toEqual({ kind: "device", opId: PROJECT, action: request });
+    }
+  });
+
+  it("확인 창과 결과가 예시와 같은 칸이다", () => {
+    const { state: _state, plan: _plan, ...view } = answers.plan;
+    expect(restartView([
+      session("pay-screen", { agentState: "working", label: "결제 화면 고치기", project: PROJECT }), session("mail-draft", { agentState: "blocked", mailPending: 2 }),
+      session("theirs", { agentState: "working", owner: OTHER, label: "남의 일" }), session("idle"), session("shell", { command: null, tool: null }), session("pair", { paired: true }),
+    ], ME, true)).toEqual(view);
+    const book = (over: Partial<RestartBook>): RestartBook => ({ id: answers.done.id, phase: "done", at: "", sessions: [], ...over });
+    const entry = (over: Partial<RestartEntry>): RestartEntry => ({ name: "docs", cwd: "/w", command: null, createdAt: "", instance: "", reopen: {}, how: "command", ...over });
+    const [moved] = answers.done.moved;
+    const sessions = [entry({ instance: moved!.from, opened: moved!.to }), entry({ opened: "x", reopen: { owner: OTHER } }), entry({ failed: "X", label: "문서 정리", project: PROJECT }),
+      entry({ failed: "X", reopen: { owner: OTHER } })];
+    expect({ id: answers.done.id, ...restartOutcome(book({ sessions }), ME) }).toEqual(answers.done);
+    expect({ id: answers.done.id, ...restartOutcome(book({ phase: "closing" }), ME) }).toEqual(answers.running);
+    expect({ id: answers.done.id, ...restartOutcome(book({ phase: "failed" }), ME) }).toEqual(answers.failed);
   });
 });
 
