@@ -140,6 +140,8 @@ export type TermRequestBody =
    */
   | { op: "compute"; file: string }
   | { op: "restore"; env: Record<string, string> }
+  /** «모든 세션 다시 시작»에서 못 연 세션들을 한 번 더 — 답은 바로 {sessions: 다시 열 수} · 결과는 restartBook 에 남는다. */
+  | { op: "reopen" }
   | { op: "attach"; name: string; cols: number; rows: number; instance?: string }
   | { op: "detach" }
   | { op: "watch"; name: string; instance?: string }
@@ -513,6 +515,8 @@ export function parseClientMessage(line: string): TermClientMessage {
       return { id, op, name: stringField(record, "name"), ...optionalInstance(record) };
     case "restore":
       return { id, op, env: stringMapField(record, "env") };
+    case "reopen":
+      return { id, op };
     case "hello":
       return { id, op, nonce: stringField(record, "nonce") };
     case "attach":
@@ -593,6 +597,8 @@ export interface ListedSession {
   lastOutputAt?: string;
   /** 세션 인스턴스 id(무작위) — 옛 데몬이면 칸 없음. */
   instance?: string;
+  /** 연 때(ISO). 원격 목록에는 싣지 않는다. */
+  createdAt?: string;
   /** 만들 때 받은 종류 — 없이 만들었거나 옛 데몬이면 칸 없음(pcSession.bridgeKind). */
   kind?: SessionKind;
   /** 앱 상태(OSC 7501 — programStatus.ts). 구 holder(칸 없음)·모르는 값은 "unknown". 원격 목록에는 sessionStateV1 을 쓸 때만, 아는 값만 싣는다. */
@@ -610,6 +616,8 @@ export interface ListedSession {
    * 원격 목록에는 sessionRowV1 을 쓸 때만 싣는다.
    */
   tool?: TermAgentTool | null;
+  /** 다른 세션과 이어져 있다(mail-pair) — 이 칸 전 holder 는 모른다. 원격 목록에는 싣지 않는다. */
+  paired?: boolean;
   /** 이 세션의 웹 알림 구독(06) — 로컬 명령과 같은 소유자의 다리에만. 원격 목록에는 싣지 않는다. */
   notify?: NotifyView;
 }
@@ -798,7 +806,7 @@ function mailTypeField(record: Record<string, unknown>, key: string): MailType {
 }
 
 /** 소유자 모양 — 정확히 네 칸 · 빈 글 없음 · subject 는 "person" 또는 소문자 UUID. 순수 함수. */
-function isOwner(value: unknown): value is SessionOwner {
+export function isOwner(value: unknown): value is SessionOwner {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const owner = value as Record<string, unknown>;
   const text = (key: string): boolean => typeof owner[key] === "string" && owner[key] !== "";

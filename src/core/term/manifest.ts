@@ -1,11 +1,13 @@
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { isNodeError, PRIVATE_FILE_MODE } from "../fs/privateFiles";
-import type { SessionKind } from "./protocol";
+import { ACCOUNT_FOLDERS, type AccountFolders } from "../os/launch";
+import { isOwner, type SessionKind, type SessionOwner } from "./protocol";
+import { notifyFilter, type NotifyFilter } from "./webNotify";
 
 /**
  * 복원 매니페스트 `sessions.json` — 데몬이 죽거나 재부팅된 뒤 `ainecto term restore` 가 다시 띄울 목록(설계 2-6).
  * ★쓰는 것은 잠금을 쥔 데몬 하나뿐이다. 환경변수 값은 싣지 않는다(비밀이 지나갈 수 있다) — 복원 때는
- *   `restore` 를 부른 셸의 환경으로 띄운다.
+ *   `restore` 를 부른 셸의 환경으로 띄운다. 단 하나의 예외는 계정 폴더 두 값({@link ReopenFacts.account} — 경로일 뿐이고, 빠뜨리면 다른 계정으로 열린다).
  */
 export interface ManifestEntry {
   name: string;
@@ -23,6 +25,23 @@ export interface ManifestEntry {
   kind?: SessionKind;
   /** 그 줄을 만든 세션의 uuid — 지우기·label 은 이 열쇠로 맞춘다(세션 유지 구조 G6). 옛 파일은 칸 없음 · restore 가 새 uuid 를 단다. */
   instance?: string;
+  /** «모든 세션 다시 시작»이 못 연 줄에만 — 다시 열 때 쓴다. 열리면 사라진다. 옛 데몬은 이 칸을 모르고 그냥 읽는다. */
+  reopen?: ReopenFacts;
+}
+
+/** 닫기 전 세션에 있었지만 보통의 줄에는 없는 것 — 다시 시작(restartBook.ts)만 쓴다. */
+export interface ReopenFacts {
+  /** 묶인 세션의 소유자 — 빠뜨리면 다른 계정의 웹에도 보인다. */
+  owner?: SessionOwner;
+  /** 총괄로 다시 연다. */
+  main?: true;
+  /** 그 세션의 프로세스가 쓰던 계정 폴더 — 못 읽었으면 없음(지금 환경 그대로). */
+  account?: AccountFolders;
+  notify?: { filter: NotifyFilter; ownAgent?: string };
+  cols?: number;
+  rows?: number;
+  /** 바로 끝나 버리면 이것으로 한 번 더 — 그 도구의 대화 목록. */
+  list?: string[];
 }
 
 interface ManifestFile {
@@ -54,7 +73,8 @@ export async function writeManifest(path: string, sessions: readonly ManifestEnt
   await rename(tmpPath, path);
 }
 
-function isEntry(value: unknown): value is ManifestEntry {
+/** 매니페스트 줄 하나의 모양 — 다시 시작 기록(restartBook)의 줄도 이것을 지난다. */
+export function isEntry(value: unknown): value is ManifestEntry {
   if (!value || typeof value !== "object") {
     return false;
   }
@@ -67,5 +87,25 @@ function isEntry(value: unknown): value is ManifestEntry {
     && (entry.input === undefined || entry.input === "none")
     && (entry.kind === undefined || entry.kind === "user" || entry.kind === "pc-bridge")
     && (entry.instance === undefined || typeof entry.instance === "string")
-    && (entry.command === null || (Array.isArray(entry.command) && entry.command.every((item) => typeof item === "string")));
+    && (entry.reopen === undefined || isReopen(entry.reopen))
+    && (entry.command === null || isWords(entry.command));
+}
+
+function isReopen(value: unknown): value is ReopenFacts {
+  if (!value || typeof value !== "object") return false;
+  const { owner, main, account, notify, cols, rows, list } = value as Record<string, unknown>;
+  return (owner === undefined || isOwner(owner)) && (main === undefined || main === true) && (account === undefined || isAccount(account))
+    && (notify === undefined || (!!notify && typeof notify === "object" && notifyFilter((notify as Record<string, unknown>).filter) !== undefined))
+    && [cols, rows].every((size) => size === undefined || (Number.isInteger(size) && (size as number) > 0)) && (list === undefined || (isWords(list) && list.length > 0));
+}
+
+function isAccount(value: unknown): boolean {
+  return !!value && typeof value === "object" && ACCOUNT_FOLDERS.every((name) => {
+    const folder = (value as Record<string, unknown>)[name];
+    return folder === null || typeof folder === "string";
+  });
+}
+
+function isWords(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
 }

@@ -223,6 +223,11 @@ export class PairDesk {
       ready: this.readiness(session).state === "ready" };
   }
 
+  /** 이 세션이 다른 세션과 이어져 있나. */
+  connected(session: TermSession): boolean {
+    return this.of(session).length > 0;
+  }
+
   private of(session: TermSession): Array<{ pair: Pair; peer: TermSession }> {
     return [...this.pairs.values()].flatMap((pair) => {
       const peer = pair.ends.includes(session.instance) ? this.host.live(other(pair, session.instance)) : undefined;

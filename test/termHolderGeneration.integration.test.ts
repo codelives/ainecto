@@ -108,12 +108,12 @@ describe("옛 holder 세대 — 세션이 남으면 옛 holder 그대로 + 한 �
     expect(holderPids()).toEqual([oldPid]);
     const ls = await ok("term", "ls");
     expect(ls).toContain("older AiNecto terminal service");
-    expect(ls).toContain("close all terminal sessions");
+    expect(ls).toContain("Restart all sessions");
     const listed = JSON.parse(await ok("--json", "term", "ls")) as { data: { holderOutdated?: unknown } };
     // 옛 트리를 소스로 띄워 판은 dev(설치본이면 0.20.0).
     expect(listed.data.holderOutdated).toEqual({ holderVersion: "dev" });
     const refused = await cli("--json", "term", "mail", "status", "--decisions");
     expect(JSON.parse(refused.stderr)).toMatchObject({ error: { code: "TERM_MAIL_UNSUPPORTED" } });
-    expect(refused.stderr).toContain("close all terminal sessions");
+    expect(refused.stderr).toContain("Restart all sessions");
   }, LONG * 2);
 });

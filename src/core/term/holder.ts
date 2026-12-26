@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { ensurePrivateDir, isNodeError, writePrivateFileAtomic } from "../fs/privateFiles";
-import { controllingTerminal, endedFromOutside, resolveCommand, shellLineCommand } from "../os/launch";
+import { ACCOUNT_FOLDERS, controllingTerminal, endedFromOutside, resolveCommand, shellLineCommand, type AccountFolders } from "../os/launch";
 import { AutoClose } from "./autoClose";
 import { AgentDesk, isDefaultLaunch, type AgentContext, type AgentRefusal } from "./agentDesk";
 import type { AgentActual, AgentLaunchVerdict } from "./agentLaunchModel";
@@ -16,7 +16,7 @@ import { errorCode, errorMessage, inputCancelled, inputExpired, TermError } from
 import { HOLDER_TALK, type HolderCaps } from "./holderTalk";
 import { afterListen, helloProof, prepareListen, type IpcAddress } from "./ipc";
 import { mergeEnded, readEndedBook, removeEndedBook, withEnded, withListedTo, withoutAcked, writeEndedBook } from "./endedBook";
-import { readManifest, writeManifest, type ManifestEntry } from "./manifest";
+import { readManifest, writeManifest, type ManifestEntry, type ReopenFacts } from "./manifest";
 import { ownerOnlyFileModes, type TermPaths } from "./paths";
 import {
   encodeLine,
@@ -36,6 +36,8 @@ import {
   type TermResponse,
   type TermWorkerRequestBody,
 } from "./protocol";
+import { ReopenDesk } from "./reopenDesk";
+import { readRestartBook, writeRestartBook, type RestartBook } from "./restartBook";
 import { assertSessionName } from "./sessionName";
 import { mailReasonOf, type MailResult, type MailView } from "./mailView";
 import { ComputeSlot } from "./computeSlot";
@@ -46,7 +48,7 @@ import { MailWake } from "./mailWake";
 import { NotifyDesk } from "./notifyDesk";
 import { PairDesk } from "./pairDesk";
 import { newMailServer, withMailTool, type MailLaunchFacts } from "./mailLaunch";
-import { mainCommand, plainRules, planMainLaunch, type MainFacts, type MainStart, type TermAgentTool, type TermRulesInfo } from "./termRules";
+import { mainCommand, plainRules, plainTool, planMainLaunch, resumesClaude, type MainFacts, type MainStart, type TermAgentTool, type TermRulesInfo } from "./termRules";
 import { probeAgy, probeCodexNoDaemon, probeSnapshotOff } from "./snapshotProbe";
 import { isWebMainTool, webCommand } from "./webLaunch";
 import { WorkerDesk, type DeskContext } from "./workerDesk";
@@ -64,6 +66,8 @@ export interface HolderOptions {
   paths: TermPaths;
   version: string;
   ready: (readiness: DaemonReadiness) => void;
+  /** «모든 세션 다시 시작»으로 닫힌 세션을 다시 열 때의 환경 — 이 holder 를 띄운 쪽(PC 연결 또는 PC 의 셸)의 것. 없으면 다시 열지 않는다(시험). */
+  env?: Record<string, string>;
 }
 
 /** 임대 없이 온 요청의 오류 코드 — 이 연결의 바깥이 쓰기 임대를 쥐고 있지 않다(넘기기 중 · 설계 3-4). 바깥은 받는 즉시 RETRY 로 바꾼다. */
@@ -128,6 +132,13 @@ export async function runHolder(options: HolderOptions): Promise<number> {
     endedUnread = true;
   }
   ended = mergeEnded(ended, pending, new Set());
+  let restart: RestartBook | undefined;
+  try {
+    restart = await readRestartBook(paths.restart);
+  } catch (error) {
+    // 못 읽은 기록은 덮지 않는다 — 다시 열 목록이 들어 있을 수 있다. 이유는 남긴다.
+    log.write({ event: "restart_book_error", message: errorMessage(error) });
+  }
   const image = runningImage(paths);
   try {
     log.write({ event: "holder_image", ...(image !== undefined ? { fingerprint: image } : {}), removed: await sweepHolderImages(paths, image) });
@@ -149,7 +160,8 @@ export async function runHolder(options: HolderOptions): Promise<number> {
     // agy 가 친 `ainecto` 는 사용자의 판으로 간다(세션은 열린다 · 그것도 없으면 launchSession 이 우편을 준비된 것으로 두지 않는다) — 이유는 남긴다.
     log.write({ event: "mail_bin_error", message: errorMessage(error) });
   }
-  const holder = new Holder(paths, log, info, manifest, ended, endedUnread, pending.length > 0, compute, mailBin);
+  const holder = new Holder(paths, log, info, manifest, ended, endedUnread, pending.length > 0, compute, mailBin,
+    options.env ? { book: restart, env: options.env } : undefined);
   await holder.listen();
   log.write({ event: "holder_start", pid: process.pid, version: options.version, holder: info.holder, socket: holder.address });
   process.on("SIGTERM", () => void holder.shutdown("SIGTERM"));
@@ -158,7 +170,9 @@ export async function runHolder(options: HolderOptions): Promise<number> {
     log.write({ event: "daemon_crash", pid: process.pid, error: error.stack ?? error.message });
     process.exit(1);
   });
-  if (!notify({ status: "ready" })) {
+  const attended = notify({ status: "ready" });
+  void holder.reopening.start();
+  if (!attended) {
     // 붙으러 올 바깥이 없다 — 세션·연결이 없으면 보통의 유휴 종료로 끝난다(잠금은 프로세스가 끝날 때 OS 가 푼다).
     holder.stopIfIdle();
   }
@@ -272,7 +286,7 @@ class Holder {
     live: (instance) => this.live(instance),
     peers: this.pairs,
     caller: (lineage) => this.mailCaller(lineage),
-    nameTaken: (name) => this.sessions.has(name) || this.starting.has(name) || this.manifest.some((entry) => entry.name === name),
+    nameTaken: (name) => this.sessions.has(name) || this.starting.has(name) || this.reopening.reserves(name) || this.manifest.some((entry) => entry.name === name),
     claimName: (name) => this.starting.add(name),
     releaseName: (name) => this.starting.delete(name),
     spawnWorker: (main, spec, beforeSpawn) => this.spawnSession({ name: spec.name, cwd: spec.cwd, command: [spec.tool], createdAt: new Date().toISOString(),
@@ -332,6 +346,10 @@ class Holder {
     },
     failed: (session, message) => this.log.write({ event: "worker_close_error", name: session.name, message }),
   });
+  /** «모든 세션 다시 시작»으로 닫힌 세션 다시 열기. */
+  readonly reopening: ReopenDesk;
+  /** 다시 연 세션의 웹 알림 구독 — PC 연결이 붙어야 켤 수 있어 그때까지 둔다. */
+  private wanted: ({ session: TermSession } & NonNullable<ReopenFacts["notify"]>)[] = [];
   /** agy 총괄의 임시 정의(07 «6.1») — 그 총괄이 실제로 끝나면 지운다. */
   private readonly agyRules = new Map<string, AgyRules>();
   private resolveFinished: (code: number) => void = () => undefined;
@@ -356,7 +374,17 @@ class Holder {
     private readonly compute: ComputeSlot,
     /** 우편을 명령으로 읽는 세션의 PATH 맨 앞 자리({@link writeMailBin}) — 못 썼으면 없음. */
     private readonly mailBin: string | undefined,
+    /** 다시 시작 기록과, 다시 열 때의 환경. */
+    restart?: { book: RestartBook | undefined; env: Record<string, string> },
   ) {
+    this.reopening = new ReopenDesk({
+      open: (entry, command) => this.reopen(entry, command, restart!.env),
+      keep: (entry) => this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), entry]),
+      write: (book) => writeRestartBook(paths.restart, book),
+      settled: () => this.stopIfIdle(),
+      log,
+      signal: this.closing.signal,
+    }, restart?.book);
     this.server = createServer((socket) => this.accept(socket));
   }
 
@@ -657,7 +685,7 @@ class Holder {
           return null;
         })));
         return { data: { sessions: shown.map((session, index) => ({ ...session.info(), ...this.desk.listing(session),
-          ...this.notify.listing(session, this.viewer(connection)), tool: tools[index] ?? null })),
+          ...this.notify.listing(session, this.viewer(connection)), ...(this.pairs.connected(session) ? { paired: true } : {}), tool: tools[index] ?? null })),
           ended: this.ended.filter((record) => this.visible(connection, record.owner)) } };
       }
       case "listed-to": {
@@ -728,6 +756,7 @@ class Holder {
         // ★먼저 새 요청을 막고, 이미 받은 생성(new·restore)을 마치게 한 «뒤» 일괄로 끝낸다(리뷰 #81 T7). 남은 처리 중 요청은 이 요청 하나다.
         this.stopAccepting();
         await this.inflightAtMost(1);
+        await this.reopening.abandon();
         return { data: { killed: this.endAll() }, after: () => void this.shutdown("kill-server") };
       }
       case "retire": {
@@ -744,6 +773,8 @@ class Holder {
       }
       case "restore":
         return { data: await this.restore(request.env) };
+      case "reopen":
+        return { data: { sessions: this.reopening.retry() } };
       case "attach": {
         const session = this.session(connection, request.name, request.instance);
         connection.attachedTo = session;
@@ -767,9 +798,7 @@ class Holder {
         return { data: { watching: "sessions" } };
       case "label": {
         const session = this.session(connection, request.name, request.instance);
-        session.label = request.label;
-        this.updateManifest((entries) => entries.map((item) => item.instance === session.instance ? { ...item, label: request.label } : item));
-        this.notifySessions();
+        this.setLabel(session, request.label);
         return { data: { name: request.name, instance: session.instance, label: request.label } };
       }
       case "keep-open": {
@@ -828,6 +857,7 @@ class Holder {
         this.log.write({ event: "remote_link", conn: connection.id, linkId: request.linkId, subject: request.owner.subject === "person" ? "person" : "agent" });
         this.notifySessions();
         this.wake.all();
+        void this.resumeNotify();
         return { data: { token } };
       }
       case "remote-join":
@@ -922,6 +952,57 @@ class Holder {
   /** 묶인 세션이면 지금 등록된 PC 연결이 같은 소유자의 것인가 — 묶이지 않은 세션은 늘 참. */
   private linked(session: TermSession): boolean {
     return session.owner === undefined || (this.remoteLink !== undefined && this.remoteLink.bridge.alive && sameOwner(this.remoteLink.owner, session.owner));
+  }
+
+  private setLabel(session: TermSession, label: string): void {
+    session.label = label;
+    this.updateManifest((entries) => entries.map((item) => item.instance === session.instance ? { ...item, label } : item));
+    this.notifySessions();
+  }
+
+  /** 다시 연 세션들이 듣던 웹 알림을 다시 켠다 — 그 사이의 알림은 웹 알림함에 있다. 못 켜도 세션은 그대로다. */
+  private async resumeNotify(): Promise<void> {
+    for (const { session, filter, ownAgent } of this.wanted.splice(0)) {
+      if (!session.alive) continue;
+      try {
+        await this.notify.set(session, filter, ownAgent);
+      } catch (error) {
+        this.log.write({ event: "restart_notify_failed", name: session.name, code: errorCode(error), message: errorMessage(error) });
+      }
+    }
+  }
+
+  /**
+   * «모든 세션 다시 시작»으로 닫힌 세션 하나를 다시 연다 — 소유자·역할·계정 폴더·보이는 이름·크기까지 그대로. 총괄이던 세션은 총괄로(관계는 옮기지 않는다).
+   * reserved = 다시 여는 일이 잡아 둔 이름인가(사람의 `term restore` 는 아니다).
+   */
+  private async reopen(entry: ManifestEntry, command: string[] | null, given: Record<string, string>, reserved = true): Promise<TermSession> {
+    const { owner, main, account, notify, cols, rows } = entry.reopen ?? {};
+    const by: SessionOrigin = { owner, ...(reserved ? { reserved: true as const } : {}) };
+    const env = account ? withAccount(given, account) : given;
+    const size = { ...(cols !== undefined ? { cols } : {}), ...(rows !== undefined ? { rows } : {}) };
+    const project = entry.project !== undefined ? { project: entry.project } : {};
+    const tool = command ? plainTool(command) : undefined;
+    let session: TermSession;
+    if (command === null || tool === undefined) {
+      const line: ManifestEntry = { name: entry.name, cwd: entry.cwd, command, createdAt: new Date().toISOString(), ...project, kind: "user" };
+      session = await this.startSession(line, env, cols, rows, by);
+      this.recordStarted(line, session);
+    } else {
+      const start: MainStart = main && isWebMainTool(tool) ? { kind: "reopen", tool, command } : { kind: "plain", tool, command };
+      const facts: MainFacts = { verified: "holder" };
+      const deadline = Date.now() + REOPEN_PROBE_MS;
+      if (resumesClaude(start)) {
+        const snapshot = await probeSnapshotOff({ cwd: entry.cwd, env, remainingMs: deadline - Date.now(), signal: this.closing.signal });
+        if (snapshot) facts.snapshot = snapshot;
+      }
+      const opened = await this.openMain({ at: { name: entry.name, cwd: entry.cwd, env, tool, ...size, ...project }, start, facts, by, deadline, signal: this.closing.signal, intent: start.kind });
+      if (!("session" in opened)) throw new TermError("TERM_INTERNAL", "A reopened session has nothing to confirm.");
+      session = opened.session;
+    }
+    if (entry.label !== undefined) this.setLabel(session, entry.label);
+    if (notify) this.wanted.push({ session, ...notify });
+    return session;
   }
 
   /** 새 세션 하나(new) — 기본 Agent 를 설정 없이 만드는 길({@link agentCreate})도 여기다. */
@@ -1363,7 +1444,7 @@ class Holder {
    */
   private async startSession(entry: ManifestEntry, env: Record<string, string>, cols?: number, rows?: number, by?: SessionOrigin,
     role?: SessionRoleLaunch): Promise<TermSession> {
-    return await this.reserving(entry.name, () => this.spawnSession(entry, env, cols, rows, by, role));
+    return await this.reserving(entry.name, () => this.spawnSession(entry, env, cols, rows, by, role), by?.reserved);
   }
 
   /**
@@ -1395,16 +1476,16 @@ class Holder {
     });
   }
 
-  private assertNameFree(name: string): void {
-    if (this.sessions.has(name) || this.starting.has(name)) {
+  private assertNameFree(name: string, reserved = false): void {
+    if (this.sessions.has(name) || this.starting.has(name) || (!reserved && this.reopening.reserves(name))) {
       throw new TermError("TERM_SESSION_EXISTS",
         `A session named "${name}" already exists. Open it with \`ainecto term attach ${name}\`, or choose another name.`);
     }
   }
 
   /** 이름을 쥐고 일한다 — 끝나면(실패 포함) 푼다. */
-  private async reserving<T>(name: string, work: () => Promise<T>): Promise<T> {
-    this.assertNameFree(name);
+  private async reserving<T>(name: string, work: () => Promise<T>, reserved = false): Promise<T> {
+    this.assertNameFree(name, reserved);
     this.starting.add(name);
     try {
       return await work();
@@ -1501,9 +1582,11 @@ class Holder {
       void disposeAgyRules(agy).catch((error: unknown) => this.log.write({ event: "agy_rules_error", name: session.name, message: errorMessage(error) }));
     }
     const current = this.unlist(session);
-    const kept = current && endedFromOutside(exitCode, signal);
+    // 다시 열자마자 끝난 세션 — 곧 대화 목록으로 다시 연다. «끝났습니다» 줄을 남기지 않는다(killed 는 웹이 줄을 숨긴다).
+    const reopening = this.reopening.ended(session);
+    const kept = current && !reopening && endedFromOutside(exitCode, signal);
     if (current) {
-      this.recordEnd(session, "exited", exitCode, signal);
+      this.recordEnd(session, reopening ? "killed" : "exited", exitCode, signal);
       if (!kept) {
         this.updateManifest((entries) => entries.filter((item) => item.instance !== session.instance));
       }
@@ -1518,11 +1601,16 @@ class Holder {
     const running: string[] = [];
     const failed: { name: string; code: string; message: string }[] = [];
     for (const entry of this.manifest) {
-      if (this.sessions.has(entry.name) || this.starting.has(entry.name)) {
+      if (this.sessions.has(entry.name) || this.starting.has(entry.name) || this.reopening.reserves(entry.name)) {
         running.push(entry.name);
         continue;
       }
       try {
+        if (entry.reopen) {
+          this.reopening.restored(entry.name, (await this.reopen(entry, entry.command, env, false)).instance);
+          restored.push(entry.name);
+          continue;
+        }
         // 매니페스트 줄의 종류가 비었으면(옛 파일) user — 이름·명령으로 짐작하지 않는다(설계 원칙 1·2). holder 가 만든 세션은 모두 종류를 가진다.
         const kind = entry.kind ?? "user";
         const session = await this.startSession({ ...entry, kind }, env);
@@ -1610,7 +1698,7 @@ class Holder {
    */
   stopIfIdle(): void {
     const others = this.connections.size - (this.lease ? 1 : 0);
-    if (!this.shuttingDown && this.sessions.size === 0 && others === 0) {
+    if (!this.shuttingDown && this.sessions.size === 0 && others === 0 && !this.reopening.busy) {
       void this.shutdown("no sessions");
     }
   }
@@ -1719,6 +1807,23 @@ function notWebMain(): TermError {
   return new TermError("TERM_BAD_REQUEST", "Only claude or agy can start as a coordinator from the web.");
 }
 
+/**
+ * 다시 열 때 도구의 도움말을 확인하는 데 쓰는 최대 시간 — 여러 도구가 한꺼번에 뜨는 때라 요청 하나의 응답 기한보다 넉넉히 준다(기다리는 요청이 없다). 넘으면 총괄 시작문·우편 도구
+ * 없이 열린다(대화는 이어진다).
+ */
+const REOPEN_PROBE_MS = 3 * DAEMON_RESPONSE_TIMEOUT_MS;
+
+/** 그 환경에 계정 폴더 두 값만 바꿔 끼운다 — «없음»이던 것은 뺀다. */
+function withAccount(env: Record<string, string>, account: AccountFolders): Record<string, string> {
+  const next = { ...env };
+  for (const name of ACCOUNT_FOLDERS) {
+    const folder = account[name];
+    if (folder === null) delete next[name];
+    else next[name] = folder;
+  }
+  return next;
+}
+
 type SessionRoleLaunch = Pick<SessionSpec, "launch" | "role" | "rules" | "mail"> & { beforeSpawn?: () => void };
 
 type HeldRoleLaunch = SessionRoleLaunch & { launch: string[] };
@@ -1735,6 +1840,8 @@ interface HeldLaunch {
 interface SessionOrigin {
   owner: SessionOwner | undefined;
   assertSame?(): void;
+  /** 다시 여는 일이 이 이름을 잡아 뒀다(reopenDesk). */
+  reserved?: true;
 }
 
 /** 만들기·조회를 청한 연결의 자격({@link Holder.creator}). */

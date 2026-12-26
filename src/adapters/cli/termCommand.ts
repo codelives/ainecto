@@ -177,7 +177,7 @@ export async function executeTermCommand(input: TermCommandInput): Promise<numbe
       return await residentCommand(paths, rest, runDaemon);
     case "holder":
       // 숨은 명령(세션 유지 구조 설계 8절) — 바깥(term daemon)이 띄운다. 세션·PTY 를 쥔 holder 한 벌.
-      return await residentCommand(paths, rest, runHolder);
+      return await residentCommand(paths, rest, (options) => runHolder({ ...options, env: stringEnv() }));
     case "remote":
       // ★두 방식 금지 — 다리는 이 PC 연결(`ainecto`) 안에서 PC 당 하나다. 따로 띄우면 같은 PC 의 다리끼리 서로 밀어낸다.
       throw new CliCommandError("MOVED", "`ainecto term remote` is now part of the PC connection: run `ainecto` (it lists every term session "

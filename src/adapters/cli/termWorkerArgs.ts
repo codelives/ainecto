@@ -1,5 +1,6 @@
 import { MODE_MINE } from "../../core/term/agentLaunchModel";
 import { TermError } from "../../core/term/errors";
+import { SWITCH_TEXT } from "../../core/term/holderTalk";
 import { isUuid } from "../../core/term/paths";
 import type { WorkerQuery } from "../../core/term/protocol";
 import { plainTool, TERM_AGENT_TOOLS, type TermAgentTool } from "../../core/term/termRules";
@@ -109,7 +110,7 @@ export function newCommandKind(args: ParsedTermArgs): NewCommand {
 export function permissionNote(tool: TermAgentTool, wanted: string, opened: string | undefined): string {
   if ((opened ?? MODE_MINE) === wanted) return "";
   return `\nStarted with ${tool}'s own permission settings, not full access: ${opened === undefined
-    ? "the running term service is older. It switches to the new version once you close all terminal sessions and run `ainecto` again."
+    ? `the running term service is older. ${SWITCH_TEXT}`
     : `this ${tool} does not list ${webModeArgs(tool, wanted).join(" ")} in its help.`}`;
 }
 

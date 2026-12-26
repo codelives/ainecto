@@ -6,7 +6,7 @@ import {
   type ChildProcessWithoutNullStreams,
   type StdioOptions,
 } from "node:child_process";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { readdir, readFile, readlink, rename, stat, symlink, unlink } from "node:fs/promises";
 import type { Socket } from "node:net";
 import { userInfo } from "node:os";
@@ -553,6 +553,82 @@ export async function openFiles(pid: number, timeoutMs: number, platform: NodeJS
       resolve(error ? undefined : String(stdout).split("\n").filter((line) => line.startsWith("n")).map((line) => line.slice(1)));
     });
   });
+}
+
+/** 그 프로세스의 실행 낱말들 — exact 가 거짓이면(macOS ps) 공백으로 이어진 글을 가른 것이라 따옴표로 묶인 한 낱말도 여럿으로 보인다. 못 보면 undefined. */
+export interface ProcessWords {
+  words: string[];
+  exact: boolean;
+}
+
+/** macOS `ps -ww -o command=` · Linux `/proc/<pid>/cmdline`. ★내용은 판정에만 쓴다 — 로그에 싣지 않는다(첫 질문이 들어 있을 수 있다). */
+export async function processWords(pid: number, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<ProcessWords | undefined> {
+  if (platform === "linux") {
+    const text = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "");
+    return text === "" ? undefined : { words: text.replace(/\0$/, "").split("\0"), exact: true };
+  }
+  if (platform !== "darwin") return undefined;
+  const probe = await captured("ps", ["-ww", "-o", "command=", "-p", String(pid)], undefined, timeoutMs);
+  const text = probe.ok ? probe.text.trim() : "";
+  return text === "" ? undefined : { words: text.split(/\s+/), exact: false };
+}
+
+/** Claude·Codex 의 계정 폴더를 정하는 두 환경 값 — null 은 «없음»(도구의 기본 폴더). */
+export const ACCOUNT_FOLDERS = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] as const;
+export type AccountFolders = Record<(typeof ACCOUNT_FOLDERS)[number], string | null>;
+
+/**
+ * 그 프로세스의 계정 폴더 두 값({@link ACCOUNT_FOLDERS}) — 못 보면 undefined(모름은 «없음»이 아니다).
+ * ★이 프로세스로 들어오는 것은 이 두 값뿐이다: 다른 환경 값은 `grep` 이 먼저 버린다.
+ *   macOS : `ps -E` 는 «인자들 뒤에 환경»을 한 줄로 낸다. 인자 속의 같은 글은 인자만 낸 줄(`ps` 두 번째)에도 있으니 그 수만큼 앞에서 뺀다.
+ *           HOME 도 안 보이면 환경이 가려진 프로세스다(모름).
+ *   Linux : `/proc/<pid>/environ`(NUL 로 갈린 정확한 값) — 끝 코드 1 은 «없음», 2 는 못 읽음.
+ */
+export async function processAccountFolders(pid: number, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<AccountFolders | undefined> {
+  if (platform === "linux") {
+    const probe = await captured("sh", ["-c", `grep -azE "^(${ACCOUNT_FOLDERS.join("|")})=" "/proc/$1/environ"; [ $? -le 1 ]`, "sh", String(pid)], undefined, timeoutMs);
+    return probe.ok ? accountFolders(probe.text.split("\0")) : undefined;
+  }
+  if (platform !== "darwin") return undefined;
+  const script = `all=$(ps -ww -E -o command= -p "$1"); args=$(ps -ww -o command= -p "$1"); printf '%s\\n' "$all" | grep -cE " HOME="; `
+    + `for name in ${ACCOUNT_FOLDERS.join(" ")}; do printf '%s\\n' "$all" | grep -oE " $name=[^=]*"; echo --; printf '%s\\n' "$args" | grep -oE " $name=[^=]*"; echo ==; done`;
+  const probe = await captured("sh", ["-c", script, "sh", String(pid)], undefined, timeoutMs);
+  return probe.ok ? parseDarwinAccountFolders(probe.text, existsSync) : undefined;
+}
+
+/**
+ * {@link processAccountFolders} 의 macOS 출력 → 두 값. 첫 줄은 HOME 이 보인 줄 수, 그 뒤 값마다 «환경까지의 줄들 · `--` · 인자만의 줄들 · `==`». `[^=]*` 라서 값 뒤에
+ * 다음 환경 이름이 붙어 온다 — 그 낱말을 뗀 것과 그대로인 것 가운데 실제로 있는 폴더를 고른다(폴더 이름의 공백과 가를 다른 길이 없다). 둘 다 없는 폴더면 모른다. 순수 함수.
+ */
+export function parseDarwinAccountFolders(text: string, exists: (path: string) => boolean): AccountFolders | undefined {
+  const at = text.indexOf("\n");
+  const blocks = text.slice(at + 1).split("==\n");
+  if (at < 0 || !(Number(text.slice(0, at)) > 0) || blocks.length <= ACCOUNT_FOLDERS.length) return undefined;
+  const pairs: string[] = [];
+  for (const [index, name] of ACCOUNT_FOLDERS.entries()) {
+    const [all = "", inArguments = ""] = blocks[index]!.split("--\n").map((part) => part.split("\n").filter((line) => line !== ""));
+    const line = all[inArguments.length];
+    if (line === undefined) continue;
+    const given = line.slice(name.length + 2);
+    const value = [given.replace(/ [A-Za-z_][A-Za-z0-9_]*$/, ""), given].find(exists);
+    if (value === undefined) return undefined;
+    pairs.push(`${name}=${value}`);
+  }
+  return accountFolders(pairs);
+}
+
+function accountFolders(pairs: readonly string[]): AccountFolders {
+  const value = (name: string): string | null => pairs.find((pair) => pair.startsWith(`${name}=`))?.slice(name.length + 1) || null;
+  return { CLAUDE_CONFIG_DIR: value("CLAUDE_CONFIG_DIR"), CODEX_HOME: value("CODEX_HOME") };
+}
+
+/** 그 프로세스에 끝내라고 한다(SIGTERM · Windows 는 바로 끝낸다) — 이미 없으면 그대로. */
+export function terminateProcess(pid: number): void {
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch (error) {
+    if (!isNodeError(error, "ESRCH")) throw error;
+  }
 }
 
 /** macOS ps 줄(pid ppid pgid tpgid lstart 다섯 칸 실행 이름) → pid 별 줄. 모양이 틀린 줄은 뺀다. 순수 함수. */

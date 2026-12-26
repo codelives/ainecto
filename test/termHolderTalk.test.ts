@@ -181,7 +181,7 @@ describe("옛 holder 세대 — 한 판정·한 문구", () => {
   it("이 CLI 가 아는 op 를 holder 가 모르면 그 판 · 다 알면 없음 · 거절 문구는 세대 안내(아니면 기존 문구)", () => {
     expect(outdatedHolder(caps(older), "0.20.0")).toEqual({ holderVersion: "0.20.0" });
     expect(outdatedHolder(caps(talk), "0.20.0")).toBeUndefined();
-    expect(delegationRefusal(caps(older), "was started", "0.20.0")).toMatch(/older AiNecto terminal service \(0\.20\.0\).*close all terminal sessions.*Nothing was started\.$/);
+    expect(delegationRefusal(caps(older), "was started", "0.20.0")).toMatch(/older AiNecto terminal service \(0\.20\.0\).*Restart all sessions.*Nothing was started\.$/);
     expect(delegationRefusal(caps(talk), "was started", "0.20.0")).toBe("The running term daemon or holder does not support coordinator delegation yet; nothing was started.");
     expect(delegationRefusal(undefined, "was started", "0.20.0")).toContain("does not support coordinator delegation yet");
   });

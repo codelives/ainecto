@@ -149,13 +149,15 @@ export interface AgyDefinition {
 /**
  * 총괄 후보의 갈래(총괄 웹·resume 설계 «4.1»·«4.3») — 원래 명령은 {@link mainCommand} 한 곳이 만든다(매니페스트·restore 에 남는 그 명령).
  * standard = 07 단독 도구 · resume = `claude --resume <소문자 전체 UUID>` · web = 웹 표준 선택(`[tool, …옵션]`, 옵션은 webLaunch 가 검증·조립) ·
- * plain = 총괄 규칙 없이 우편 준비만 붙이는 표준 도구 명령({@link plainTool} 이 알아본 것).
+ * plain = 총괄 규칙 없이 우편 준비만 붙이는 표준 도구 명령({@link plainTool} 이 알아본 것) ·
+ * reopen = «모든 세션 다시 시작»이 되살리는 총괄(restartBook.ts) — 대화 번호·옵션이 붙은 명령 그대로. holder 가 제 기록에서 읽은 것만 만든다.
  */
 export type MainStart =
   | { kind: "standard"; tool: TermAgentTool }
   | { kind: "resume"; id: string }
   | { kind: "web"; tool: "claude" | "agy"; command: readonly string[] }
-  | { kind: "plain"; tool: TermAgentTool; command: readonly string[] };
+  | { kind: "plain"; tool: TermAgentTool; command: readonly string[] }
+  | { kind: "reopen"; tool: "claude" | "agy"; command: readonly string[] };
 
 /** {@link plainTool} 이 알아보는 옵션과 뒤따르는 값 — 0: 없음 · 1: 한 낱말 · "id": 있으면 대화 번호(전체 UUID) 하나. */
 const PLAIN_OPTIONS: Readonly<Record<TermAgentTool, Readonly<Record<string, 0 | 1 | "id">>>> = {
@@ -200,17 +202,19 @@ export function mainCommand(start: MainStart): string[] {
       return ["claude", "--resume", start.id];
     case "web":
     case "plain":
+    case "reopen":
       return [...start.command];
   }
 }
 
 /**
- * 총괄 실행을 정하는 사실 — holder 안에서만 만든다. verified = 누가 확인했나: local(로컬 명령 — holder.opensMain) · bridge(등록된 사람 다리 · 웹) · none.
+ * 총괄 실행을 정하는 사실 — holder 안에서만 만든다. verified = 누가 확인했나: local(로컬 명령 — holder.opensMain) · bridge(등록된 사람 다리 · 웹) ·
+ * holder(다시 시작 — 닫기 전에 이미 총괄이던 세션) · none.
  * ★로컬 확인으로 웹을, 웹 확인으로 로컬 갈래를 열지 않는다. snapshot = 지정 재개 때 확인한 실행 파일과 그 `claude --help` 가 스냅샷 끄기를
  * 선언했나(snapshotProbe — 확인 못 했으면 없음). 검사한 실행 파일을 그대로 띄운다.
  */
 export interface MainFacts {
-  verified: "local" | "bridge" | "none";
+  verified: "local" | "bridge" | "holder" | "none";
   agy?: AgyDefinition;
   snapshot?: { exe: string; off: boolean };
 }
@@ -237,11 +241,11 @@ export function planMainLaunch(start: MainStart, facts: MainFacts): TermLaunch {
     throw new TermError("TERM_BAD_REQUEST", "This web request did not come through this PC's registered connection; no session was started.");
   }
   if (start.kind === "plain") return plain("opted-out");
-  if (start.kind !== "web" && facts.verified !== "local") return plain("unverified");
+  if (start.kind !== "web" && facts.verified !== (start.kind === "reopen" ? "holder" : "local")) return plain("unverified");
   const tool = start.kind === "resume" ? "claude" : start.tool;
   switch (tool) {
     case "claude":
-      if (start.kind !== "resume") return { argv: [...command, ...append], rules };
+      if (!resumesClaude(start)) return { argv: [...command, ...append], rules };
       if (facts.snapshot === undefined) return plain("unverified");
       return facts.snapshot.off ? { argv: [facts.snapshot.exe, ...command.slice(1), "--system-prompt-snapshot", "off", ...append], rules } : plain("unsupported");
     case "codex":
@@ -249,6 +253,11 @@ export function planMainLaunch(start: MainStart, facts: MainFacts): TermLaunch {
     case "agy":
       return facts.agy ? { argv: [...command, "--add-dir", facts.agy.dir, "--agent", facts.agy.name], rules } : plain("unsupported");
   }
+}
+
+/** 앞서 하던 Claude 대화를 잇는 총괄인가 — 그 대화가 처음 받은 시스템 지시를 다시 쓰지 않게 해야 시작문이 붙는다(스냅샷 끄기 확인이 필요하다). 순수 함수. */
+export function resumesClaude(start: MainStart): boolean {
+  return start.kind === "resume" || (start.kind === "reopen" && start.tool === "claude" && start.command.includes("--resume"));
 }
 
 /**

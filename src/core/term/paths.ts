@@ -22,6 +22,8 @@ export interface TermPaths {
   daemonInfo: string;
   /** 복원 매니페스트. */
   manifest: string;
+  /** «모든 세션 다시 시작»의 기록 하나 — 닫기 전에 되살릴 목록을 여기에 먼저 쓴다(restartBook.ts). */
+  restart: string;
   /** 끝 기록 책 — 서버가 받았다고 확인하기 전까지의 세션 끝(endedBook.ts). */
   ended: string;
   /** 책을 못 읽는 동안 생긴 끝 기록 — 원본을 덮지 않고 여기 둔다 · 다음 데몬이 원본에 합친 뒤 지운다(리뷰 r2 P1-2). */
@@ -125,6 +127,7 @@ export function termPaths(home: string = homedir(), platform: NodeJS.Platform = 
     abstractLockName: `\0ainecto-term-${process.getuid?.() ?? "na"}-${createHash("sha256").update(dir).digest("hex")}.lock`,
     daemonInfo: join(dir, "daemon.json"),
     manifest: join(dir, "sessions.json"),
+    restart: join(dir, "sessions.restart.json"),
     ended: join(dir, "ended.json"),
     endedPending: join(dir, "ended.pending.json"),
     log: join(dir, "daemon.log"),

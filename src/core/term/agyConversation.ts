@@ -4,8 +4,13 @@
  */
 const LOCK = /[\\/]antigravity-cli[\\/]presence[\\/]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.lock$/;
 
-/** 그 프로세스가 연 파일들에서 — 정확히 하나일 때만. 없거나 여럿(대화를 바꿨다)이면 undefined. 순수 함수. */
+/** 그 프로세스가 연 파일들에서 — 앞에 띄운 대화 번호들(중복 없음). 순수 함수. */
+export function conversationsOf(files: readonly string[]): string[] {
+  return [...new Set(files.flatMap((file) => LOCK.exec(file)?.[1] ?? []))];
+}
+
+/** 정확히 하나일 때만 그 번호. 없거나 여럿(대화를 바꿨다)이면 undefined. 순수 함수. */
 export function conversationOf(files: readonly string[]): string | undefined {
-  const ids = new Set(files.flatMap((file) => LOCK.exec(file)?.[1] ?? []));
-  return ids.size === 1 ? [...ids][0] : undefined;
+  const ids = conversationsOf(files);
+  return ids.length === 1 ? ids[0] : undefined;
 }

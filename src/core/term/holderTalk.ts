@@ -34,6 +34,8 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   retire: ["holder"],
   compute: ["file"],
   restore: ["env"],
+  /** «모든 세션 다시 시작»에서 못 연 세션을 한 번 더 — 이 op 가 없는 holder 는 다시 시작 기록을 모른다. */
+  reopen: [],
   attach: ["name", "cols", "rows", "instance"],
   detach: [],
   watch: ["name", "instance"],
@@ -310,10 +312,12 @@ export function outdatedHolder(caps: Pick<OuterCaps, "talk" | "holderVersion">, 
   return talkLacking(caps.talk, cli) || newerVersion(cliVersion, caps.holderVersion) ? { holderVersion: caps.holderVersion } : undefined;
 }
 
-/** 옛 holder 세대 안내 한 줄 — 세션은 그대로 두고, 모두 닫은 뒤 다시 실행하면 새 판으로 바뀐다(retire 길 — pcCommand.upgradeDaemon). */
+/** 옛 holder 세대 안내 한 줄 — 새 판으로 바뀌는 길 둘(pcRestart): 웹의 단추(대화는 이어진다) · 열린 세션이 0개면 저절로. */
+export const SWITCH_TEXT = "To switch, choose \"Restart all sessions\" in the terminal list on the web (conversations continue). It also switches by itself once no terminal session is open.";
+
 export function outdatedHolderText(holderVersion: string): string {
   return `This PC runs an older AiNecto terminal service (${holderVersion}), so its sessions may not have this version's features and fixes. `
-    + "It switches to the new version once you close all terminal sessions and run `ainecto` again.";
+    + SWITCH_TEXT;
 }
 
 /** 07 명령을 보내지 않고 거절하는 문구 — holder 가 이전 세대면 그 안내, 아니면(바깥이 낮은 판 등) 기존 문구. nothing 은 «무엇이 안 일어났나». */
