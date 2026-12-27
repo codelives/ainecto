@@ -303,7 +303,12 @@ export async function executePcRestart(deps: RestartDeps): Promise<number> {
   log.write({ event: "restart_start", id, idle });
   const giveUp = async (step: string, reason: string): Promise<number> => {
     log.write({ event: "restart_failed", id, step, reason });
-    if (book.phase === "requested") await fail(pc.paths, id, `${step}: ${reason}`).catch((error: unknown) => log.write({ event: "restart_failed", id, step: "record", reason: message(error) }));
+    try {
+      await fail(pc.paths, id, `${step}: ${reason}`);
+    } catch (error) {
+      // 이미 닫기 시작한 기록은 그대로 둔다 — 실패가 아니라 «이어서 할 일»이다.
+      if (errorCode(error) !== "TERM_RESTART_MOVED") log.write({ event: "restart_failed", id, step: "record", reason: message(error) });
+    }
     return 1;
   };
   const lock = await acquirePcSwapLock(pc.paths);
