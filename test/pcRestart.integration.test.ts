@@ -339,6 +339,7 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
 describe.runIf(VERIFIED)("PC 연결과 함께 — 진짜 다리 + 서버 대역", () => {
   const USER_ID = "5b1f2c9e-0a7d-4e63-8f41-9c2d7b6a3e10";
   const PC_ID = "6f2c1d3e-0000-4000-8000-000000000001";
+  const OTHER_ID = "7c3d4e5f-0a7d-4e63-8f41-9c2d7b6a3e10";
 
   it("웹에서 만든 세션은 그 소유자의 것으로 다시 열리고, 웹 알림은 PC 연결이 붙으면 다시 켜진다", async () => {
     const fake = new FakeRemoteServer();
@@ -372,8 +373,17 @@ describe.runIf(VERIFIED)("PC 연결과 함께 — 진짜 다리 + 서버 대역"
       expect(after.notify ?? null).toBeNull();
       expect(runs("mine")[1]).toMatchObject({ talk: ["사과"] });
 
-      // 도우미가 띄운 대역 대신 진짜 다리를 붙인다.
+      // 도우미가 띄운 대역 대신 진짜 다리를 붙인다 — [R17] 다른 계정의 연결이 먼저 붙었다 가도 구독은 남는다.
       await ok("term", "kill", "ainecto-pc");
+      const mine = fake.principal;
+      fake.mailV1 = undefined;
+      fake.principal = { ...mine!, userId: OTHER_ID };
+      await pcBridgeSession([process.execPath, "--import", TSX, `--conditions=${rig.marker}`, join(ROOT, "test/fixtures/bridgeAt.ts"), fake.endpoint, PC_ID, OTHER_ID, "null"]);
+      await until(() => fake.mailV1 === true, "another account linked");
+      await sleep(300);
+      expect((await line()).notify ?? null).toBeNull();
+      await ok("term", "kill", "ainecto-pc");
+      fake.principal = mine;
       await bridge();
       await until(async () => (await line()).notify !== undefined, "notifications are on again", LONG);
       expect((await line()).notify.filter).toEqual(before.notify.filter);

@@ -72,14 +72,9 @@ export function agyInput(screen: StyledScreen): (InputSight & { turn?: "idle" | 
  */
 export function agyStatus(screen: StyledScreen): string | undefined {
   const box = agyFrame(screen);
-  if (box) return agyStatusOf(under(screen, box));
+  if (box) return footerHint(under(screen, box))?.replace(IDLE, "").replace(WORKING, "").trim();
   const [keys = "", status] = screen.lines.slice(-2);
   return screen.cursor === undefined && DIALOG_KEYS.test(keys) ? status?.trim() : undefined;
-}
-
-/** 입력란 아래의 줄들에서 상태줄만 — 단축키 안내는 뗀다. 순수 함수. */
-export function agyStatusOf(rows: string[]): string | undefined {
-  return footerHint(rows)?.replace(IDLE, "").replace(WORKING, "").trim();
 }
 
 /**
