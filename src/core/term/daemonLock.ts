@@ -106,6 +106,17 @@ export async function acquirePcSwapLock(paths: TermPaths): Promise<{ release(): 
   });
 }
 
+/** 다시 시작 기록(restartBook)을 읽고 고쳐 쓰는 동안만 쥔다 — PC 연결·도우미·새 holder 가 같은 파일을 쓴다. 쥘 때까지 기다린다(최대 ms). 못 쥐면 undefined. */
+export async function acquireRestartBookLock(paths: TermPaths, ms: number): Promise<{ release(): void } | undefined> {
+  for (const until = Date.now() + ms; ; await new Promise((resolve) => setTimeout(resolve, 20))) {
+    const lock = await acquireProcessLock({
+      lockFile: paths.lockFile.replace(/daemon\.lock$/, "restart.lock"),
+      abstractLockName: paths.abstractLockName.replace(/\.lock$/, "-restart.lock"),
+    });
+    if (lock || Date.now() >= until) return lock;
+  }
+}
+
 /**
  * 바깥 시작 잠금(세션 유지 구조 설계 3-4) — 바깥 시작·넘기기를 한 줄로 세운다(두 바깥이 동시에 임대를 다투거나 포인터를 바꾸지 않게).
  * 쥘 때까지 기다린다(최대 ms) — 못 쥐면 undefined. 바깥은 준비를 알리기 전에 놓는다. 데몬 잠금과 같은 수단 · 다른 이름.

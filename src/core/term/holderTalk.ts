@@ -35,7 +35,7 @@ export const HOLDER_TALK: Readonly<Record<string, readonly string[]>> = {
   compute: ["file"],
   restore: ["env"],
   /** «모든 세션 다시 시작»에서 못 연 세션을 한 번 더 — 이 op 가 없는 holder 는 다시 시작 기록을 모른다. */
-  reopen: [],
+  reopen: ["request"],
   attach: ["name", "cols", "rows", "instance"],
   detach: [],
   watch: ["name", "instance"],

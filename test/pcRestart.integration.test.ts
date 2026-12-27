@@ -13,9 +13,10 @@ import { acquirePcSwapLock } from "../src/core/term/daemonLock";
 import { readEndedBook } from "../src/core/term/endedBook";
 import { readManifest } from "../src/core/term/manifest";
 import { termPaths } from "../src/core/term/paths";
-import { readRestartBook, writeRestartBook, type RestartBook } from "../src/core/term/restartBook";
+import { readRestartBook, type RestartBook, type RestartResult } from "../src/core/term/restartBook";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
 import { FakeWeb } from "./support/fakeWeb";
+import { putRestartBook } from "./support/restartBookFile";
 import { cli, env, holderPids, json, LONG, ok, outside, pcBridgeSession, quote, rig, ROOT, sessions, sleep, startOuterAt, TSX, until, useTermRig, VERIFIED } from "./termRig";
 
 /**
@@ -99,11 +100,14 @@ async function talk(name: string, say: string): Promise<void> {
 /** 웹에서 누른 것처럼 — PC 연결이 쓰는 요청을 쓰고 도우미를 돌린다. */
 async function restart(idle = false): Promise<{ code: number | null; stderr: string }> {
   const id = randomUUID();
-  await writeRestartBook(paths().restart, { id, phase: "requested", at: new Date().toISOString(), sessions: [], ...(idle ? { idle: true } : {}) });
+  await putRestartBook(paths(), { id, phase: "requested", sessions: [], ...(idle ? { idle: true } : {}) });
   return await run("restart", id);
 }
 
 const done = () => until(async () => (await book()).phase === "done", "all sessions reopened", LONG);
+/** 이름 → 실제로 뜬 것(못 열었으면 오류 코드). */
+const results = async (): Promise<Record<string, string>> => Object.fromEntries((await book()).sessions.map(({ name, result }) => [name, resultOf(result)]));
+const resultOf = (result: RestartResult | undefined): string => result === undefined ? "" : "failed" in result ? result.failed : result.as;
 const names = async () => (await sessions()).map((session) => session.name).sort();
 
 describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
@@ -112,7 +116,6 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
     expect(await outside({ op: "label", name: "shell", label: "배포 스크립트" })).toMatchObject({ ok: true });
     await tool("claude", ["claude", "--permission-mode", "plan", "첫 질문"], "사과");
     await tool("silent", ["claude", "--model", "opus"]);
-    writeFileSync(join(rig.home, "codex-open"), "");
     await tool("codex", ["codex", "-s", "read-only"], "포도");
     await tool("agy", ["agy", "--mode", "plan"], "수박");
     rig.env.CLAUDE_CONFIG_DIR = join(rig.home, "other account");
@@ -141,7 +144,7 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
     expect(claude.args.slice(2, 4)).toEqual(["--permission-mode", "plan"]);
     expect(claude.args).not.toContain("첫 질문");
     // 말을 건 적 없는 것은 새로.
-    expect(runs("silent")[1]!.args.slice(0, 2)).toEqual(["--model", "opus"]);
+    expect(runs("silent")[1]!.args.slice(0, 4)).toEqual(["--permission-mode", "auto", "--model", "opus"]);
     expect(runs("codex")[1]).toMatchObject({ talk: ["포도"] });
     expect(runs("codex")[1]!.args.slice(-2)).toEqual(["-s", "read-only"]);
     expect(runs("agy")[1]).toMatchObject({ talk: ["수박"] });
@@ -156,10 +159,7 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
     expect(listed.sessions.find((session) => session.name === "lead")!.role).toBe("main");
     // 두 번 열린 것 없음 · 옛 번호와 새 번호의 짝.
     for (const name of ["claude", "silent", "codex", "agy", "other", "lead"]) expect(runs(name), name).toHaveLength(2);
-    const saved = await book();
-    expect(Object.fromEntries(saved.sessions.map((entry) => [entry.name, entry.how]))).toEqual({ shell: "command", claude: "resume", silent: "fresh", codex: "resume",
-      agy: "resume", other: "resume", lead: "resume" });
-    expect(saved.sessions.every((entry) => entry.opened !== undefined && entry.failed === undefined)).toBe(true);
+    expect(await results()).toEqual({ shell: "shell", claude: "resume", silent: "fresh", codex: "resume", agy: "resume", other: "resume", lead: "resume" });
     // 닫은 줄은 웹 목록에서 숨는 끝(killed)으로 남는다.
     expect((await readEndedBook(paths().ended)).filter((record) => record.kind === "user").every((record) => record.reason === "killed")).toBe(true);
     // 로그에는 이름과 방법뿐 — 명령·말이 없다.
@@ -191,8 +191,8 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
     expect(holderPids()).toEqual([]);
     expect((await book()).phase).toBe("closing");
     rmSync(join(rig.home, "restart-die"));
-    // PC 에서 `ainecto` 한 번.
-    expect((await run("finish")).code).toBe(0);
+    // PC 에서 `ainecto` 한 번 — PC 연결이 뜨면서 새 holder 도 뜬다.
+    expect((await run("pc")).code).toBe(0);
     await done();
     expect(await names()).toEqual(["ainecto-pc", "claude", "shell"]);
     expect(runs("claude")).toHaveLength(2);
@@ -203,22 +203,24 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
     expect(await names()).toEqual(["after"]);
   }, LONG * 2);
 
-  it("몇 개만 닫고 끊겼으면 — `ainecto` 가 남은 것까지 닫고 모두 이어서 연다", async () => {
+  it("[08] 몇 개만 닫고 끊겼으면 — 살아 있는 세션을 다시 조사한 뒤에 닫는다: 그 사이 옮긴 대화와 좁힌 권한으로 열린다", async () => {
     await tool("one", ["claude"], "하나");
-    await tool("two", ["claude"], "둘");
+    await tool("two", ["claude", "--dangerously-skip-permissions"], "둘");
     await run("pc");
     const live = (await json("term", "ls")).data as { sessions: Record<string, any>[] };
     const caps = await termRequest(paths(), { op: "caps" }, { start: false });
     const id = (name: string) => JSON.parse(readFileSync(join(rig.home, ".claude/sessions", `${live.sessions.find((s) => s.name === name)!.pid}.json`), "utf8")).sessionId;
-    await writeRestartBook(paths().restart, { id: randomUUID(), phase: "closing", at: new Date().toISOString(), holder: (caps as any).data.holder,
-      sessions: ["one", "two"].map((name) => ({ name, cwd: rig.home, command: ["claude", "--resume", id(name)], createdAt: new Date().toISOString(), kind: "user" as const,
+    const request = randomUUID();
+    await putRestartBook(paths(), { id: request, phase: "closing", holder: (caps as any).data.holder,
+      sessions: ["one", "two"].map((name) => ({ name, cwd: rig.home, command: ["claude", "--resume", id(name), "--dangerously-skip-permissions"], createdAt: new Date().toISOString(), kind: "user" as const,
         instance: live.sessions.find((s) => s.name === name)!.instance, reopen: {}, how: "resume" as const })) });
     await ok("term", "kill", "one");
-    const finished = await run("finish");
-    expect(finished).toMatchObject({ code: 0, stdout: "Finishing the restart of the terminal sessions on this PC…\n" });
+    for (const line of ["/new", "셋", "/mode plan"]) await talk("two", line);
+    expect(await run("restart", request)).toMatchObject({ code: 0 });
     await done();
     expect(runs("one")[1]!.talk).toEqual(["하나"]);
-    expect(runs("two")[1]!.talk).toEqual(["둘"]);
+    expect(runs("two")[1]).toMatchObject({ talk: ["셋"] });
+    expect(runs("two")[1]!.args.slice(2, 5)).toEqual(["--permission-mode", "plan", "--mcp-config"]);
     expect(await names()).toEqual(["ainecto-pc", "one", "two"]);
   }, LONG * 2);
 
@@ -231,13 +233,15 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
     rmSync(folder, { recursive: true });
     expect((await restart()).code).toBe(0);
     await done();
-    expect((await book()).sessions.find((entry) => entry.name === "lost")).toMatchObject({ failed: "TERM_BAD_CWD" });
+    expect(await results()).toEqual({ lost: "TERM_BAD_CWD", claude: "resume" });
     expect(await names()).toEqual(["ainecto-pc", "claude"]);
     expect((await readManifest(paths().manifest)).map((entry) => entry.name)).toContain("lost");
     mkdirSync(folder);
-    expect(await outside({ op: "reopen" })).toMatchObject({ ok: true, data: { sessions: 1 } });
+    expect(await outside({ op: "reopen", request: randomUUID() }), "다른 번호").toMatchObject({ ok: false, code: "TERM_RESTART_MOVED" });
+    expect(await outside({ op: "reopen", request: (await book()).id })).toMatchObject({ ok: true, data: { sessions: 1 } });
     await until(async () => (await names()).includes("lost"), "lost reopened");
-    await until(async () => (await book()).sessions.every((entry) => entry.opened !== undefined && entry.failed === undefined), "the record says so");
+    await done();
+    expect(await results()).toEqual({ lost: "shell", claude: "resume" });
   }, LONG * 2);
 
   it("이어 열자마자 끝나면 — 대화 목록으로 한 번 더 · 그것도 끝나면 못 연 것이다", async () => {
@@ -249,29 +253,44 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
     expect((await restart()).code).toBe(0);
     await done();
     expect(runs("claude").at(-1)).toMatchObject({ listing: true });
-    expect(runs("claude").at(-1)!.args.slice(0, 3)).toEqual(["--resume", "--effort", "high"]);
-    expect((await book()).sessions[0]!.opened).toBeDefined();
-    // 목록도 바로 끝나는 두 번째 다시 시작.
+    expect(runs("claude").at(-1)!.args.slice(0, 5)).toEqual(["--resume", "--permission-mode", "auto", "--effort", "high"]);
+    expect(await results()).toEqual({ claude: "list" });
+    // 고르지 않은 목록 화면에는 권한 줄이 없다 — 그대로 다시 열 수 없다.
+    expect((await restart()).code).toBe(1);
+    expect((await book()).reason).toContain("claude (permission)");
+    // 목록도 바로 끝나는 세션.
+    await ok("term", "kill", "claude");
+    rmSync(join(rig.home, "run-claude.jsonl"));
+    await tool("claude", ["claude"], "배");
+    writeFileSync(join(rig.home, `refuse-${JSON.parse(readFileSync(join(rig.home, ".claude/sessions", `${(await sessions()).find((session) => session.name === "claude")!.pid}.json`), "utf8")).sessionId}`), "");
     writeFileSync(join(rig.home, "refuse-list"), "");
     expect((await restart()).code).toBe(0);
     await done();
-    expect((await book()).sessions[0]).toMatchObject({ name: "claude", failed: "TERM_ENDED_AT_ONCE" });
+    expect(await results()).toEqual({ claude: "TERM_ENDED_AT_ONCE" });
     expect((await readManifest(paths().manifest)).find((line) => line.name === "claude")!.reopen).toBeDefined();
   }, LONG * 2);
 
-  it("옮길 수 없는 옵션이 섞인 세션 — 도구를 열지 않고 못 연 것으로 알린다 · 제한 옵션은 그대로 옮긴다 · «다시 열기»는 그 폴더의 셸", async () => {
+  it("[04·05·12] 그대로 다시 열 수 없는 세션이 하나라도 있으면 아무것도 닫지 않는다 — 그 세션을 닫으면 나머지는 제한까지 그대로 열린다", async () => {
     await tool("limited", ["claude", "--disallowedTools", "Bash", "--settings", "limits.json", "첫 질문"], "사과");
     await tool("strange", ["claude", "--new-limit", "Bash"], "포도");
+    await tool("asking", ["claude"], "감");
+    await talk("asking", "/ask");
+    writeFileSync(join(rig.home, "codex-shared"), "");
+    await tool("shared", ["codex"], "귤");
     await run("pc");
+    const before = (await sessions()).map((session) => session.pid).sort();
+    expect((await restart()).code).toBe(1);
+    const refused = await book();
+    expect(refused).toMatchObject({ phase: "failed", sessions: [], reason: expect.stringMatching(/^check: TERM_RESTART_BLOCKED/) });
+    for (const line of ["asking (permission)", "shared (permission)", "strange (options)"]) expect(refused.reason).toContain(line);
+    expect(refused.reason).not.toContain("limited");
+    expect((await sessions()).map((session) => session.pid).sort()).toEqual(before);
+    for (const name of ["strange", "asking", "shared"]) await ok("term", "kill", name);
     expect((await restart()).code).toBe(0);
     await done();
-    expect(runs("limited")[1]).toMatchObject({ talk: ["사과"], args: ["--resume", expect.any(String), "--disallowedTools", "Bash", "--settings", "limits.json"] });
-    expect(runs("strange")).toHaveLength(1);
-    expect((await book()).sessions.find((entry) => entry.name === "strange")).toMatchObject({ failed: "TERM_RESTART_OPTIONS" });
-    expect(await names()).toEqual(["ainecto-pc", "limited"]);
-    expect(await outside({ op: "reopen" })).toMatchObject({ ok: true, data: { sessions: 1 } });
-    await until(async () => (await sessions()).some((session) => session.name === "strange" && session.command === null), "a shell in its place");
-    expect(runs("strange")).toHaveLength(1);
+    expect(runs("limited")[1]).toMatchObject({ talk: ["사과"] });
+    expect(runs("limited")[1]!.args.slice(2, 8)).toEqual(["--permission-mode", "auto", "--disallowedTools", "Bash", "--settings", "limits.json"]);
+    for (const name of ["strange", "asking", "shared"]) expect(runs(name), name).toHaveLength(1);
   }, LONG * 2);
 
   it("닫기 전에 그만두는 것들 — 요청 없음 · 다른 번호 · 새 판이 안 뜸 · 업데이트와 겹침 → 세션은 하나도 안 닫힌다", async () => {
@@ -302,6 +321,12 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
     expect((await restart(true)).code).toBe(1);
     expect(await names()).toEqual(["ainecto-pc", "work"]);
     await ok("term", "kill", "work");
+    // [18] 확인한 뒤에 세션이 생겼다 — 닫지 않고 PC 연결만 되살린다.
+    writeFileSync(join(rig.home, "restart-late"), "");
+    expect((await restart(true)).code).toBe(1);
+    expect(await names()).toEqual(["ainecto-pc", "late"]);
+    expect(holderPids()).toContain(old);
+    await ok("term", "kill", "late");
     expect((await restart(true)).code).toBe(0);
     expect(holderPids()).not.toContain(old);
     expect(await names()).toEqual(["ainecto-pc"]);
@@ -350,6 +375,14 @@ describe.runIf(VERIFIED)("PC 연결과 함께 — 진짜 다리 + 서버 대역"
       await bridge();
       await until(async () => (await line()).notify !== undefined, "notifications are on again", LONG);
       expect((await line()).notify.filter).toEqual(before.notify.filter);
+
+      // [07] 그 뒤 재부팅하고 PC 에서 복원해도 소유자와 역할은 그대로다 — 다른 계정의 웹에 보이지 않는다.
+      for (const pid of holderPids()) process.kill(pid, "SIGKILL");
+      await until(() => holderPids().length === 0, "holder gone");
+      expect((await readManifest(paths().manifest)).find((entry) => entry.name === "mine")).toMatchObject({ command: null, reopen: { owner: before.owner, main: true } });
+      await ok("term", "restore");
+      expect(await line()).toMatchObject({ role: "main", owner: before.owner });
+      expect(runs("mine")[2]).toMatchObject({ talk: ["사과"] });
     } finally {
       await fake.stop();
     }
@@ -411,8 +444,8 @@ describe.runIf(VERIFIED)("이미 나간 판의 holder 에서 — 새 판의 도�
       expect(await names()).toEqual(["ainecto-pc", "claude", "codex", "shell"]);
       expect(runs("claude")[1]).toMatchObject({ talk: ["사과"] });
       expect(runs("codex")[1]).toMatchObject({ talk: ["포도"] });
-      // 이 판의 우편 도구가 붙었다 — 새 판의 기능을 받는다.
-      expect(runs("claude")[1]!.args).toContain("--mcp-config");
+      // [06] 옛 판의 일반 세션에는 우편 도구가 없었다 — 새로 붙이지 않는다.
+      expect(runs("claude")[1]!.args).not.toContain("--mcp-config");
     } finally {
       await rm(old, { recursive: true, force: true });
     }

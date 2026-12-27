@@ -148,13 +148,13 @@ export type DeviceAction =
 
 /**
  * «모든 세션 다시 시작» — 등록한 브라우저의 사람만(연결 주체까지 다리가 본다). restart-plan: 무엇이 닫히나 · restart: 그 확인 창(plan)대로 닫고 다시 연다 ·
- * restart-result: 결과 · restore: 못 연 것을 한 번 더.
+ * restart-result: 결과(id 는 그 확인 창의 번호 · 없으면 마지막 것) · restore: 그 결과에서 못 연 것을 한 번 더.
  */
 export type RestartAction =
   | { action: "restart-plan" }
   | { action: "restart"; plan: string }
   | { action: "restart-result"; id?: string }
-  | { action: "restore" };
+  | { action: "restore"; id: string };
 
 export function isRestartAction(action: DeviceAction | RestartAction): action is RestartAction {
   return action.action === "restore" || action.action.startsWith("restart");
@@ -642,8 +642,11 @@ function deviceAction(body: Record<string, unknown>): DeviceAction | RestartActi
       return keyId ? { action: "remove", keyId } : undefined;
     }
     case "restart-plan":
-    case "restore":
-      return { action: body.action };
+      return { action: "restart-plan" };
+    case "restore": {
+      const id = text(body.id);
+      return id ? { action: "restore", id } : undefined;
+    }
     case "restart": {
       const plan = text(body.plan);
       return plan ? { action: "restart", plan } : undefined;

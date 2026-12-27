@@ -1,9 +1,10 @@
 import { mkdtemp, rm } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { executePcRestart, finishRestart, restartProbe } from "../../src/adapters/cli/pcRestart";
+import { executePcRestart, restartProbe } from "../../src/adapters/cli/pcRestart";
 import { startPcSession, type PcDeps } from "../../src/adapters/cli/pcCommand";
 import { stringEnv } from "../../src/adapters/cli/termCommand";
 import type { AgentLogRecord } from "../../src/core/agent/log";
@@ -15,8 +16,7 @@ import { termPaths } from "../../src/core/term/paths";
  * 시험용 진입 — «모든 세션 다시 시작»의 도우미를 진짜 프로세스로 돌린다. PC 연결의 명령만 대역이다(Ctrl+C 에 0 으로 끝나는 «연결됨» 프로그램 — 서버·npx 없음).
  *   `restartAt.ts pc`              PC 연결 하나를 띄운다
  *   `restartAt.ts restart <번호>`   도우미
- *   `restartAt.ts finish`          끊긴 것을 마저 하고 PC 연결을 띄운다(PC 에서 `ainecto` 를 실행했을 때의 두 걸음)
- * `$HOME/restart-die` 가 있으면 도우미가 세션을 다 닫고 새로 띄우기 직전에 SIGKILL 로 죽는다 · `$HOME/restart-broken` 이면 새 판이 돌지 않는다.
+ * `$HOME/restart-late` 가 있으면 PC 연결을 끄는 바로 그때 세션 «late» 하나가 생긴다 · `$HOME/restart-die` 가 있으면 도우미가 세션을 다 닫고 새로 띄우기 직전에 SIGKILL 로 죽는다 · `$HOME/restart-broken` 이면 새 판이 돌지 않는다.
  */
 if (!homedir().includes("aterm-")) throw new Error("This fixture only runs in a test HOME.");
 const [, , what, request] = process.argv;
@@ -42,7 +42,13 @@ const pc = {
   },
   runner: async () => ({ exitCode: flagged("restart-broken") ? 1 : 0, stdout: "", stderr: "boom", missing: false }),
   agentLog,
-  stopDeadlineMs: 10_000,
+  get stopDeadlineMs() {
+    if (flagged("restart-late")) {
+      rmSync(join(homedir(), "restart-late"));
+      execFileSync(process.execPath, [...process.execArgv, process.argv[1]!, "term", "new", "late", "--", "cat"]);
+    }
+    return 10_000;
+  },
   readyDeadlineMs: 10_000,
 } as unknown as PcDeps;
 const probe = restartProbe(pc.sessionEnv);
@@ -50,7 +56,6 @@ if (what === "restart") {
   process.exitCode = await executePcRestart({ request, pc, probe, log, makeTempDir: () => mkdtemp(join(tmpdir(), "art-")),
     removeDir: (path) => rm(path, { recursive: true, force: true }) });
 } else {
-  if (what === "finish") await finishRestart(pc, probe, log, (line) => process.stdout.write(`${line}\n`));
   await startPcSession(pc);
 }
 process.exit();

@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { ensurePrivateDir, isNodeError, writePrivateFileAtomic } from "../fs/privateFiles";
-import { ACCOUNT_FOLDERS, controllingTerminal, endedFromOutside, resolveCommand, shellLineCommand, type AccountFolders } from "../os/launch";
+import { ACCOUNT_FOLDERS, controllingTerminal, endedFromOutside, foregroundProcesses, resolveCommand, shellLineCommand, type AccountFolders } from "../os/launch";
 import { AutoClose } from "./autoClose";
 import { AgentDesk, isDefaultLaunch, type AgentContext, type AgentRefusal } from "./agentDesk";
 import type { AgentActual, AgentLaunchVerdict } from "./agentLaunchModel";
@@ -37,7 +37,8 @@ import {
   type TermWorkerRequestBody,
 } from "./protocol";
 import { ReopenDesk } from "./reopenDesk";
-import { readRestartBook, writeRestartBook, type RestartBook } from "./restartBook";
+import { changeRestartBook, manifestLine, readRestartBook, type RestartBook } from "./restartBook";
+import { frontTool } from "./restartPlan";
 import { assertSessionName } from "./sessionName";
 import { mailReasonOf, type MailResult, type MailView } from "./mailView";
 import { ComputeSlot } from "./computeSlot";
@@ -137,7 +138,7 @@ export async function runHolder(options: HolderOptions): Promise<number> {
     restart = await readRestartBook(paths.restart);
   } catch (error) {
     // 못 읽은 기록은 덮지 않는다 — 다시 열 목록이 들어 있을 수 있다. 이유는 남긴다.
-    log.write({ event: "restart_book_error", message: errorMessage(error) });
+    log.write({ event: "restart_book_error", message: `${errorCode(error)}: ${errorMessage(error)}` });
   }
   const image = runningImage(paths);
   try {
@@ -379,8 +380,15 @@ class Holder {
   ) {
     this.reopening = new ReopenDesk({
       open: (entry, command) => this.reopen(entry, command, restart!.env),
-      keep: (entry) => this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), entry]),
-      write: (book) => writeRestartBook(paths.restart, book),
+      toolRuns: async (session) => {
+        const probe = await foregroundProcesses(session.info().pid, DAEMON_RESPONSE_TIMEOUT_MS);
+        return probe.ok ? frontTool(probe, session.info().pid) !== undefined : undefined;
+      },
+      // 같은 이름의 세션이 이미 살아 있으면 그 줄을 밀어내지 않는다 — 못 연 줄은 다시 시작 기록에 남아 있다.
+      keep: (entry) => {
+        if (!this.sessions.has(entry.name)) this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), manifestLine(entry)]);
+      },
+      write: async (from, book) => void await changeRestartBook(paths, { id: book.id, phases: [from] }, () => book),
       settled: () => this.stopIfIdle(),
       log,
       signal: this.closing.signal,
@@ -774,7 +782,7 @@ class Holder {
       case "restore":
         return { data: await this.restore(request.env) };
       case "reopen":
-        return { data: { sessions: this.reopening.retry() } };
+        return { data: { sessions: await this.reopening.retry(request.request) } };
       case "attach": {
         const session = this.session(connection, request.name, request.instance);
         connection.attachedTo = session;
@@ -973,35 +981,38 @@ class Holder {
   }
 
   /**
-   * «모든 세션 다시 시작»으로 닫힌 세션 하나를 다시 연다 — 소유자·역할·계정 폴더·보이는 이름·크기까지 그대로. 총괄이던 세션은 총괄로(관계는 옮기지 않는다).
+   * «모든 세션 다시 시작»으로 닫힌 세션 하나를 다시 연다 — 소유자·역할·계정 폴더·보이는 이름·크기까지 그대로. 총괄이던 세션은 총괄로(관계는 옮기지 않는다). 우편 도구는 있던
+   * 세션에만 붙인다. 매니페스트 줄에도 같은 것을 남겨({@link recordStarted}) 재부팅 뒤 `term restore` 가 똑같이 연다.
    * reserved = 다시 여는 일이 잡아 둔 이름인가(사람의 `term restore` 는 아니다).
    */
   private async reopen(entry: ManifestEntry, command: string[] | null, given: Record<string, string>, reserved = true): Promise<TermSession> {
-    const { owner, main, account, notify, shared, cols, rows } = entry.reopen ?? {};
-    const by: SessionOrigin = { owner, ...(reserved ? { reserved: true as const } : {}) };
+    const facts = entry.reopen ?? {};
+    const { owner, main, mail, account, notify, cols, rows } = facts;
+    const by: SessionOrigin = { owner, reopen: facts, ...(reserved ? { reserved: true as const } : {}) };
     const env = account ? withAccount(given, account) : given;
     const size = { ...(cols !== undefined ? { cols } : {}), ...(rows !== undefined ? { rows } : {}) };
     const project = entry.project !== undefined ? { project: entry.project } : {};
-    const tool = command && !shared ? plainTool(command) : undefined;
+    const tool = command && (main || mail) ? plainTool(command) : undefined;
     let session: TermSession;
     if (command === null || tool === undefined) {
       const line: ManifestEntry = { name: entry.name, cwd: entry.cwd, command, createdAt: new Date().toISOString(), ...project, kind: "user" };
       session = await this.startSession(line, env, cols, rows, by);
-      this.recordStarted(line, session);
+      this.recordStarted(line, session, facts);
     } else {
       const start: MainStart = main && isWebMainTool(tool) ? { kind: "reopen", tool, command } : { kind: "plain", tool, command };
-      const facts: MainFacts = { verified: "holder" };
+      const verified: MainFacts = { verified: "holder" };
       const deadline = Date.now() + REOPEN_PROBE_MS;
       if (resumesClaude(start)) {
         const snapshot = await probeSnapshotOff({ cwd: entry.cwd, env, remainingMs: deadline - Date.now(), signal: this.closing.signal });
-        if (snapshot) facts.snapshot = snapshot;
+        if (snapshot) verified.snapshot = snapshot;
       }
-      const opened = await this.openMain({ at: { name: entry.name, cwd: entry.cwd, env, tool, ...size, ...project }, start, facts, by, deadline, signal: this.closing.signal, intent: start.kind });
+      const opened = await this.openMain({ at: { name: entry.name, cwd: entry.cwd, env, tool, ...size, ...project }, start, facts: verified, by, deadline, signal: this.closing.signal, intent: start.kind });
       if (!("session" in opened)) throw new TermError("TERM_INTERNAL", "A reopened session has nothing to confirm.");
       session = opened.session;
     }
     if (entry.label !== undefined) this.setLabel(session, entry.label);
     if (notify) this.wanted.push({ session, ...notify });
+    if (this.remoteLink) void this.resumeNotify();
     return session;
   }
 
@@ -1031,9 +1042,10 @@ class Holder {
     } };
   }
 
-  /** 띄운 세션을 매니페스트에 — 같은 이름의 옛 줄은 바꾼다. */
-  private recordStarted(entry: ManifestEntry, session: TermSession): void {
-    this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), { ...entry, instance: session.instance }]);
+  /** 띄운 세션을 매니페스트에 — 같은 이름의 옛 줄은 바꾼다. reopen = 다시 시작이 다시 연 세션의 소유자·역할·계정. */
+  private recordStarted(entry: ManifestEntry, session: TermSession, reopen?: ReopenFacts): void {
+    const line: ManifestEntry = { ...entry, ...(reopen ? { command: null, reopen: { ...reopen, command: entry.command } } : {}), instance: session.instance };
+    this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), line]);
   }
 
   /** 띄우기 직전 — 요청한 연결·응답 기한·임대가 그대로인가. 아니면 던진다(늦은 시작을 하지 않는다). */
@@ -1213,7 +1225,7 @@ class Holder {
     if (agy && rules.role === "main") this.agyRules.set(session.instance, agy);
     else if (agy) await disposeAgyRules(agy);
     if (session.role === "main") this.desk.adoptMain(session);
-    this.recordStarted(entry, session);
+    this.recordStarted(entry, session, by.reopen);
     this.log.write({ event: "rules_new", name: at.name, tool: at.tool, ...(opening.intent ? { intent: opening.intent } : {}), role: rules.role,
       ...(rules.role === "plain" ? { reason: rules.reason } : {}) });
     return { ...started, rules };
@@ -1607,7 +1619,8 @@ class Holder {
       }
       try {
         if (entry.reopen) {
-          this.reopening.restored(entry.name, (await this.reopen(entry, entry.command, env, false)).instance);
+          const { instance } = await this.reopen(entry, entry.reopen.command ?? null, env, false);
+          void this.reopening.restored(entry.name, instance);
           restored.push(entry.name);
           continue;
         }
@@ -1842,6 +1855,8 @@ interface SessionOrigin {
   assertSame?(): void;
   /** 다시 여는 일이 이 이름을 잡아 뒀다(reopenDesk). */
   reserved?: true;
+  /** 다시 시작이 다시 여는 세션의 소유자·역할·계정 — 매니페스트 줄에 남긴다. */
+  reopen?: ReopenFacts;
 }
 
 /** 만들기·조회를 청한 연결의 자격({@link Holder.creator}). */

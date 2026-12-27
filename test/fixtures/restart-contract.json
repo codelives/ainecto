@@ -1,16 +1,18 @@
 {
   "requests": [
     { "action": "restart-plan" },
-    { "action": "restart", "plan": "aaaaaaaa-1111-4111-8111-111111111111" },
+    { "action": "restart", "plan": "bbbbbbbb-2222-4222-8222-222222222222" },
     { "action": "restart-result", "id": "bbbbbbbb-2222-4222-8222-222222222222" },
     { "action": "restart-result" },
-    { "action": "restore" }
+    { "action": "restore", "id": "bbbbbbbb-2222-4222-8222-222222222222" }
   ],
   "answers": {
     "plan": {
       "state": "plan",
-      "plan": "aaaaaaaa-1111-4111-8111-111111111111",
+      "plan": "bbbbbbbb-2222-4222-8222-222222222222",
       "total": 6,
+      "blocked": [],
+      "blockedHidden": 0,
       "working": [
         { "name": "pay-screen", "label": "결제 화면 고치기", "project": "11111111-1111-4111-8111-111111111111" },
         { "name": "mail-draft" }
@@ -18,20 +20,43 @@
       "workingHidden": 1,
       "lose": { "typed": true, "commands": true, "mails": 2, "links": true }
     },
-    "quiet": { "state": "plan", "plan": "aaaaaaaa-1111-4111-8111-111111111111", "total": 1, "working": [], "workingHidden": 0, "lose": {} },
-    "changed": { "state": "changed", "plan": "cccccccc-3333-4333-8333-333333333333", "total": 1, "working": [], "workingHidden": 0, "lose": { "typed": true } },
+    "quiet": { "state": "plan", "plan": "bbbbbbbb-2222-4222-8222-222222222222", "total": 1, "blocked": [], "blockedHidden": 0, "working": [], "workingHidden": 0, "lose": {} },
+    "changed": { "state": "changed", "plan": "cccccccc-3333-4333-8333-333333333333", "total": 1, "blocked": [], "blockedHidden": 0, "working": [], "workingHidden": 0, "lose": { "typed": true } },
+    "blocked": {
+      "state": "plan",
+      "plan": "bbbbbbbb-2222-4222-8222-222222222222",
+      "total": 5,
+      "blocked": [
+        { "name": "ask", "label": "결제 화면 고치기", "project": "11111111-1111-4111-8111-111111111111", "reason": "permission" },
+        { "name": "odd", "reason": "options" },
+        { "name": "who", "reason": "account" },
+        { "name": "wrapped", "reason": "program" }
+      ],
+      "blockedHidden": 1,
+      "working": [],
+      "workingHidden": 0,
+      "lose": { "typed": true }
+    },
     "started": { "state": "started", "id": "bbbbbbbb-2222-4222-8222-222222222222" },
     "none": { "state": "none" },
+    "unreadable": { "state": "unreadable" },
     "running": { "id": "bbbbbbbb-2222-4222-8222-222222222222", "state": "running" },
     "stalled": { "id": "bbbbbbbb-2222-4222-8222-222222222222", "state": "stalled" },
     "failed": { "id": "bbbbbbbb-2222-4222-8222-222222222222", "state": "failed" },
     "done": {
       "id": "bbbbbbbb-2222-4222-8222-222222222222",
       "state": "done",
-      "opened": 2,
-      "moved": [{ "from": "dddddddd-4444-4444-8444-444444444444", "to": "eeeeeeee-5555-4555-8555-555555555555" }],
-      "failed": [{ "name": "docs", "label": "문서 정리", "project": "11111111-1111-4111-8111-111111111111" }],
-      "failedHidden": 1
+      "opened": 1,
+      "moved": [
+        { "from": "dddddddd-4444-4444-8444-444444444444", "to": "eeeeeeee-5555-4555-8555-555555555555" },
+        { "from": "dddddddd-4444-4444-8444-444444444445", "to": "eeeeeeee-5555-4555-8555-555555555556" }
+      ],
+      "attention": [
+        { "name": "review", "label": "문서 검토", "what": "list" },
+        { "name": "docs", "label": "문서 정리", "project": "11111111-1111-4111-8111-111111111111", "what": "failed" }
+      ],
+      "attentionHidden": 1,
+      "retry": true
     }
   }
 }

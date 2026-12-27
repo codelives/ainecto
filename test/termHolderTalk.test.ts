@@ -29,6 +29,7 @@ const OWNER_PROOF = { principal: "501", pid: 4243, started: "Thu Dec 17 06:00:01
 const SAMPLE_BY_OP: Record<string, Record<string, unknown>> = {
   "rules-new": { intent: { kind: "resume", id: "00000000-0000-4000-8000-00000000000b" } },
   "worker-dispatch": { version: 3 },
+  reopen: { request: "00000000-0000-4000-8000-00000000000f" },
   "notify-set": { filter: { projects: ["00000000-0000-4000-8000-000000000002"] }, ownAgent: "tester" },
   "notify-put": { subscription: "00000000-0000-4000-8000-00000000000e", change: { kind: "page", expected: null, cursor: "c", items: [] },
     names: { "00000000-0000-4000-8000-000000000002": "n" } },

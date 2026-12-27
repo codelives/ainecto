@@ -140,8 +140,8 @@ export type TermRequestBody =
    */
   | { op: "compute"; file: string }
   | { op: "restore"; env: Record<string, string> }
-  /** «모든 세션 다시 시작»에서 못 연 세션들을 한 번 더 — 답은 바로 {sessions: 다시 열 수} · 결과는 restartBook 에 남는다. */
-  | { op: "reopen" }
+  /** «모든 세션 다시 시작»에서 못 연 세션들을 한 번 더 — request 는 그 다시 시작의 번호. 답은 바로 {sessions: 다시 열 수} · 결과는 restartBook 에 남는다. */
+  | { op: "reopen"; request: string }
   | { op: "attach"; name: string; cols: number; rows: number; instance?: string }
   | { op: "detach" }
   | { op: "watch"; name: string; instance?: string }
@@ -516,7 +516,7 @@ export function parseClientMessage(line: string): TermClientMessage {
     case "restore":
       return { id, op, env: stringMapField(record, "env") };
     case "reopen":
-      return { id, op };
+      return { id, op, request: stringField(record, "request") };
     case "hello":
       return { id, op, nonce: stringField(record, "nonce") };
     case "attach":

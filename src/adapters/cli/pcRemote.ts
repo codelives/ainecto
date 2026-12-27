@@ -6,6 +6,7 @@ import { createPcNotifier } from "../../core/pc/pcNotify";
 import { PAIR_WAIT_MS } from "../../core/pc/pcPairing";
 import { createPairRelay } from "../../core/pc/pcPairRelay";
 import { acquirePcBridgeLock } from "../../core/term/daemonLock";
+import { errorCode, errorMessage } from "../../core/term/errors";
 import { accountKey, loadPcSettings, pcSettingsPath } from "../../core/pc/pcSettings";
 import type { AccountSummary } from "../../core/setup/accountSummary";
 import { appHome, termPaths, type TermPaths } from "../../core/term/paths";
@@ -157,7 +158,11 @@ export async function runPcRemote(setup: PcRemoteSetup, signal: AbortSignal,
   }
   let result: RemoteResult;
   try {
-    await dropRequest(setup.paths.restart);
+    try {
+      await dropRequest(setup.paths);
+    } catch (error) {
+      log.write({ event: "remote_daemon_error", op: "restart-record", code: errorCode(error), message: errorMessage(error) });
+    }
     try {
       const handover = await pullOuterHandover(setup.paths);
       if (handover) log.write({ event: "remote_outer_handover", status: handover.status, ...("message" in handover ? { message: handover.message } : {}) });

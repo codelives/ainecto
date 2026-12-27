@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,9 @@ import { accountKey } from "../src/core/pc/pcSettings";
 import type { ListedSession, SessionOwner } from "../src/core/term/protocol";
 import { termPaths } from "../src/core/term/paths";
 import { sealedCommand } from "../src/core/term/remoteChannel";
-import { readRestartBook, writeRestartBook, type RestartBook, type RestartEntry } from "../src/core/term/restartBook";
+import { readRestartBook, type RestartBook, type RestartEntry } from "../src/core/term/restartBook";
+import type { PlannedSession } from "../src/core/term/restartPlan";
+import { putRestartBook } from "./support/restartBookFile";
 import contract from "./fixtures/restart-contract.json";
 import { FakeRemoteServer } from "./support/fakeRemoteServer";
 import { FakeWeb, type WebChannel } from "./support/fakeWeb";
@@ -22,6 +24,9 @@ const PROJECT = "11111111-1111-4111-8111-111111111111";
 const session = (name: string, over: Partial<ListedSession> = {}): ListedSession => ({ name, pid: 1, clients: 0, cols: 80, rows: 24, cwd: "/w", command: ["claude"], instance: `i-${name}`, agentState: "idle",
   tool: "claude", ...over });
 
+/** 그대로 다시 열 수 있는 세션 — stops 는 셸에서 돌던 명령이 있다. */
+const ready = (one: ListedSession, stops = false): PlannedSession => ({ session: one, entry: {} as RestartEntry, stops });
+
 describe("확인 창의 재료", () => {
   it("일하는 중 · 답을 기다리는 중 · 상태를 모르는 도구만 이름으로 — 다른 계정의 것은 수로만", () => {
     const view = restartView([
@@ -31,16 +36,17 @@ describe("확인 창의 재료", () => {
       session("d", { agentState: "idle" }),
       session("e", { agentState: "unknown", tool: null, command: null }),
       session("f", { agentState: "working", owner: OTHER, label: "남의 일" }),
-    ], ME, false);
-    expect(view).toEqual({ total: 6, working: [{ name: "a", label: "결제 화면 고치기", project: PROJECT }, { name: "b" }, { name: "c" }], workingHidden: 1, lose: { typed: true } });
+    ].map((one) => ready(one)), ME);
+    expect(view).toEqual({ total: 6, blocked: [], blockedHidden: 0, working: [{ name: "a", label: "결제 화면 고치기", project: PROJECT }, { name: "b" }, { name: "c" }], workingHidden: 1,
+      lose: { typed: true } });
     expect(JSON.stringify(view)).not.toContain("남의 일");
   });
 
   it("잃는 것은 있는 것만", () => {
     const shell = session("s", { command: null, tool: null, agentState: "unknown" });
-    expect(restartView([shell], ME, false).lose).toEqual({});
-    expect(restartView([shell, session("a", { mailPending: 2 }), session("b", { paired: true })], ME, true).lose).toEqual({ typed: true, commands: true, mails: 2, links: true });
-    expect(restartView([session("a", { parentInstance: PROJECT })], ME, false).lose).toMatchObject({ links: true });
+    expect(restartView([ready(shell)], ME).lose).toEqual({});
+    expect(restartView([ready(shell, true), ready(session("a", { mailPending: 2 })), ready(session("b", { paired: true }))], ME).lose).toEqual({ typed: true, commands: true, mails: 2, links: true });
+    expect(restartView([ready(session("a", { parentInstance: PROJECT }))], ME).lose).toMatchObject({ links: true });
   });
 });
 
@@ -54,55 +60,63 @@ describe("웹과 같은 예시 파일(restart-contract.json)", () => {
     }
   });
 
-  it("확인 창과 결과가 예시와 같은 칸이다", () => {
-    const { state: _state, plan: _plan, ...view } = answers.plan;
+  it("확인 창·막힌 세션·결과가 예시와 같은 칸이다", () => {
+    const view = ({ state: _state, plan: _plan, ...rest }: Record<string, unknown>) => rest;
     expect(restartView([
-      session("pay-screen", { agentState: "working", label: "결제 화면 고치기", project: PROJECT }), session("mail-draft", { agentState: "blocked", mailPending: 2 }),
-      session("theirs", { agentState: "working", owner: OTHER, label: "남의 일" }), session("idle"), session("shell", { command: null, tool: null }), session("pair", { paired: true }),
-    ], ME, true)).toEqual(view);
-    const book = (over: Partial<RestartBook>): RestartBook => ({ id: answers.done.id, phase: "done", at: "", sessions: [], ...over });
-    const entry = (over: Partial<RestartEntry>): RestartEntry => ({ name: "docs", cwd: "/w", command: null, createdAt: "", instance: "", reopen: {}, how: "command", ...over });
-    const [moved] = answers.done.moved;
-    const sessions = [entry({ instance: moved!.from, opened: moved!.to }), entry({ opened: "x", reopen: { owner: OTHER } }), entry({ failed: "X", label: "문서 정리", project: PROJECT }),
-      entry({ failed: "X", reopen: { owner: OTHER } })];
-    expect({ id: answers.done.id, ...restartOutcome(book({ sessions }), ME) }).toEqual(answers.done);
-    expect({ id: answers.done.id, ...restartOutcome(book({ phase: "closing" }), ME) }).toEqual(answers.running);
-    expect({ id: answers.done.id, ...restartOutcome(book({ phase: "failed" }), ME) }).toEqual(answers.failed);
+      ready(session("pay-screen", { agentState: "working", label: "결제 화면 고치기", project: PROJECT })), ready(session("mail-draft", { agentState: "blocked", mailPending: 2 })),
+      ready(session("theirs", { agentState: "working", owner: OTHER, label: "남의 일" })), ready(session("idle")), ready(session("shell", { command: null, tool: null }), true), ready(session("pair", { paired: true })),
+    ], ME)).toEqual(view(answers.plan));
+    expect(restartView([{ session: session("ask", { label: "결제 화면 고치기", project: PROJECT }), blocked: "permission" }, { session: session("odd"), blocked: "options" },
+      { session: session("who"), blocked: "account" }, { session: session("wrapped"), blocked: "program" }, { session: session("theirs", { owner: OTHER, label: "남의 일" }), blocked: "options" }], ME))
+      .toEqual(view(answers.blocked));
+    const [first, second] = answers.done.moved;
+    const sessions = [entry("a", { instance: first!.from, result: { opened: first!.to, as: "resume" } }), entry("review", { instance: second!.from, label: "문서 검토", result: { opened: second!.to, as: "list" } }),
+      entry("docs", { label: "문서 정리", project: PROJECT, result: { failed: "X" } }), entry("theirs", { reopen: { owner: OTHER }, result: { failed: "X" } })];
+    const { id } = answers.done;
+    expect({ id, ...restartOutcome(book({ sessions }), ME) }).toEqual(answers.done);
+    expect({ id, ...restartOutcome(book({ phase: "closing" }), ME) }).toEqual(answers.running);
+    expect({ id, ...restartOutcome(book({ phase: "failed" }), ME) }).toEqual(answers.failed);
   });
 });
 
-describe("결과", () => {
-  const entry = (name: string, over: Partial<RestartEntry>): RestartEntry => ({ name, cwd: "/w", command: null, createdAt: "", instance: `old-${name}`, reopen: {}, how: "command", ...over });
-  const book = (over: Partial<RestartBook>): RestartBook => ({ id: "r", phase: "done", at: "", sessions: [], ...over });
+const entry = (name: string, over: Partial<RestartEntry>): RestartEntry => ({ name, cwd: "/w", command: null, createdAt: "", instance: `old-${name}`, reopen: {}, how: "resume", ...over });
+const book = (over: Partial<RestartBook>): RestartBook => ({ id: "r", phase: "done", at: "", sessions: [], ...over });
 
-  it("연 수 · 옛 번호와 새 번호의 짝 · 못 연 것 — 다른 계정의 것은 수로만", () => {
-    const outcome = restartOutcome(book({ sessions: [entry("a", { opened: "new-a", reopen: { owner: ME } }), entry("b", { failed: "TERM_BAD_CWD", label: "문서 정리", project: PROJECT }),
-      entry("c", { opened: "new-c", reopen: { owner: OTHER } }), entry("d", { failed: "X", label: "남의 것", reopen: { owner: OTHER } })] }), ME);
-    expect(outcome).toEqual({ state: "done", opened: 2, moved: [{ from: "old-a", to: "new-a" }], failed: [{ name: "b", label: "문서 정리", project: PROJECT }], failedHidden: 1 });
+describe("결과", () => {
+  it("[16] 연 수 · 옛 번호와 새 번호의 짝 · 사람이 볼 것(목록 · 도구 없이 셸만 · 못 엶) — 원래 셸이던 것은 볼 것이 아니다 · 다른 계정의 것은 수로만", () => {
+    const opened = (as: "resume" | "list" | "shell") => ({ opened: `new-${as}`, as });
+    const outcome = restartOutcome(book({ sessions: [entry("a", { result: opened("resume"), reopen: { owner: ME } }), entry("b", { result: { failed: "TERM_BAD_CWD" }, label: "문서 정리", project: PROJECT }),
+      entry("c", { result: opened("list"), label: "남의 것", reopen: { owner: OTHER } }), entry("d", { result: opened("shell") }), entry("e", { how: "shell", result: opened("shell") })] }), ME);
+    expect(outcome).toEqual({ state: "done", opened: 2, moved: [{ from: "old-a", to: "new-resume" }, { from: "old-d", to: "new-shell" }, { from: "old-e", to: "new-shell" }],
+      attention: [{ name: "b", label: "문서 정리", project: PROJECT, what: "failed" }, { name: "d", what: "shell" }], attentionHidden: 1, retry: true });
+    expect(restartOutcome(book({ sessions: [entry("c", { result: opened("list") })] }), ME)).toMatchObject({ opened: 0, retry: false });
   });
 
-  it("아직 — 요청만 · 닫는 중 · 한 번 더 여는 중 · 그만둠은 failed", () => {
-    for (const phase of ["requested", "closing"] as const) expect(restartOutcome(book({ phase }), ME)).toEqual({ state: "running" });
-    expect(restartOutcome(book({ sessions: [entry("a", {})] }), ME)).toEqual({ state: "running" });
+  it("아직 — 요청만 · 닫는 중 · [13] 한 번 더 여는 중 · 그만둠은 failed", () => {
+    for (const phase of ["requested", "closing", "retrying"] as const) expect(restartOutcome(book({ phase }), ME)).toEqual({ state: "running" });
     expect(restartOutcome(book({ phase: "failed", reason: "check: boom" }), ME)).toEqual({ state: "failed" });
   });
 
-  it("앞 PC 연결이 남긴 요청은 실패로 — 닫기 시작한 기록은 건드리지 않는다", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "arbook-"));
-    const path = join(dir, "x.json");
+  it("앞 PC 연결이 남긴 요청은 실패로 — 닫기 시작한 기록은 건드리지 않는다 · [10] 못 읽는 기록은 던지고 그대로 둔다", async () => {
+    const home = await mkdtemp(join(tmpdir(), "aterm-drop-"));
+    const paths = termPaths(home);
+    const phase = async () => (await readRestartBook(paths.restart))!.phase;
     try {
-      await dropRequest(path);
-      expect(existsSync(path)).toBe(false);
-      await writeRestartBook(path, book({ phase: "requested" }));
-      await dropRequest(path, "another");
-      expect((await readRestartBook(path))!.phase).toBe("requested");
-      await dropRequest(path);
-      expect((await readRestartBook(path))!.phase).toBe("failed");
-      await writeRestartBook(path, book({ phase: "closing", sessions: [entry("a", {})] }));
-      await dropRequest(path);
-      expect((await readRestartBook(path))!.phase).toBe("closing");
+      await dropRequest(paths);
+      expect(existsSync(paths.restart)).toBe(false);
+      await putRestartBook(paths, book({ phase: "requested" }));
+      await dropRequest(paths, "another");
+      expect(await phase()).toBe("requested");
+      await dropRequest(paths);
+      expect(await phase()).toBe("failed");
+      await putRestartBook(paths, book({ phase: "closing", sessions: [entry("a", {})] }));
+      await dropRequest(paths);
+      expect(await phase()).toBe("closing");
+      writeFileSync(paths.restart, "{");
+      await expect(dropRequest(paths)).rejects.toMatchObject({ code: "TERM_RESTART_UNREADABLE" });
+      expect(readFileSync(paths.restart, "utf8")).toBe("{");
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(home, { recursive: true, force: true });
     }
   });
 });
@@ -150,7 +164,8 @@ describe.runIf(VERIFIED)("누가 부를 수 있나 — 진짜 다리·holder + �
     expect(changed).toMatchObject({ state: "changed", total: 2 });
     expect(existsSync(join(termPaths(rig.home).dir, "restart-launched"))).toBe(false);
     const started = (await ask(web, { action: "restart", plan: changed.plan })).result;
-    expect(started).toMatchObject({ state: "started" });
+    // 요청의 번호는 확인 창의 번호다 — 답이 사라져도 웹이 그 번호로 결과를 묻는다.
+    expect(started).toEqual({ state: "started", id: changed.plan });
     expect(await readRestartBook(termPaths(rig.home).restart)).toMatchObject({ id: started.id, phase: "requested" });
     // 두 번 눌러도 도우미는 하나.
     expect((await ask(web, { action: "restart", plan: changed.plan })).result).toEqual(started);
@@ -160,7 +175,7 @@ describe.runIf(VERIFIED)("누가 부를 수 있나 — 진짜 다리·holder + �
 
   it("에이전트의 PC 연결 — 넷 다 거절되고 아무것도 바뀌지 않는다", async () => {
     const web = await tab(AGENT);
-    for (const body of [{ action: "restart-plan" }, { action: "restart", plan: "x" }, { action: "restart-result" }, { action: "restore" }]) {
+    for (const body of [{ action: "restart-plan" }, { action: "restart", plan: "x" }, { action: "restart-result" }, { action: "restore", id: "x" }]) {
       expect(await ask(web, body)).toMatchObject({ ok: false, detail: expect.stringContaining("Only a person") });
     }
     expect(existsSync(termPaths(rig.home).restart)).toBe(false);

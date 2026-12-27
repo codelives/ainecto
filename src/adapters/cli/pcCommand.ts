@@ -93,8 +93,6 @@ export interface PcDeps {
   account: () => Promise<AccountSummary>;
   /** `ainecto setup` 그대로. */
   setup: () => Promise<number>;
-  /** 끊긴 «모든 세션 다시 시작»을 마저 한다(pcRestart.finishRestart) — 없으면 하지 않는다(시험). */
-  finishRestart?: (note: (line: string) => void) => Promise<void>;
   /** 브라우저 자동 등록(설계 auto-register-0.15.2) — 없으면 하지 않는다(시험). */
   register?: BrowserRegisterDeps;
 }
@@ -169,8 +167,6 @@ export async function executePcStart(deps: PcDeps): Promise<number> {
     await savePcSettings(deps.settingsPath, settings);
   }
 
-  // 터미널 세션 안에서는 하지 않는다 — 남은 세션을 닫는 일이라 이 명령까지 닫힌다.
-  if (!deps.register?.insideTermSession) await deps.finishRestart?.(note);
   if ((await upgradeDaemon(deps, note, key)) === "kept-old") {
     // ★옛 구조를 그대로 뒀으면 떠 있는 PC 연결도 그대로 — 갈아끼우면(stopPc) 유지를 고른 사람의 연결이 바뀐다(리뷰 r1 P0-2).
     const [pc] = runningPcs(await listed(deps));

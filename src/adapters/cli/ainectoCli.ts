@@ -30,7 +30,7 @@ import { SESSION_ENV } from "../../core/term/session";
 import { npxCliCommand, pcReadyDeadlineMs, pcStopDeadlineMs, skipUpgradeOf } from "../../core/pc/pcSession";
 import { executePcSwap } from "./pcSwap";
 import { swapArgsOf } from "./pcAutoUpgrade";
-import { executePcRestart, finishRestart, restartProbe } from "./pcRestart";
+import { executePcRestart, restartProbe } from "./pcRestart";
 import { openAgentLog } from "../../core/agent/log";
 import { ensurePrivateDir } from "../../core/fs/privateFiles";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -244,8 +244,7 @@ export async function runAinectoCli(argv: string[], io: CliIO): Promise<number> 
       if (rest.length > 0 || (domain === "start" && action !== undefined)) {
         throw new CliCommandError("USAGE", "Usage: ainecto start [--env prod|dev] [--endpoint URL]");
       }
-      const deps = pcDeps();
-      return await executePcStart({ ...deps, finishRestart: (note) => finishRestart(deps, restartProbe(deps.sessionEnv), openAgentLog(agentPaths()), note) });
+      return await executePcStart(pcDeps());
     }
     if (domain === "stop") {
       return await executePcStop(pcDeps(), parsed.positionals.slice(1));

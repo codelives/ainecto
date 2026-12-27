@@ -292,6 +292,6 @@
       "owner",
       "deadline"
     ],
-    "reopen": []
+    "reopen": ["request"]
   }
 }
