@@ -58,6 +58,51 @@ export function helpDeclaresNoServer(help: string): boolean {
   return /^\s*--no-server(?:\s{2,}\S.*)?$/m.test(help);
 }
 
+const OURS = /^ainecto_mail_[0-9a-f]{8}$/;
+
+/** Claude 에 붙이는 네 낱말. */
+function claudeMailWords(server: string, command: string, args: readonly string[]): string[] {
+  return ["--mcp-config", JSON.stringify({ mcpServers: { [server]: { command, args } } }), "--allowedTools", `mcp__${server}__${MAIL_TOOL}`];
+}
+
+/** Codex 에 붙이는 아홉 낱말 — command·args 는 이미 TOML 글이다. */
+function codexMailWords(server: string, command: string, args: string): string[] {
+  const key = `mcp_servers.${server}`;
+  const config = [`${key}.command=${command}`, `${key}.args=${args}`, `${key}.enabled_tools=[${tomlString(MAIL_TOOL)}]`, `${key}.tools.${MAIL_TOOL}.approval_mode="approve"`];
+  return ["--no-daemon", ...config.flatMap((entry) => ["-c", entry])];
+}
+
+/**
+ * 도는 도구의 낱말(도구 이름 뒤)에서 {@link withMailTool} 이 붙인 묶음을 뗀다 — mail = 있었다. ★묶음 전체가 글자까지 같을 때만 우리 것이다: 이름만 비슷한 옵션이나
+ * 사용자가 따로 준 `--no-daemon`·`--no-server`·`--disallowedTools mcp__ainecto_mail_…` 는 그대로 둔다. 순수 함수.
+ */
+export function splitMailTool(tool: TermAgentTool, words: readonly string[]): { words: string[]; mail: boolean } {
+  const cut = (at: number, ours: readonly string[] | undefined): { words: string[]; mail: boolean } | undefined =>
+    ours && ours.every((word, index) => words[at + index] === word) ? { words: [...words.slice(0, at), ...words.slice(at + ours.length)], mail: true } : undefined;
+  for (let at = 0; at < words.length; at += 1) {
+    const found = tool === "claude" ? words[at] === "--mcp-config" && cut(at, claudeMailAt(words[at + 1]))
+      : tool === "codex" ? words[at] === "--no-daemon" && cut(at, codexMailAt(words[at + 2], words[at + 4])) : at === 0 && cut(at, ["--no-server"]);
+    if (found) return found;
+  }
+  return { words: [...words], mail: false };
+}
+
+function claudeMailAt(config = ""): string[] | undefined {
+  const [, server = "", command, args] = /^\{"mcpServers":\{"([^"]+)":\{"command":("(?:[^"\\]|\\.)*"),"args":(\[.*\])\}\}\}$/.exec(config) ?? [];
+  if (!OURS.test(server)) return undefined;
+  try {
+    return claudeMailWords(server, JSON.parse(command!) as string, JSON.parse(args!) as string[]);
+  } catch {
+    return undefined;
+  }
+}
+
+function codexMailAt(command = "", args = ""): string[] | undefined {
+  const [, server = "", program = ""] = /^mcp_servers\.([^.]+)\.command=(.+)$/s.exec(command) ?? [];
+  const head = `mcp_servers.${server}.args=`;
+  return OURS.test(server) && args.startsWith(head) ? codexMailWords(server, program, args.slice(head.length)) : undefined;
+}
+
 /** 역할이 붙은 실행 배열에 우편 도구를 더한다 — 미지원이면 배열을 그대로 두고 사유만. */
 export function withMailTool(launch: TermLaunch, tool: TermAgentTool, facts: MailLaunchFacts): TermLaunch & { mail: MailSetup } {
   const skip = (reason: MailSkip): TermLaunch & { mail: MailSetup } => ({ ...launch, mail: { skip: reason } });
@@ -67,20 +112,12 @@ export function withMailTool(launch: TermLaunch, tool: TermAgentTool, facts: Mai
   const mail = { server };
   switch (tool) {
     case "claude":
-      return { ...launch, mail, argv: [...launch.argv, "--mcp-config", JSON.stringify({ mcpServers: { [server]: { command, args } } }),
-        "--allowedTools", `mcp__${server}__${MAIL_TOOL}`] };
+      return { ...launch, mail, argv: [...launch.argv, ...claudeMailWords(server, command, args)] };
     case "codex": {
       if (!facts.codex) return skip("unverified");
       if (!facts.codex.noDaemon) return skip("unsupported");
-      const key = `mcp_servers.${server}`;
-      const config = [
-        `${key}.command=${tomlString(command)}`,
-        `${key}.args=[${args.map(tomlString).join(",")}]`,
-        `${key}.enabled_tools=[${tomlString(MAIL_TOOL)}]`,
-        `${key}.tools.${MAIL_TOOL}.approval_mode="approve"`,
-      ];
       const before = launch.argv[1] === "resume" ? 2 : 1;
-      return { ...launch, mail, argv: [facts.codex.exe, ...launch.argv.slice(1, before), "--no-daemon", ...config.flatMap((entry) => ["-c", entry]), ...launch.argv.slice(before)] };
+      return { ...launch, mail, argv: [facts.codex.exe, ...launch.argv.slice(1, before), ...codexMailWords(server, tomlString(command), `[${args.map(tomlString).join(",")}]`), ...launch.argv.slice(before)] };
     }
     case "agy":
       if (!facts.agy?.noServer) return skip("agy");
