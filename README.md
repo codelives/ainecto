@@ -350,14 +350,15 @@ ainecto term restore                              # after a reboot: start again 
   with. When that matters, the terminal list on the web shows **Restart all sessions**. After you confirm, this PC closes
   every session and reopens it on the new version with its name, folder, project and options: Claude Code, Codex and
   Antigravity continue the conversation they had open. If it can't be told for sure which conversation that was, the
-  tool's own list of conversations opens instead. A session never comes back with wider permissions than it has now. If
-  one can't be reopened as it is (its current permissions, account or program can't be read, or it was started with an
-  option AiNecto doesn't know), nothing is closed and the web names it with the reason: close that session yourself, or
-  answer the question it is showing, and try again. A Codex you started yourself in a shell usually shares Codex's
-  background server and is one of these; on Windows, so is every open Claude Code, Codex or Antigravity session. What is
-  lost is text you had not sent, unread mail, the links between sessions and any other command: its folder reopens with a
-  plain shell. If the restart is cut short, the sessions reopen the next time the terminal service starts (run
-  `npx -y ainecto@latest` on the PC), or the web offers to continue. When no session is open, the switch happens by itself.
+  tool's own list of conversations opens instead (always so for a Codex that shares Codex's background server, such as one
+  you started yourself in a shell). Permissions go back to the ones the session was started with: a change you made inside
+  Claude Code or Antigravity is not kept. Codex started with full access keeps such a change, because it restores the
+  permissions saved in the conversation. If a tool was started with an option AiNecto doesn't know, or its account can't be
+  read (on Windows, sessions opened from the PC with 0.27.0 or earlier), a plain shell opens in its folder and the web
+  names it. What is lost is text you had not sent, unread mail, the links between sessions and any other command: its
+  folder reopens with a plain shell. If the restart is cut short, the sessions it had closed reopen the next time the
+  terminal service starts (run `npx -y ainecto@latest` on the PC), and the web offers to continue or to reopen the rest.
+  When no session is open, the switch happens by itself.
 - From AiNecto on the web: `ainecto` (the PC connection) lists every term session of this PC in Terminal
   on the web — see a session as plain text (no colors yet), type into it, and start, rename or end
   sessions there. Allow it once with `ainecto remote on` (`ainecto remote off` blocks it). «Disconnect»
