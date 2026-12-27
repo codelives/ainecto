@@ -10,12 +10,12 @@ import type { TermSession } from "./session";
 export interface ReopenHost {
   /** 세션 하나를 연다 — 이름은 {@link ReopenDesk.reserves} 가 잡아 둔 것이다. */
   open(entry: RestartEntry, command: string[] | null): Promise<TermSession>;
-  /** 앞에 도구가 돌고 있나 — 볼 수 없으면 undefined. */
-  toolRuns(session: TermSession): Promise<boolean | undefined>;
+  /** 연 도구가 정말 돌고 있나 — 볼 수 없으면 아니라고 한다. */
+  toolRuns(session: TermSession): Promise<boolean>;
   /** 못 연 줄을 복원 목록(매니페스트)에 남긴다. */
   keep(entry: RestartEntry): void;
-  /** 기록을 바꾼다 — 지금 이 요청의 from 단계일 때만(restartBook.changeRestartBook). */
-  write(from: RestartPhase, book: RestartBook): Promise<void>;
+  /** 기록을 바꾼다 — 지금 이 요청의 from 단계일 때만, 그때 파일에 있는 것에서(restartBook.changeRestartBook). */
+  write(id: string, from: RestartPhase, change: (book: RestartBook) => RestartBook): Promise<RestartBook>;
   /** 다 끝났다 — 세션도 연결도 없으면 holder 가 끝날 차례다. */
   settled(): void;
   log: DaemonLog;
@@ -72,7 +72,8 @@ export class ReopenDesk {
     if (failed.length === 0) return 0;
     this.begin(failed);
     try {
-      await this.save("done", { ...book, phase: "retrying", sessions: book.sessions.map(({ result, ...entry }) => ({ ...entry, ...(result && "opened" in result ? { result } : {}) })) });
+      this.book = await this.host.write(book.id, "done", (now) => ({ ...now, phase: "retrying",
+        sessions: now.sessions.map(({ result, ...entry }) => ({ ...entry, ...(result && "opened" in result ? { result } : {}) })) }));
     } catch (error) {
       this.end();
       throw error;
@@ -88,9 +89,9 @@ export class ReopenDesk {
     return watched !== undefined;
   }
 
-  /** 사람이 PC 에서 `term restore` 로 연 줄 — 못 연 것에서 뺀다. */
-  async restored(name: string, instance: string): Promise<void> {
-    const entry = this.book?.phase === "done" ? this.book.sessions.find((item) => item.name === name && item.result !== undefined && "failed" in item.result) : undefined;
+  /** 사람이 PC 에서 `term restore` 로 연 줄 — 못 연 것에서 뺀다. closed 는 그 줄이 적어 둔 닫은 세션의 instance 다: 이름은 다른 세션의 것과 같을 수 있다. */
+  async restored(closed: string | undefined, instance: string): Promise<void> {
+    const entry = this.book?.phase === "done" ? this.book.sessions.find((item) => item.instance === closed && item.result !== undefined && "failed" in item.result) : undefined;
     if (entry) await this.finish("done", new Map([[entry.instance, { opened: instance, as: entry.how }]]));
   }
 
@@ -116,7 +117,11 @@ export class ReopenDesk {
     const results = new Map<string, RestartResult>();
     this.host.log.write({ event: "restart_reopen", id, count: entries.length });
     try {
-      for (const entry of entries) await this.openOne(entry, entry.command, entry.how, results);
+      for (const entry of entries) {
+        // 닫던 도우미가 끊긴 뒤 사람이 닫았거나 재부팅으로 사라졌을 수 있다 — 그 사이 대화와 권한이 바뀌었을 수 있어 저절로 열지 않는다. «다시 열기»로 남는다.
+        if (phase === "closing" && !entry.closed) this.fail(entry, "TERM_RESTART_NOT_CLOSED", "the restart did not confirm that it closed this session", results);
+        else await this.openOne(entry, entry.command, entry.how, results);
+      }
       const again = await this.settle(results);
       for (const { list, ...entry } of again) {
         if (list && entry.how === "resume") await this.openOne(entry, list, "list", results);
@@ -165,7 +170,7 @@ export class ReopenDesk {
     if (signal.aborted) return [];
     // 셸에서 띄우던 도구는 도구가 끝나도 셸이 남는다 — 앞에 도구가 없으면 열린 것은 셸이다.
     await Promise.all(watched.filter((item) => !item.ended).map(async ({ entry, as, session }) => {
-      results.set(entry.instance, { opened: session.instance, as: await this.host.toolRuns(session) === false ? "shell" : as });
+      results.set(entry.instance, { opened: session.instance, as: await this.host.toolRuns(session) ? as : "shell" });
     }));
     return watched.filter((item) => item.ended).map((item) => item.entry);
   }
@@ -176,19 +181,13 @@ export class ReopenDesk {
     this.host.log.write({ event: "restart_reopen_failed", name: entry.name, code, message });
   }
 
-  /** done 으로 — 결과가 없는 줄은 holder 가 끝나 못 연 것이다. 못 써도 세션은 열려 있다: 웹에 보일 결과가 낡을 뿐이다. */
+  /** done 으로 — 지금 파일의 줄에 결과만 얹는다. 결과가 없는 줄은 holder 가 끝나 못 연 것이다. 못 써도 세션은 열려 있다: 웹에 보일 결과가 낡을 뿐이다. */
   private async finish(from: RestartPhase, results: ReadonlyMap<string, RestartResult>): Promise<void> {
-    const book = this.book!;
-    const sessions = book.sessions.map((entry) => ({ ...entry, result: results.get(entry.instance) ?? entry.result ?? { failed: "TERM_HOLDER_STOPPED" } }));
     try {
-      await this.save(from, { ...book, phase: "done", sessions });
+      this.book = await this.host.write(this.book!.id, from, (now) => ({ ...now, phase: "done",
+        sessions: now.sessions.map((entry) => ({ ...entry, result: results.get(entry.instance) ?? entry.result ?? { failed: "TERM_HOLDER_STOPPED" } })) }));
     } catch (error) {
       this.host.log.write({ event: "restart_book_error", message: `${errorCode(error)}: ${errorMessage(error)}` });
     }
-  }
-
-  private async save(from: RestartPhase, book: RestartBook): Promise<void> {
-    await this.host.write(from, book);
-    this.book = book;
   }
 }

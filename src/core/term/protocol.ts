@@ -1,4 +1,5 @@
 import { AGENT_IDS, isAgentId, type AgentId } from "../agent/agents";
+import { isAccount, type AccountFolders } from "../os/launch";
 import { TermError } from "./errors";
 import { isUuid } from "./paths";
 import type { LineageEntry, SessionRole } from "./caller";
@@ -620,6 +621,8 @@ export interface ListedSession {
   paired?: boolean;
   /** 이 세션의 웹 알림 구독(06) — 로컬 명령과 같은 소유자의 다리에만. 원격 목록에는 싣지 않는다. */
   notify?: NotifyView;
+  /** 이 세션을 띄운 환경의 계정 폴더 — 0.27.0 까지의 holder 는 칸 없음. 다시 시작(restartPlan)만 본다. 원격 목록에는 싣지 않는다. */
+  account?: AccountFolders;
 }
 
 /** `ls` 응답 → 끝 기록. ★칸이 없으면 undefined(옛 데몬 — 끝 기록을 모름 · ended-ack 도 모른다). 모양이 틀린 줄은 뺀다. */
@@ -660,7 +663,7 @@ function isListedSession(value: unknown): value is Omit<ListedSession, "agentSta
   }
   const session = value as Record<string, unknown>;
   return typeof session.name === "string" && typeof session.pid === "number" && typeof session.cwd === "string"
-    && typeof session.cols === "number" && typeof session.rows === "number" && (session.owner === undefined || isOwner(session.owner))
+    && typeof session.cols === "number" && typeof session.rows === "number" && (session.owner === undefined || isOwner(session.owner)) && (session.account === undefined || isAccount(session.account))
     && (session.mailPending === undefined || (Number.isSafeInteger(session.mailPending) && (session.mailPending as number) >= 0));
 }
 

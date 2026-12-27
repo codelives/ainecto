@@ -11,32 +11,15 @@
       "state": "plan",
       "plan": "bbbbbbbb-2222-4222-8222-222222222222",
       "total": 6,
-      "blocked": [],
-      "blockedHidden": 0,
       "working": [
         { "name": "pay-screen", "label": "결제 화면 고치기", "project": "11111111-1111-4111-8111-111111111111" },
         { "name": "mail-draft" }
       ],
       "workingHidden": 1,
-      "lose": { "typed": true, "commands": true, "mails": 2, "links": true }
+      "lose": { "typed": true, "commands": true, "mails": 2, "links": true, "permissions": true }
     },
-    "quiet": { "state": "plan", "plan": "bbbbbbbb-2222-4222-8222-222222222222", "total": 1, "blocked": [], "blockedHidden": 0, "working": [], "workingHidden": 0, "lose": {} },
-    "changed": { "state": "changed", "plan": "cccccccc-3333-4333-8333-333333333333", "total": 1, "blocked": [], "blockedHidden": 0, "working": [], "workingHidden": 0, "lose": { "typed": true } },
-    "blocked": {
-      "state": "plan",
-      "plan": "bbbbbbbb-2222-4222-8222-222222222222",
-      "total": 5,
-      "blocked": [
-        { "name": "ask", "label": "결제 화면 고치기", "project": "11111111-1111-4111-8111-111111111111", "reason": "permission" },
-        { "name": "odd", "reason": "options" },
-        { "name": "who", "reason": "account" },
-        { "name": "wrapped", "reason": "program" }
-      ],
-      "blockedHidden": 1,
-      "working": [],
-      "workingHidden": 0,
-      "lose": { "typed": true }
-    },
+    "quiet": { "state": "plan", "plan": "bbbbbbbb-2222-4222-8222-222222222222", "total": 1, "working": [], "workingHidden": 0, "lose": {} },
+    "changed": { "state": "changed", "plan": "cccccccc-3333-4333-8333-333333333333", "total": 1, "working": [], "workingHidden": 0, "lose": { "typed": true } },
     "started": { "state": "started", "id": "bbbbbbbb-2222-4222-8222-222222222222" },
     "none": { "state": "none" },
     "unreadable": { "state": "unreadable" },

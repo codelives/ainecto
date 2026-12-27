@@ -26,8 +26,9 @@ import { agentOwner, AgentSessionMap } from "../../core/agent/sessions";
 import { CLI_BUILD, CLI_RELEASE, CLI_VERSION, CLI_VERSION_LABEL } from "../../core/version";
 import type { LaunchFlags } from "../../core/pc/pcSession";
 import { launchSwapHelper, upgradeWatch } from "./pcAutoUpgrade";
-import { idleRestartWatch, launchRestartHelper, restartProbe, WebRestart } from "./pcRestart";
+import { idleRestartWatch, launchRestartHelper, WebRestart } from "./pcRestart";
 import type { BridgeAnswer } from "../../core/term/remote";
+import { systemRestartProbe } from "../../core/term/restartPlan";
 import type { CliIO } from "./ainectoCli";
 import { pcPlan, pcRemoteSetup, runPcParts, runPcRemote } from "./pcRemote";
 import { readAccount } from "../../core/setup/accountSummary";
@@ -138,7 +139,7 @@ export async function executeAgentServe(input: {
     launch: (target) => launchSwapHelper({ from: CLI_VERSION, to: target, flags: input.launchFlags, log }),
   });
   const restarts = { paths: remote.paths, log, launch: launchRestartHelper({ flags: input.launchFlags, log }) };
-  const restarter = new WebRestart({ ...restarts, probe: restartProbe(remote.env) });
+  const restarter = new WebRestart({ ...restarts, probe: systemRestartProbe(homedir(), remote.env) });
   // ★저절로 하는 다시 시작은 게시판만(자동 업그레이드와 같다) — PC 연결은 npm 의 그 판으로 다시 뜬다.
   const idleRestart = CLI_RELEASE ? idleRestartWatch({ ...restarts, cliVersion: CLI_VERSION, agentBusy: () => agentBusy() }) : undefined;
   const onAnswer = (answer: BridgeAnswer): void => {

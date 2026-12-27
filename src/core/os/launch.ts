@@ -545,7 +545,9 @@ export async function foregroundProcesses(ptyPid: number, timeoutMs: number, pla
 export async function openFiles(pid: number, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<string[] | undefined> {
   if (platform === "linux") {
     const names = await readdir(`/proc/${pid}/fd`).catch(() => undefined);
-    return names && await Promise.all(names.map((name) => readlink(`/proc/${pid}/fd/${name}`).catch(() => "")));
+    // 읽는 사이 닫힌 것(ENOENT)만 안 연 것이다 — 그 밖의 실패가 하나라도 있으면 모른다.
+    const paths = names && await Promise.all(names.map((name) => readlink(`/proc/${pid}/fd/${name}`).catch((error: unknown) => isNodeError(error, "ENOENT") ? "" : undefined)));
+    return paths?.every((path) => path !== undefined) ? paths : undefined;
   }
   if (platform !== "darwin") return undefined;
   return await new Promise((resolve) => {
@@ -602,8 +604,20 @@ export async function processAccountFolders(pid: number, timeoutMs: number, plat
 }
 
 function accountFolders(pairs: readonly string[]): AccountFolders {
-  const value = (name: string): string | null => pairs.find((pair) => pair.startsWith(`${name}=`))?.slice(name.length + 1) || null;
-  return { CLAUDE_CONFIG_DIR: value("CLAUDE_CONFIG_DIR"), CODEX_HOME: value("CODEX_HOME") };
+  const value = (name: string): string | undefined => pairs.find((pair) => pair.startsWith(`${name}=`))?.slice(name.length + 1);
+  return accountOf({ CLAUDE_CONFIG_DIR: value("CLAUDE_CONFIG_DIR"), CODEX_HOME: value("CODEX_HOME") });
+}
+
+export function isAccount(value: unknown): value is AccountFolders {
+  return !!value && typeof value === "object" && ACCOUNT_FOLDERS.every((name) => {
+    const folder = (value as Record<string, unknown>)[name];
+    return folder === null || typeof folder === "string";
+  });
+}
+
+/** 그 환경의 계정 폴더 두 값. 순수 함수. */
+export function accountOf(env: Readonly<Record<string, string | undefined>>): AccountFolders {
+  return { CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR || null, CODEX_HOME: env.CODEX_HOME || null };
 }
 
 /** 그 프로세스에 끝내라고 한다(SIGTERM · Windows 는 바로 끝낸다) — 이미 없으면 그대로. */

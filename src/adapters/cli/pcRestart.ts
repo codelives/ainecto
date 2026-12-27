@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
 import type { AgentLogRecord } from "../../core/agent/log";
 import { ensurePrivateDir } from "../../core/fs/privateFiles";
 import { processAlive, spawnDetached, terminateProcess } from "../../core/os/launch";
@@ -15,19 +14,19 @@ import { listedSessions, sameOwner, type ListedSession, type SessionOwner } from
 import type { BridgeAnswer, SessionRestarter } from "../../core/term/remote";
 import type { RestartAction } from "../../core/term/remoteChannel";
 import { changeRestartBook, readRestartBook, settled, type RestartBook, type RestartEntry } from "../../core/term/restartBook";
-import { directTool, planRestart, systemRestartProbe, type BlockReason, type PlannedSession, type RestartProbe } from "../../core/term/restartPlan";
+import { directTool, planRestart, type PlannedSession, type RestartProbe } from "../../core/term/restartPlan";
 import { gone, listed, prepare, startPcSession, stopPc, type PcDeps } from "./pcCommand";
 
 /**
  * «모든 세션 다시 시작» — 이 PC 의 터미널 세션을 모두 닫고, 이 판의 holder 로 같은 대화를 다시 연다. 누르는 곳은 웹의 사람뿐이고(MCP 도구·도움말에 없다), 열린 세션이 0개면
- * 묻지 않고 저절로 한다({@link idleRestartWatch}). 그대로 다시 열 수 없는 세션이 하나라도 있으면(restartPlan 의 막힘) 아무것도 닫지 않고 이름과 까닭을 보인다.
+ * 묻지 않고 저절로 한다({@link idleRestartWatch}). 무엇으로 다시 열지는 restartPlan 이 정한다 — 그대로 못 여는 세션은 셸로 열고 이름을 알린다.
  *
  * <pre>
  * PC 연결  {@link WebRestart}        무엇이 닫히는지 보이고, 확인을 받아 도우미를 띄운다
  * 도우미   {@link executePcRestart}  `ainecto pc restart` — PC 연결도 세션이라 함께 닫히므로 세션 밖 독립 프로세스가 한다
  * 새 holder reopenDesk              기록을 읽어 스스로 다시 연다
  * </pre>
- * ★옛 holder 에게 청하는 것은 목록(ls)·화면 읽기(read)·닫기(kill)뿐이다 — 0.25.0 부터 모두 안다.
+ * ★옛 holder 에게 청하는 것은 목록(ls)·닫기(kill)뿐이다 — 0.25.0 부터 모두 안다.
  */
 
 /** 웹에 보이는 세션 하나 — 다른 계정의 세션은 여기에 싣지 않고 수로만 센다. */
@@ -40,15 +39,12 @@ interface ShownSession {
 /** 확인 창의 재료. */
 interface RestartView {
   total: number;
-  /** 그대로 다시 열 수 없는 세션 — 하나라도 있으면(다른 계정의 것까지) 시작할 수 없다. */
-  blocked: (ShownSession & { reason: BlockReason })[];
-  blockedHidden: number;
   /** 지금 일하거나 답을 기다리는 세션(상태를 모르는 도구도) — 이름을 보여도 되는 것. */
   working: ShownSession[];
   /** 그 밖의 일하는 세션 수 — 다른 계정의 것. */
   workingHidden: number;
   /** 잃을 수 있는 것 — 있는 것만. */
-  lose: { typed?: true; commands?: true; mails?: number; links?: true };
+  lose: { typed?: true; commands?: true; mails?: number; links?: true; permissions?: true };
 }
 
 const shownTo = (viewer: SessionOwner, owner: SessionOwner | undefined): boolean => owner === undefined || sameOwner(owner, viewer);
@@ -68,31 +64,28 @@ const isWorking = (session: ListedSession): boolean =>
 export function restartView(planned: readonly PlannedSession[], viewer: SessionOwner): RestartView {
   const sessions = planned.map(({ session }) => session);
   const mine = (session: ListedSession): boolean => shownTo(viewer, session.owner);
-  const blocked = planned.flatMap((one) => "blocked" in one ? [one] : []);
   const working = sessions.filter(isWorking);
   const mails = sessions.reduce((sum, session) => sum + (session.mailPending ?? 0), 0);
   return {
     total: sessions.length,
-    blocked: blocked.filter(({ session }) => mine(session)).map(({ session, blocked: reason }) => ({ ...shown(session), reason })),
-    blockedHidden: blocked.filter(({ session }) => !mine(session)).length,
     working: working.filter(mine).map(shown),
     workingHidden: working.filter((session) => !mine(session)).length,
     lose: {
       ...(sessions.some(isTool) ? { typed: true as const } : {}),
-      ...(planned.some((one) => "entry" in one && one.stops) ? { commands: true as const } : {}),
+      ...(planned.some((one) => one.stops) ? { commands: true as const } : {}),
       ...(mails > 0 ? { mails } : {}),
       ...(sessions.some((session) => session.parentInstance !== undefined || session.paired === true) ? { links: true as const } : {}),
+      ...(planned.some((one) => one.resets) ? { permissions: true as const } : {}),
     },
   };
 }
 
 /** 이 PC 의 사용자 세션 전부 — 다른 계정이 만든 것까지(닫히는 것은 모두다). 데몬이 없으면 빈 목록. ★못 읽은 줄이 있으면 던진다: 빠뜨린 채 «0개»라고 하면 그 세션이 기록 없이 닫힌다. */
 async function userSessions(paths: TermPaths): Promise<ListedSession[]> {
-  const found = await daemonCaps(paths);
-  if (!found.daemon) return [];
-  const answer = await termRequest(paths, { op: "ls" }, { start: false, scope: LOCAL_SCOPE }) as { data?: { sessions?: unknown } };
+  const answer = await termRequest(paths, { op: "ls" }, { start: false, scope: LOCAL_SCOPE });
+  if (!answer.daemon) return [];
   const sessions = listedSessions(answer.data);
-  if (!Array.isArray(answer.data?.sessions) || answer.data.sessions.length !== sessions.length) throw new TermError("TERM_INTERNAL", "The list of terminal sessions could not be read in full.");
+  if ((answer.data as { sessions?: unknown[] } | undefined)?.sessions?.length !== sessions.length) throw new TermError("TERM_INTERNAL", "The list of terminal sessions could not be read in full.");
   return sessions.filter(isUser);
 }
 
@@ -155,14 +148,13 @@ export class WebRestart implements SessionRestarter {
   }
 
   private async start(plan: string, viewer: SessionOwner, last: RestartBook | undefined): Promise<Record<string, unknown>> {
-    const { paths, probe } = this.deps;
+    const { paths } = this.deps;
     // 몇 개만 닫고 끊긴 것은 새 확인을 받아 이어 간다 — 닫은 줄은 그대로 두고, 살아 있는 세션은 도우미가 다시 조사한다.
     const carry = last && !settled(last) && await this.stalled(last) ? last : undefined;
     if (last && !settled(last) && !carry) return { state: "started", id: last.id };
     const sessions = await userSessions(paths);
     const { asked } = this;
-    if (asked?.id !== plan || sessions.some((session) => !asked.seen.has(session.instance ?? "") || (isWorking(session) && !asked.working.has(session.instance ?? "")))
-      || (await planRestart(sessions, probe)).some((one) => "blocked" in one)) {
+    if (asked?.id !== plan || sessions.some((session) => !asked.seen.has(session.instance ?? "") || (isWorking(session) && !asked.working.has(session.instance ?? "")))) {
       return { state: "changed", ...await this.plan(viewer, sessions) };
     }
     this.asked = undefined;
@@ -201,9 +193,9 @@ export function restartOutcome(book: RestartBook, viewer: SessionOwner): Record<
     attentionHidden: rows.filter(({ entry, what }) => what && !visible(entry)).length, retry: failed > 0 };
 }
 
-function attention({ how, result }: RestartEntry): "list" | "shell" | "failed" | undefined {
+function attention({ how, tool, result }: RestartEntry): "list" | "shell" | "failed" | undefined {
   if (!result || "failed" in result) return "failed";
-  return result.as === "list" ? "list" : result.as === "shell" && how !== "shell" ? "shell" : undefined;
+  return result.as === "list" ? "list" : result.as === "shell" && (how !== "shell" || tool) ? "shell" : undefined;
 }
 
 /** 도우미가 닫기 전에 사라졌다 — 웹이 끝없이 기다리지 않게 실패로 적는다. PC 연결이 뜰 때도(id 없이) 한 번: 요청은 그것을 쓴 PC 연결보다 오래 살 수 없다. */
@@ -287,7 +279,7 @@ export interface RestartDeps {
 
 /**
  * 도우미 — 세션 밖에서 돈다. ★되살릴 목록을 쓰기 전에는 세션을 하나도 닫지 않고, 닫기 시작한 뒤에는 어디서 죽어도 기록이 남아 새 holder 가 이어서 연다.
- * 순서: 새 판이 뜨는지·모두 다시 열 수 있는지 본다 → PC 연결을 끈다 → 살아 있는 세션을 다시 조사해 쓰고 닫는다 → 옛 holder 가 끝나기를 기다린다 → 새 판으로 PC 연결을 띄운다.
+ * 순서: 새 판이 뜨는지 본다 → PC 연결을 끈다 → 살아 있는 세션을 다시 조사해 쓰고 닫는다 → 옛 holder 가 끝나기를 기다린다 → 새 판으로 PC 연결을 띄운다.
  * 저절로 하는 것(idle)은 세션을 닫지 않는다 — 세션이 보이면 그만두고 PC 연결만 되살린다.
  */
 export async function executePcRestart(deps: RestartDeps): Promise<number> {
@@ -317,7 +309,7 @@ export async function executePcRestart(deps: RestartDeps): Promise<number> {
   try {
     await prepare(pc);
     await tryHolder(deps);
-    await assertReopenable(deps, idle);
+    if (idle && (await userSessions(pc.paths)).length > 0) return await giveUp(step, "a session was opened");
     step = "stop";
     const running = runningPcs(await listed(pc));
     if (running.length === 0) return await giveUp(step, "the PC connection is no longer running");
@@ -342,16 +334,6 @@ export async function executePcRestart(deps: RestartDeps): Promise<number> {
   } finally {
     lock.release();
   }
-}
-
-/** 지금 열린 세션을 모두 그대로 다시 열 수 있나 — 아니면 던진다(아무것도 닫지 않은 때다). 저절로 하는 일이면 세션이 하나라도 있으면 던진다. */
-async function assertReopenable({ pc, probe }: RestartDeps, idle: boolean): Promise<{ session: ListedSession; entry: RestartEntry }[]> {
-  const sessions = await userSessions(pc.paths);
-  if (idle && sessions.length > 0) throw new TermError("TERM_RESTART_BLOCKED", "a session was opened");
-  const planned = await planRestart(sessions, probe);
-  const blocked = planned.flatMap((one) => "blocked" in one ? [`${one.session.name} (${one.blocked})`] : []);
-  if (blocked.length > 0) throw new TermError("TERM_RESTART_BLOCKED", `these sessions cannot be reopened as they are: ${blocked.join(", ")}`);
-  return planned.flatMap((one) => "entry" in one ? [one] : []);
 }
 
 /** 저절로 — PC 연결을 끄면 빈 holder 는 스스로 끝난다. 그 사이 세션이 생겼거나 끝나지 않으면 던진다: 닫지도 끝내지도 않는다. */
@@ -390,15 +372,14 @@ const EXIT_WAIT_MS = 5_000;
 const CLOSE_ROUNDS = 10;
 
 /**
- * 모든 사용자 세션을 닫고 옛 holder 가 끝나기를 기다린다. ★닫을 것은 늘 «지금» 조사해 먼저 기록에 쓴다 — 앞서 끊긴 다시 시작이 남긴 줄이라도 살아 있는 세션이면 대화와 권한이
- * 그 사이 바뀌었을 수 있어 새로 조사한 줄로 갈아 끼운다. 닫는 사이 생긴 세션도 같은 길로.
+ * 모든 사용자 세션을 닫고 옛 holder 가 끝나기를 기다린다. ★닫을 것은 늘 «지금» 조사해 먼저 기록에 쓰고, 정말 닫은 줄에만 표시한다(closed) — 앞서 끊긴 다시 시작이 남긴 줄이라도 살아
+ * 있는 세션이면 새로 조사한 줄로 갈아 끼운다. 닫는 사이 생긴 세션도 같은 길로.
  */
-async function closeSessions(deps: RestartDeps, id: string): Promise<void> {
-  const { pc: { paths }, log } = deps;
+async function closeSessions({ pc: { paths }, probe, log }: RestartDeps, id: string): Promise<void> {
   const found = await daemonCaps(paths);
   const holder = found.daemon ? found.caps?.holder : undefined;
   for (let round = 0; ; round += 1) {
-    const open = await assertReopenable(deps, false);
+    const open = await planRestart(await userSessions(paths), probe);
     if (round > 0 && open.length === 0) break;
     if (round === CLOSE_ROUNDS) throw new TermError("TERM_RESTART_FAILED", `new sessions kept opening (${open.length} left)`);
     const entries = open.map((one) => one.entry);
@@ -411,7 +392,10 @@ async function closeSessions(deps: RestartDeps, id: string): Promise<void> {
         await termRequest(paths, { op: "kill", name, instance }, { start: false, scope: LOCAL_SCOPE });
       } catch (error) {
         if (!gone(error)) throw error;
+        // 그 사이 스스로 끝났거나 사람이 닫았다.
+        continue;
       }
+      await changeRestartBook(paths, { id, phases: ["closing"] }, (book) => ({ ...book!, sessions: book!.sessions.map((entry) => entry.instance === instance ? { ...entry, closed: true } : entry) }));
     }
     const until = Date.now() + EXIT_WAIT_MS;
     while (open.some(({ session }) => processAlive(session.pid)) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
@@ -434,15 +418,6 @@ async function startAgain(pc: PcDeps, log: DaemonLog<AgentLogRecord>, id: string
     for (const one of runningPcs(await listed(pc))) await stopPc(pc, one);
     await startPcSession(pc);
   }
-}
-
-/** 이 PC 의 진짜 자리를 읽는 {@link RestartProbe}. */
-export function restartProbe(env: Record<string, string>, paths: TermPaths = termPaths()): RestartProbe {
-  return { ...systemRestartProbe(homedir(), env), screen: async ({ name, instance }) => {
-    const answer = await termRequest(paths, { op: "read", name, ...(instance !== undefined ? { instance } : {}), scrollback: false }, { start: false, scope: LOCAL_SCOPE }).catch(() => undefined);
-    const lines = (answer as { data?: { lines?: unknown } } | undefined)?.data?.lines;
-    return Array.isArray(lines) && lines.every((line) => typeof line === "string") ? lines : undefined;
-  } };
 }
 
 /** 로그와 기록의 까닭 — 터미널 쪽이 만든 글이거나, 그 밖은 오류 코드만. PC 연결을 띄우는 쪽의 오류 글에는 그 화면의 마지막 줄이나 명령이 섞인다. */

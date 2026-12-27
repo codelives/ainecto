@@ -1,6 +1,8 @@
 import { appendFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { restartProbe, WebRestart } from "../../src/adapters/cli/pcRestart";
+import { WebRestart } from "../../src/adapters/cli/pcRestart";
+import { systemRestartProbe } from "../../src/core/term/restartPlan";
 import { openAgentLog } from "../../src/core/agent/log";
 import { createPcNotifier } from "../../src/core/pc/pcNotify";
 import { termPaths } from "../../src/core/term/paths";
@@ -33,5 +35,5 @@ void runRemoteBridge({
   print: () => undefined,
   owner: { endpoint, userId, callerAgentUuid: agent === "null" ? null : agent },
   restarter: new WebRestart({ paths, log: openAgentLog({ log: join(paths.dir, "agent.log"), previousLog: join(paths.dir, "agent.log.1") } as Parameters<typeof openAgentLog>[0]),
-    probe: restartProbe({}), launch: (id) => appendFileSync(join(paths.dir, "restart-launched"), `${id}\n`) }),
+    probe: systemRestartProbe(homedir(), {}), launch: (id) => appendFileSync(join(paths.dir, "restart-launched"), `${id}\n`) }),
 }).then(() => process.exit(0));

@@ -4,13 +4,14 @@ import { existsSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { executePcRestart, restartProbe } from "../../src/adapters/cli/pcRestart";
+import { executePcRestart } from "../../src/adapters/cli/pcRestart";
 import { startPcSession, type PcDeps } from "../../src/adapters/cli/pcCommand";
 import { stringEnv } from "../../src/adapters/cli/termCommand";
 import type { AgentLogRecord } from "../../src/core/agent/log";
 import { SERVE_CONNECTED_PREFIX } from "../../src/core/agent/serve";
 import { DaemonLog } from "../../src/core/term/daemonLog";
 import { termPaths } from "../../src/core/term/paths";
+import { systemRestartProbe } from "../../src/core/term/restartPlan";
 
 /**
  * 시험용 진입 — «모든 세션 다시 시작»의 도우미를 진짜 프로세스로 돌린다. PC 연결의 명령만 대역이다(Ctrl+C 에 0 으로 끝나는 «연결됨» 프로그램 — 서버·npx 없음).
@@ -51,7 +52,7 @@ const pc = {
   },
   readyDeadlineMs: 10_000,
 } as unknown as PcDeps;
-const probe = restartProbe(pc.sessionEnv);
+const probe = systemRestartProbe(homedir(), pc.sessionEnv);
 if (what === "restart") {
   process.exitCode = await executePcRestart({ request, pc, probe, log, makeTempDir: () => mkdtemp(join(tmpdir(), "art-")),
     removeDir: (path) => rm(path, { recursive: true, force: true }) });

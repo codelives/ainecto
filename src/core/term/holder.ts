@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { ensurePrivateDir, isNodeError, writePrivateFileAtomic } from "../fs/privateFiles";
-import { ACCOUNT_FOLDERS, controllingTerminal, endedFromOutside, foregroundProcesses, resolveCommand, shellLineCommand, type AccountFolders } from "../os/launch";
+import { ACCOUNT_FOLDERS, accountOf, controllingTerminal, endedFromOutside, foregroundProcesses, resolveCommand, shellLineCommand, type AccountFolders } from "../os/launch";
 import { AutoClose } from "./autoClose";
 import { AgentDesk, isDefaultLaunch, type AgentContext, type AgentRefusal } from "./agentDesk";
 import type { AgentActual, AgentLaunchVerdict } from "./agentLaunchModel";
@@ -38,7 +38,7 @@ import {
 } from "./protocol";
 import { ReopenDesk } from "./reopenDesk";
 import { changeRestartBook, manifestLine, readRestartBook, type RestartBook } from "./restartBook";
-import { frontTool } from "./restartPlan";
+import { directTool, frontTool } from "./restartPlan";
 import { assertSessionName } from "./sessionName";
 import { mailReasonOf, type MailResult, type MailView } from "./mailView";
 import { ComputeSlot } from "./computeSlot";
@@ -380,15 +380,15 @@ class Holder {
   ) {
     this.reopening = new ReopenDesk({
       open: (entry, command) => this.reopen(entry, command, restart!.env),
+      // 도구를 바로 띄운 세션은 도구가 끝나면 함께 끝난다 — 셸로 감싼 것만 앞을 본다.
       toolRuns: async (session) => {
-        const probe = await foregroundProcesses(session.info().pid, DAEMON_RESPONSE_TIMEOUT_MS);
-        return probe.ok ? frontTool(probe, session.info().pid) !== undefined : undefined;
+        const { command, pid } = session.info();
+        return directTool(command) !== undefined || frontTool(await foregroundProcesses(pid, DAEMON_RESPONSE_TIMEOUT_MS), pid) !== undefined;
       },
-      // 같은 이름의 세션이 이미 살아 있으면 그 줄을 밀어내지 않는다 — 못 연 줄은 다시 시작 기록에 남아 있다.
-      keep: (entry) => {
-        if (!this.sessions.has(entry.name)) this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), manifestLine(entry)]);
-      },
-      write: async (from, book) => void await changeRestartBook(paths, { id: book.id, phases: [from] }, () => book),
+      // 같은 이름의 다른 줄은 밀어내지 않는다 — 못 연 줄은 다시 시작 기록에도 남아 있다.
+      keep: (entry) => this.updateManifest((entries) => entries.some((item) => item.name === entry.name && item.instance !== entry.instance) ? entries
+        : [...entries.filter((item) => item.name !== entry.name), manifestLine(entry)]),
+      write: async (id, from, change) => await changeRestartBook(paths, { id, phases: [from] }, (book) => change(book!)),
       settled: () => this.stopIfIdle(),
       log,
       signal: this.closing.signal,
@@ -693,7 +693,7 @@ class Holder {
           return null;
         })));
         return { data: { sessions: shown.map((session, index) => ({ ...session.info(), ...this.desk.listing(session),
-          ...this.notify.listing(session, this.viewer(connection)), ...(this.pairs.connected(session) ? { paired: true } : {}), tool: tools[index] ?? null })),
+          ...this.notify.listing(session, this.viewer(connection)), ...(this.pairs.connected(session) ? { paired: true } : {}), tool: tools[index] ?? null, account: accountOf(session.spec.env) })),
           ended: this.ended.filter((record) => this.visible(connection, record.owner)) } };
       }
       case "listed-to": {
@@ -970,7 +970,10 @@ class Holder {
 
   /** 다시 연 세션들이 듣던 웹 알림을 다시 켠다 — 그 사이의 알림은 웹 알림함에 있다. 못 켜도 세션은 그대로다. */
   private async resumeNotify(): Promise<void> {
-    for (const { session, filter, ownAgent } of this.wanted.splice(0)) {
+    const now = this.wanted.filter(({ session }) => this.linked(session));
+    // 다른 계정의 PC 연결이 먼저 붙었으면 남겨 둔다 — 제 계정이 붙을 때 켠다.
+    this.wanted = this.wanted.filter((one) => one.session.alive && !now.includes(one));
+    for (const { session, filter, ownAgent } of now) {
       if (!session.alive) continue;
       try {
         await this.notify.set(session, filter, ownAgent);
@@ -1044,7 +1047,7 @@ class Holder {
 
   /** 띄운 세션을 매니페스트에 — 같은 이름의 옛 줄은 바꾼다. reopen = 다시 시작이 다시 연 세션의 소유자·역할·계정. */
   private recordStarted(entry: ManifestEntry, session: TermSession, reopen?: ReopenFacts): void {
-    const line: ManifestEntry = { ...entry, ...(reopen ? { command: null, reopen: { ...reopen, command: entry.command } } : {}), instance: session.instance };
+    const line: ManifestEntry = { ...entry, ...(reopen ? { reopen } : {}), instance: session.instance };
     this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), line]);
   }
 
@@ -1619,8 +1622,8 @@ class Holder {
       }
       try {
         if (entry.reopen) {
-          const { instance } = await this.reopen(entry, entry.reopen.command ?? null, env, false);
-          void this.reopening.restored(entry.name, instance);
+          const { instance } = await this.reopen(entry, entry.command, env, false);
+          await this.reopening.restored(entry.instance, instance);
           restored.push(entry.name);
           continue;
         }

@@ -25,7 +25,7 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-const row = (name: string, over: Partial<RestartEntry> = {}): RestartEntry => ({ name, cwd: "/w", command: ["claude", "--resume", name], createdAt: "2026", kind: "user", instance: `old-${name}`, reopen: {}, how: "resume",
+const row = (name: string, over: Partial<RestartEntry> = {}): RestartEntry => ({ name, cwd: "/w", command: ["claude", "--resume", name], createdAt: "2026", kind: "user", instance: `old-${name}`, reopen: {}, how: "resume", closed: true,
   list: ["claude", "--resume"], ...over });
 const put = async (book: Partial<RestartBook>): Promise<RestartBook> => {
   const full: RestartBook = { id: "R2", phase: "closing", at: "2026", sessions: [], ...book };
@@ -54,7 +54,7 @@ function desk(book: RestartBook, how: (command: string[] | null, entry: RestartE
     },
     toolRuns: async (session) => !bare.has(session),
     keep: (entry) => void kept.push(entry.name),
-    write: async (from, next) => void await changeRestartBook(paths, { id: next.id, phases: [from] }, () => next),
+    write: async (id, from, change) => await changeRestartBook(paths, { id, phases: [from] }, (now) => change(now!)),
     settled: () => undefined,
     log: { write: (line: Record<string, unknown>) => void logs.push(line) } as unknown as DaemonLog,
     signal: new AbortController().signal,
@@ -67,7 +67,7 @@ describe("기록 — 쓰는 길 하나", () => {
   it("[09] 앞 요청의 늦은 쓰기가 새 요청의 목록을 덮지 않는다 · 단계가 지나간 쓰기도 그렇다", async () => {
     const old = desk(await put({ id: "R2", phase: "done", sessions: [row("a", { result: { failed: "X" } })] }), () => "open");
     await put({ id: "R3", phase: "closing", sessions: [row("b")] });
-    await old.one.restored("a", "new-a");
+    await old.one.restored("old-a", "new-a");
     expect(await saved()).toMatchObject({ id: "R3", phase: "closing", sessions: [{ name: "b" }] });
     expect(old.logs).toEqual([{ event: "restart_book_error", message: expect.stringContaining("TERM_RESTART_MOVED") }]);
     expect(await code(old.one.retry("R2"))).toBe("TERM_RESTART_MOVED");
@@ -80,6 +80,14 @@ describe("기록 — 쓰는 길 하나", () => {
     const both = await Promise.all(["R1", "R2", "R3"].map((id) => code(changeRestartBook(paths, "new", () => ({ id, phase: "requested", sessions: [] })))));
     expect(both.sort()).toEqual(["TERM_RESTART_MOVED", "TERM_RESTART_MOVED", "ok"]);
     expect((await stat(paths.restart)).mode & 0o777).toBe(0o600);
+  });
+
+  it("[R16] 읽을 수 없게 될 기록은 쓰지 않는다 — 원래 것이 남는다", async () => {
+    await put({ id: "R2", phase: "closing", sessions: [row("a")] });
+    for (const sessions of [[row("a", { instance: "" })], [row("a"), row("b", { instance: "old-a" })]]) {
+      expect(await code(changeRestartBook(paths, { id: "R2", phases: ["closing"] }, (book) => ({ ...book!, sessions })))).toBe("TERM_INTERNAL");
+    }
+    expect((await saved()).sessions).toEqual([row("a")]);
   });
 
   it("[10] 못 읽는 파일은 원본을 그대로 두고 어떤 쓰기도 막는다 — 오류에 파일의 글이 섞이지 않는다", async () => {
@@ -99,12 +107,16 @@ describe("기록 — 쓰는 길 하나", () => {
     expect(await code(readRestartBook(paths.restart))).toBe("TERM_RESTART_UNREADABLE");
   });
 
-  it("[07] 매니페스트 줄 — 소유자·계정·역할이 남고, 이 칸을 모르는 옛 판이 읽는 자리에는 명령이 없다", async () => {
+  it("[07·R5] 매니페스트 줄 — 소유자·계정·역할·명령이 그대로 돌아온다 · 이 칸을 모르는 옛 판(0.25.0~0.27.0)은 그 줄을 읽지 않는다", async () => {
     const owner = { endpoint: "https://ainecto.test/mcp", userId: "me", subject: "person" as const, pcId: "pc" };
     const reopen = { owner, main: true as const, mail: true as const, account: { CLAUDE_CONFIG_DIR: "/a", CODEX_HOME: null } };
-    await writeManifest(paths.manifest, [manifestLine(row("a", { reopen }))]);
-    const [line] = await readManifest(paths.manifest);
-    expect(line).toMatchObject({ command: null, reopen: { ...reopen, command: ["claude", "--resume", "a"] } });
+    const plain = { name: "b", cwd: "/w", command: null, createdAt: "2026" };
+    await writeManifest(paths.manifest, [manifestLine(row("a", { reopen })), plain]);
+    const lines = await readManifest(paths.manifest);
+    expect(lines).toEqual([{ name: "a", cwd: "/w", command: ["claude", "--resume", "a"], createdAt: "2026", kind: "user", instance: "old-a", reopen }, plain]);
+    // 세 판의 manifest.isEntry 가 명령에서 보는 것 — null 도 배열도 아니면 그 줄을 버린다.
+    const file = JSON.parse(await readFile(paths.manifest, "utf8")) as { sessions: Record<string, unknown>[] };
+    expect(file.sessions.filter((line) => line.command === null || Array.isArray(line.command)).map((line) => line.name)).toEqual(["b"]);
   });
 });
 
@@ -140,6 +152,32 @@ describe("다시 여는 차례", () => {
     await desk(await put({ phase: "retrying", sessions: [row("a"), row("b", { result: { opened: "x", as: "resume" } })] }), () => "open").one.start();
     expect(await saved()).toMatchObject({ phase: "done" });
     expect(await results()).toEqual({ a: "TERM_HOLDER_STOPPED", b: "resume" });
+  });
+
+  it("[R6] 중단된 뒤 — 우리가 닫은 줄만 저절로 연다 · 닫았는지 모르는 줄은 «다시 열기»로 남고, 누르면 열린다", async () => {
+    const { one, kept, commands } = desk(await put({ sessions: [row("ours"), row("gone", { closed: undefined })] }), () => "open");
+    await one.start();
+    expect(await results()).toEqual({ ours: "resume", gone: "TERM_RESTART_NOT_CLOSED" });
+    expect(commands).toEqual([["claude", "--resume", "ours"]]);
+    expect(kept).toEqual(["gone"]);
+    expect(await one.retry("R2")).toBe(1);
+    await vi.waitFor(async () => expect((await saved()).phase).toBe("done"));
+    expect(await results()).toEqual({ ours: "resume", gone: "resume" });
+  });
+
+  it("[R7] PC 에서 복원한 것은 닫은 세션의 번호로 짝짓는다 — 이름이 같은 다른 줄의 실패를 지우지 않는다", async () => {
+    const book = await put({ phase: "done", sessions: [row("a", { result: { opened: "new-1", as: "resume" } }), row("a", { instance: "old-2", result: { failed: "TERM_NAME_TAKEN" } })] });
+    const { one } = desk(book, () => "open");
+    await one.restored("new-1", "again-1");
+    expect((await saved()).sessions.map((entry) => entry.result)).toEqual([{ opened: "new-1", as: "resume" }, { failed: "TERM_NAME_TAKEN" }]);
+    await one.restored("old-2", "again-2");
+    expect((await saved()).sessions[1]!.result).toEqual({ opened: "again-2", as: "resume" });
+  });
+
+  it("[R15] 두 줄의 복원이 겹쳐도 둘 다 남는다", async () => {
+    const { one } = desk(await put({ phase: "done", sessions: [row("a", { result: { failed: "X" } }), row("b", { result: { failed: "X" } })] }), () => "open");
+    await Promise.all([one.restored("old-a", "new-a"), one.restored("old-b", "new-b")]);
+    expect((await saved()).sessions.map((entry) => entry.result)).toEqual([{ opened: "new-a", as: "resume" }, { opened: "new-b", as: "resume" }]);
   });
 
   it("[20] 같은 이름이 둘이어도 한 줄의 결과가 다른 줄로 가지 않는다", async () => {

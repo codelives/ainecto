@@ -1,10 +1,10 @@
 // 시험용 도구 — claude·codex·agy 가 «지금 대화»를 남기는 모양만 흉내 낸다(restartPlan 이 읽는 것과 같은 자리). 모델·화면·승인 없음.
 //   claude  <설정 폴더>/sessions/<pid>.json 에 번호 · 말을 걸면 projects/p/<번호>.jsonl
-//   codex   thread-writer-locks/<번호>.lock 을 쥐고, 말을 걸면 <자료 폴더>/sessions/2026/01/01/rollout-<시각>-<번호>.jsonl 을 열어 둔다 · 지금 권한을 그 파일에 적는다 ·
+//   codex   thread-writer-locks/<번호>.lock 을 쥐고, 말을 걸면 <자료 폴더>/sessions/2026/01/01/rollout-<시각>-<번호>.jsonl 을 열어 둔다 ·
 //           $HOME/codex-shared 가 있으면 공용 서버에 붙은 것처럼 아무것도 쥐지 않는다
 //   agy     ~/.gemini/antigravity-cli/presence/<번호>.lock 을 열어 둔다
 // 뜰 때마다 $HOME/run-<세션>.jsonl 에 {pid, args, talk, claude, codex} 한 줄 — talk 는 이어받은 대화에 들어 있던 말. 치는 한 줄이 대화에 남는다.
-// 화면 맨 아래에 입력 칸과 지금 권한을 그린다. 치는 줄 «/mode <이름>» 은 권한을 바꾸고, «/new» 는 새 대화로 옮기고, «/ask» 는 입력 칸을 가리는 질문 창이다.
+// 치는 줄 «/new» 는 새 대화로 옮긴다.
 // 없는 대화로 `--resume <번호>` 하면 진짜처럼 오류를 찍고 1 로 끝난다. $HOME/refuse-list 가 있으면 목록도 그렇다.
 import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -47,24 +47,6 @@ const record = () => {
 };
 record();
 const started = new Date().toISOString();
-const given = (...names) => args[names.map((name) => args.indexOf(name)).find((index) => index >= 0) + 1];
-let mode = tool === "claude" ? (args.includes("--dangerously-skip-permissions") ? "bypassPermissions" : given("--permission-mode") ?? "auto")
-  : tool === "agy" ? given("--mode") ?? "auto" : args.includes("--dangerously-bypass-approvals-and-sandbox") ? "danger-full-access" : given("-s", "--sandbox") ?? "workspace-write";
-const RULE = "─".repeat(60);
-const FOOT = { bypassPermissions: "⏵⏵ bypass permissions on (shift+tab to cycle)", auto: "⏵⏵ auto mode on (shift+tab to cycle)", acceptEdits: "⏵⏵ accept edits on (shift+tab to cycle)",
-  plan: "⏸ plan mode on (shift+tab to cycle)", manual: "⏸ manual mode on" };
-const draw = () => {
-  if (listing) return;
-  const [caret, foot] = tool === "claude" ? ["❯\u00a0", FOOT[mode]] : tool === "agy" ? ["> ", `? for shortcuts     ${mode} · Test · high`] : ["› Ask Codex to do anything", "test high"];
-  process.stdout.write(`${RULE}\n${caret}\n${RULE}\n  ${foot}\n`);
-};
-const settings = () => {
-  const special = (kind, access) => ({ path: { type: "special", value: { kind } }, access });
-  const full = mode === "danger-full-access";
-  const entries = [special("root", "read"), ...(mode === "read-only" ? [] : [special("slash_tmp", "write"), special("tmpdir", "write")])];
-  return `${JSON.stringify({ timestamp: new Date().toISOString(), type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { approval_policy: full ? "never" : "on-request",
-    approvals_reviewer: "user", permission_profile: full ? { type: "disabled" } : { type: "managed", network: "restricted", file_system: { type: "restricted", entries } } } } })}\n`;
-};
 const shared = existsSync(join(home, "codex-shared"));
 const keep = () => {
   if (tool === "codex" && !shared && existsSync(file)) openSync(file, "a");
@@ -82,28 +64,19 @@ if (wanted) {
   utimesSync(file, new Date(), new Date());
   keep();
 }
-process.stdout.write(`${tool} ready ${talk.join(" ")}\n  permissions: ${mode}\n`);
-draw();
+process.stdout.write(`${tool} ready ${talk.join(" ")}\n`);
 createInterface({ input: process.stdin }).on("line", (line) => {
-  if (line === "/ask") {
-    process.stdout.write(`${"\n".repeat(60)}  Ask · test\n  ❯ 1. a\nheard /ask\n`);
-    return;
-  }
   if (line === "/new") {
     id = randomUUID();
     file = fileOf();
     record();
-  } else if (line.startsWith("/mode ")) {
-    mode = line.slice(6);
-    if (tool === "codex" && existsSync(file)) appendFileSync(file, settings());
   } else {
     mkdirSync(dirname(file), { recursive: true });
     if (!existsSync(file)) {
-      writeFileSync(file, `${JSON.stringify({ type: "session_meta", payload: { id, cwd: process.cwd(), timestamp: started, source: "cli" } })}\n${tool === "codex" ? settings() : ""}`);
+      writeFileSync(file, `${JSON.stringify({ type: "session_meta", payload: { id, cwd: process.cwd(), timestamp: started, source: "cli" } })}\n`);
       keep();
     }
     appendFileSync(file, `said ${line}\n`);
   }
   process.stdout.write(`heard ${line}\n`);
-  draw();
 });

@@ -30,7 +30,7 @@ import { SESSION_ENV } from "../../core/term/session";
 import { npxCliCommand, pcReadyDeadlineMs, pcStopDeadlineMs, skipUpgradeOf } from "../../core/pc/pcSession";
 import { executePcSwap } from "./pcSwap";
 import { swapArgsOf } from "./pcAutoUpgrade";
-import { executePcRestart, restartProbe } from "./pcRestart";
+import { executePcRestart } from "./pcRestart";
 import { openAgentLog } from "../../core/agent/log";
 import { ensurePrivateDir } from "../../core/fs/privateFiles";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -40,6 +40,7 @@ import { pcStatus } from "./pcStatus";
 import { readAccount } from "../../core/setup/accountSummary";
 import { CliCommandError } from "./errors";
 import { ownerOnlyFileModes, termPaths } from "../../core/term/paths";
+import { systemRestartProbe } from "../../core/term/restartPlan";
 import { termRuntimeProblem } from "../../core/term/daemonLock";
 import { agentPaths } from "../../core/agent/paths";
 import { collectStatus, type CollectInput, type MachineStatus } from "../../core/setup/machineStatus";
@@ -350,7 +351,7 @@ export async function runAinectoCli(argv: string[], io: CliIO): Promise<number> 
       await ensurePrivateDir(log.dir);
       const [flag, request] = parsed.positionals.slice(2);
       const deps = pcDeps();
-      return await executePcRestart({ request: flag === "--request" ? request : undefined, pc: deps, probe: restartProbe(deps.sessionEnv),
+      return await executePcRestart({ request: flag === "--request" ? request : undefined, pc: deps, probe: systemRestartProbe(homedir(), deps.sessionEnv),
         // 짧은 이름 — macOS 의 소켓 경로 상한(104바이트)에 임시 폴더 경로가 이미 절반을 쓴다.
         makeTempDir: () => mkdtemp(join(tmpdir(), "art-")), removeDir: (path) => rm(path, { recursive: true, force: true }), log: openAgentLog(log) });
     }

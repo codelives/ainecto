@@ -44,6 +44,10 @@ export interface RestartEntry extends ManifestEntry {
   how: Reopening;
   /** resume 이 바로 끝나 버리면 이것으로 한 번 더 — 그 도구의 대화 목록. */
   list?: string[];
+  /** 도구가 돌던 세션인데 셸로만 연다 — 웹이 이름을 알린다. */
+  tool?: true;
+  /** 도우미가 정말 닫았다 — closing 의 목록에서 이것이 있는 줄만 저절로 다시 연다. */
+  closed?: true;
   /** 다시 연 결과 — 열렸거나 못 열었거나 하나뿐이다. 아직이면 없다. */
   result?: RestartResult;
 }
@@ -87,6 +91,7 @@ export async function changeRestartBook(paths: TermPaths, expected: "new" | { id
       throw new TermError("TERM_RESTART_MOVED", "Another restart of the terminal sessions has begun or this one has moved on; its record was not changed.");
     }
     const next: RestartBook = { ...change(book), at: new Date().toISOString() };
+    if (!isBook(next)) throw new TermError("TERM_INTERNAL", "The new record of the session restart is not valid; it was not written.");
     await writePrivateFileAtomic(paths.restart, `${JSON.stringify(next, null, 2)}\n`);
     return next;
   } finally {
@@ -94,9 +99,9 @@ export async function changeRestartBook(paths: TermPaths, expected: "new" | { id
   }
 }
 
-/** 못 연 줄을 매니페스트에 남기는 모양 — 바깥 command 를 비운다: reopen 칸을 모르는 옛 판이 소유자 없이 그 대화를 열지 않게. */
-export function manifestLine({ name, cwd, command, createdAt, label, project, reopen }: RestartEntry): ManifestEntry {
-  return { name, cwd, command: null, createdAt, kind: "user", ...(label !== undefined ? { label } : {}), ...(project !== undefined ? { project } : {}), reopen: { ...reopen, command } };
+/** 못 연 줄을 매니페스트에 남기는 모양 — instance 는 닫은 세션의 것이다: 나중에 복원한 것이 어느 줄인지 이것으로 안다. */
+export function manifestLine({ name, cwd, command, createdAt, label, project, reopen, instance }: RestartEntry): ManifestEntry {
+  return { name, cwd, command, createdAt, kind: "user", ...(label !== undefined ? { label } : {}), ...(project !== undefined ? { project } : {}), reopen, instance };
 }
 
 function isBook(value: unknown): value is RestartBook {
@@ -109,9 +114,9 @@ function isBook(value: unknown): value is RestartBook {
 }
 
 function isRestartEntry(value: unknown): value is RestartEntry {
-  if (!isEntry(value) || value.instance === undefined || value.reopen === undefined) return false;
-  const { how, list, result } = value as ManifestEntry & { how?: unknown; list?: unknown; result?: unknown };
-  return isReopening(how) && (list === undefined || (Array.isArray(list) && list.length > 0 && list.every((word) => typeof word === "string")))
+  if (!isEntry(value) || !value.instance || value.reopen === undefined) return false;
+  const { how, list, tool, closed, result } = value as ManifestEntry & Record<string, unknown>;
+  return isReopening(how) && (tool === undefined || tool === true) && (closed === undefined || closed === true) && (list === undefined || (Array.isArray(list) && list.length > 0 && list.every((word) => typeof word === "string")))
     && (result === undefined || isResult(result));
 }
 
