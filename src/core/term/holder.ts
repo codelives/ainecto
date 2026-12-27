@@ -1045,9 +1045,12 @@ class Holder {
     } };
   }
 
-  /** 띄운 세션을 매니페스트에 — 같은 이름의 옛 줄은 바꾼다. reopen = 다시 시작이 다시 연 세션의 소유자·역할·계정. */
+  /**
+   * 띄운 세션을 매니페스트에 — 같은 이름의 옛 줄은 바꾼다. reopen = 다시 시작이 다시 연 세션의 소유자·역할·계정. 웹 알림 구독은 적지 않는다: 연 뒤에 사용자가 꺼도 이 줄은 그대로라 복원이 도로 켠다.
+   */
   private recordStarted(entry: ManifestEntry, session: TermSession, reopen?: ReopenFacts): void {
-    const line: ManifestEntry = { ...entry, ...(reopen ? { reopen } : {}), instance: session.instance };
+    const { notify: _notify, ...facts } = reopen ?? {};
+    const line: ManifestEntry = { ...entry, ...(reopen ? { reopen: facts } : {}), instance: session.instance };
     this.updateManifest((entries) => [...entries.filter((item) => item.name !== entry.name), line]);
   }
 

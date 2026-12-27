@@ -425,14 +425,20 @@ describe.runIf(VERIFIED)("PC 연결과 함께 — 진짜 다리 + 서버 대역"
       await bridge();
       await until(async () => (await line()).notify !== undefined, "notifications are on again", LONG);
       expect((await line()).notify.filter).toEqual(before.notify.filter);
+      await ok("term", "notify", "off", "mine");
 
       // [07] 그 뒤 재부팅하고 PC 에서 복원해도 소유자와 역할은 그대로다 — 다른 계정의 웹에 보이지 않는다.
       for (const pid of holderPids()) process.kill(pid, "SIGKILL");
       await until(() => holderPids().length === 0, "holder gone");
       expect((await readManifest(paths().manifest)).find((entry) => entry.name === "mine")).toMatchObject({ command: ["claude", "--resume", expect.any(String), "--permission-mode", "plan"], reopen: { owner: before.owner, main: true } });
+      fake.mailV1 = undefined;
       await ok("term", "restore");
       expect(await line()).toMatchObject({ role: "main", owner: before.owner });
       expect(runs("mine")[2]).toMatchObject({ talk: ["사과"] });
+      // [N2] 다시 시작한 뒤 사용자가 끈 웹 알림은 재부팅하고 복원해도(PC 연결도 함께 돌아온다) 켜지지 않는다.
+      await until(() => fake.mailV1 === true, "linked after the restore");
+      await sleep(300);
+      expect((await line()).notify ?? null).toBeNull();
     } finally {
       await fake.stop();
     }
