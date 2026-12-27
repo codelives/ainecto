@@ -355,9 +355,10 @@ ainecto term restore                              # after a reboot: start again 
   Claude Code or Antigravity is not kept. Codex started with full access keeps such a change, because it restores the
   permissions saved in the conversation. If a tool was started with an option AiNecto doesn't know, or its account can't be
   read (on Windows, sessions opened from the PC with 0.27.0 or earlier), a plain shell opens in its folder and the web
-  names it. What is lost is text you had not sent, unread mail, the links between sessions and any other command: its
-  folder reopens with a plain shell. If the restart is cut short, the sessions it had closed reopen the next time the
-  terminal service starts (run `npx -y ainecto@latest` on the PC), and the web offers to continue or to reopen the rest.
+  names it. What is lost is text you had not sent, unread mail, the links between sessions, an API key or token given only
+  as an environment variable, and any other command: its folder reopens with a plain shell. If the restart is cut short,
+  the sessions it had closed reopen the next time the terminal service starts (run `npx -y ainecto@latest` on the PC), and
+  the web offers to continue or to reopen the rest.
   When no session is open, the switch happens by itself.
 - From AiNecto on the web: `ainecto` (the PC connection) lists every term session of this PC in Terminal
   on the web — see a session as plain text (no colors yet), type into it, and start, rename or end
