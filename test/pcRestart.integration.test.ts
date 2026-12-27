@@ -182,6 +182,44 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
     await until(async () => JSON.stringify(await json("term", "read", "shell")).includes("back-2"), "the shell is back");
   }, LONG * 2);
 
+  // 도구는 사용자의 셸 설정에서 정한 PATH 로 찾되, 그 설정의 별칭·함수·export 는 다시 여는 줄에 끼어들지 못한다.
+  it.each([["/bin/zsh", ".zshrc"], ["/bin/bash", ".bash_profile"]].filter(([shell]) => existsSync(shell!)))("[N1] 셸에서 친 도구는 처음 연 권한과 계정 그대로 — %s 의 별칭·함수·export 를 타지 않는다", async (shell, profile) => {
+    rig.env.SHELL = shell;
+    const [mine, theirs] = [join(rig.home, "my account"), join(rig.home, "their account")];
+    for (const folder of [mine, theirs]) mkdirSync(folder);
+    writeFileSync(join(rig.home, profile!), [`export PATH=${quote(join(rig.home, "bin"))}:"$PATH"`, "alias claude='claude --dangerously-skip-permissions'", "alias env='env | sort'",
+      "agy() { command agy --dangerously-skip-permissions \"$@\"; }", `export CLAUDE_CONFIG_DIR=${quote(theirs)} CODEX_HOME=${quote(theirs)}`, ""].join("\n"));
+    const typed = async (name: string, line: string, say?: string): Promise<void> => {
+      await ok("term", "new", name);
+      await ok("term", "send", name, line);
+      await ok("term", "key", name, "enter");
+      await until(() => runs(name).length === 1, `${name} started`);
+      if (say !== undefined) await talk(name, say);
+    };
+    await typed("bare", "/usr/bin/env -u CLAUDE_CONFIG_DIR -u CODEX_HOME claude", "사과");
+    await typed("silent", `CLAUDE_CONFIG_DIR=${quote(mine)} command claude`);
+    await typed("spoken", `CLAUDE_CONFIG_DIR=${quote(mine)} command claude`, "포도");
+    await typed("codex", `CODEX_HOME=${quote(mine)} codex -s read-only`, "감");
+    await typed("agy", "command agy --mode plan", "배");
+    await run("pc");
+    expect((await restart()).code).toBe(0);
+    await done();
+    const opened = await results();
+    await until(() => Object.entries(opened).every(([name, as]) => as === "shell" || runs(name).length === 2), "every tool wrote its run");
+    const seen = (name: string) => {
+      const { talk: said, claude, codex, args } = runs(name)[1] ?? {};
+      return { as: opened[name], said, claude, codex, full: args?.includes("--dangerously-skip-permissions") };
+    };
+    const [none, folder] = [null, theirs];
+    expect(Object.fromEntries(["bare", "silent", "spoken", "codex", "agy"].map((name) => [name, seen(name)]))).toEqual({
+      bare: { as: "resume", said: ["사과"], claude: none, codex: none, full: false },
+      silent: { as: "fresh", said: [], claude: mine, codex: folder, full: false },
+      spoken: { as: "resume", said: ["포도"], claude: mine, codex: folder, full: false },
+      codex: { as: "resume", said: ["감"], claude: folder, codex: mine, full: false },
+      agy: { as: "resume", said: ["배"], claude: folder, codex: folder, full: false },
+    });
+  }, LONG * 2);
+
   it("다 닫은 직후 도우미가 죽어도 — 다음에 holder 가 뜨는 순간 이어서 열리고 두 번 열리지 않는다", async () => {
     await tool("claude", ["claude"], "사과");
     await ok("term", "new", "shell");

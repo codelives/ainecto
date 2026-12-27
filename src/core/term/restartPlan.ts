@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { isNodeError } from "../fs/privateFiles";
-import { accountOf, foregroundProcesses, openFiles, processAccountFolders, processFolder, processWords, shellLineCommand, type AccountFolders, type ForegroundProbe } from "../os/launch";
+import { ACCOUNT_FOLDERS, accountOf, foregroundProcesses, openFiles, processAccountFolders, processFolder, processWords, shellLineCommand, type AccountFolders, type ForegroundProbe } from "../os/launch";
 import { foregroundOf } from "./agentPaste";
 import { conversationsOf } from "./agyConversation";
 import { DAEMON_RESPONSE_TIMEOUT_MS } from "./limits";
@@ -107,7 +107,7 @@ async function planOne(session: ListedSession, probe: RestartProbe): Promise<Omi
   const conversation = await { claude: claudeConversation, codex: codexConversation, agy: agyConversation }[tool]({ processes, account, resumes: given.resumes }, probe);
   const restores = tool === "codex" && conversation !== "none" && opensEverything(given.permission);
   const options = [...(restores ? [] : given.permission), ...given.options];
-  const build = direct?.build ?? ((next: readonly string[]) => insideShell([tool, ...next], probe.env));
+  const build = direct?.build ?? ((next: readonly string[]) => insideShell([tool, ...next], account, probe.env));
   const facts: ReopenFacts = { account, ...(session.role === "main" ? { main: true as const } : {}), ...(mail ? { mail: true as const } : {}) };
   const listing = listWords(tool, options);
   const list = listing && build(listing);
@@ -132,10 +132,10 @@ export function directTool(command: readonly string[] | null): DirectTool | unde
   return wrapped && { tool: wrapped, words, build: (next) => [...command.slice(0, -1), [name, ...next].map(shellWord).join(" ")] };
 }
 
-/** `[셸, …깃발, 줄]` 이면 그 줄 — macOS·Linux `-lc`·`-lic` · Windows `/d /s /c`(launch.shellLineCommand 가 만드는 두 모양과 이 파일의 {@link insideShell}). */
+/** `[셸, …깃발, 줄]` 이면 그 줄 — macOS·Linux `-lc` · Windows `/d /s /c`(launch.shellLineCommand 가 만드는 두 모양). */
 function shellLine(command: readonly string[]): string | undefined {
   const flag = command.at(-2);
-  return command.length >= 3 && (flag === "-lc" || flag === "-lic" || flag === "/c") ? command.at(-1) : undefined;
+  return command.length >= 3 && (flag === "-lc" || flag === "/c") ? command.at(-1) : undefined;
 }
 
 /** 지금 앞에 도는 도구 — 전경 그룹 우두머리가 도구이거나, 우두머리가 그 도구를 감싼 node 일 때(npm 으로 깐 Codex). 순수 함수. */
@@ -153,9 +153,12 @@ export function frontTool(probe: ForegroundProbe, ptyPid: number): FrontTool | u
 
 /**
  * 사람이 셸에서 띄운 도구를 다시 여는 명령 — 도구가 끝나면 그 자리에 로그인 셸이 남는다. `-i` 는 사용자의 셸 설정(.zshrc 등)에서 정한 PATH 로 도구를 찾기 위해서다.
+ * ★도구는 셸이 아니라 `env` 가 띄운다 — 같은 설정의 별칭·함수가 옵션(«모두 허용» 등)을 끼우거나 export 가 계정 폴더를 바꾸지 못하게. 계정 폴더 두 값은 여기서 정한다(없던 것은 지운다).
  */
-function insideShell(words: readonly string[], env: Record<string, string>): string[] {
-  const line = words.map(shellWord).join(" ");
+function insideShell(words: readonly string[], account: AccountFolders, env: Record<string, string>): string[] {
+  const unset = ACCOUNT_FOLDERS.flatMap((name) => account[name] === null ? ["-u", name] : []);
+  const set = ACCOUNT_FOLDERS.flatMap((name) => account[name] === null ? [] : [`${name}=${account[name]}`]);
+  const line = ["/usr/bin/env", ...unset, ...set, ...words].map(shellWord).join(" ");
   const [shell = "/bin/sh"] = shellLineCommand(line, env) ?? [];
   return [shell, "-lic", `${line}; exec ${shellWord(shell)} -l`];
 }

@@ -214,15 +214,21 @@ describe("agy · 셸 · 그 밖의 명령", () => {
     const words = async (): Promise<string[]> => ["claude", "왜 --dangerously-skip-permissions 가", "--disallowedTools", "Bash(git *)"];
     const given = { tables: { 100: inShell(100, "claude") }, words };
     expect(await plan(session({ command: null }), probe(given))).toMatchObject({ how: "resume",
-      command: ["/bin/zsh", "-lic", `claude --resume ${A} --disallowedTools 'Bash(git *)'; exec /bin/zsh -l`] });
+      command: ["/bin/zsh", "-lic", `/usr/bin/env -u CLAUDE_CONFIG_DIR -u CODEX_HOME claude --resume ${A} --disallowedTools 'Bash(git *)'; exec /bin/zsh -l`] });
     expect((await planRestart([session({ command: null })], probe({ ...given, folder: async () => "/moved" })))[0]).toMatchObject({ entry: { cwd: "/moved" } });
     expect(await plan(session({ command: null }), probe({ ...given, folder: async () => undefined }))).toEqual(BARE);
+  });
+
+  it("[N1] 셸에서 띄운 도구의 계정 폴더는 다시 여는 줄이 정한다 — 있던 값은 그대로, 없던 값은 지운다", async () => {
+    const account = { CLAUDE_CONFIG_DIR: "/a/my dir", CODEX_HOME: null };
+    const given = probe({ tables: { 100: inShell(100, "claude") }, words: async () => ["claude"], account: async () => account });
+    expect(await plan(session({ command: null }), given)).toEqual({ how: "list", command: ["/bin/zsh", "-lic", "/usr/bin/env -u CODEX_HOME 'CLAUDE_CONFIG_DIR=/a/my dir' claude --resume; exec /bin/zsh -l"] });
   });
 
   it("[R8] 셸에서 직접 준 `agy --no-server` 는 우리 것이 아니다 — 그대로 남긴다", async () => {
     const given = { tables: { 100: inShell(100, "agy") }, words: async () => ["agy", "--no-server", all], open: { 101: [presence(A)] } };
     const [planned] = await planRestart([session({ command: null })], probe(given));
-    expect(planned).toMatchObject({ entry: { command: ["/bin/zsh", "-lic", `agy --conversation ${A} --no-server ${all}; exec /bin/zsh -l`] } });
+    expect(planned).toMatchObject({ entry: { command: ["/bin/zsh", "-lic", `/usr/bin/env -u CLAUDE_CONFIG_DIR -u CODEX_HOME agy --conversation ${A} --no-server ${all}; exec /bin/zsh -l`] } });
     expect(planned!.entry.reopen).not.toHaveProperty("mail");
   });
 
@@ -252,7 +258,7 @@ describe("agy · 셸 · 그 밖의 명령", () => {
     const shell = { command: null, how: "shell" };
     const zsh = { tables: { 100: direct(100, "-zsh") } };
     expect(await plan(session({ command: null }), probe(zsh))).toEqual(shell);
-    for (const command of [["npm", "run", "dev"], ["/bin/zsh", "-lc", "npm test && echo ok"], ["/bin/zsh", "-lic", `claude --resume ${A}; exec /bin/zsh -l`]]) {
+    for (const command of [["npm", "run", "dev"], ["/bin/zsh", "-lc", "npm test && echo ok"], ["/bin/zsh", "-lic", `/usr/bin/env -u CLAUDE_CONFIG_DIR -u CODEX_HOME claude --resume ${A}; exec /bin/zsh -l`]]) {
       expect(await plan(session({ command }), probe(zsh))).toEqual(shell);
       expect((await planRestart([session({ command })], probe(zsh)))[0]).toMatchObject({ stops: true });
     }
