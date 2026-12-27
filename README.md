@@ -349,11 +349,15 @@ ainecto term restore                              # after a reboot: start again 
 - Restart all sessions: an update replaces the PC connection right away, but open sessions keep the version they started
   with. When that matters, the terminal list on the web shows **Restart all sessions**. After you confirm, this PC closes
   every session and reopens it on the new version with its name, folder, project and options: Claude Code, Codex and
-  Antigravity continue the same conversation. If a conversation can't be told apart for sure, the tool's own list of
-  conversations opens instead, so nothing is lost. A session never comes back with wider permissions: if one of its options
-  can't be carried over for sure, it is not reopened and the web names it. What is lost is text you had not sent, commands
-  running in a terminal, unread mail and the links between sessions. If it is cut short, run `npx -y ainecto@latest` on the
-  PC and it carries on from where it stopped. When no session is open, the switch happens by itself.
+  Antigravity continue the conversation they had open. If it can't be told for sure which conversation that was, the
+  tool's own list of conversations opens instead. A session never comes back with wider permissions than it has now. If
+  one can't be reopened as it is (its current permissions, account or program can't be read, or it was started with an
+  option AiNecto doesn't know), nothing is closed and the web names it with the reason: close that session yourself, or
+  answer the question it is showing, and try again. A Codex you started yourself in a shell usually shares Codex's
+  background server and is one of these; on Windows, so is every open Claude Code, Codex or Antigravity session. What is
+  lost is text you had not sent, unread mail, the links between sessions and any other command: its folder reopens with a
+  plain shell. If the restart is cut short, the sessions reopen the next time the terminal service starts (run
+  `npx -y ainecto@latest` on the PC), or the web offers to continue. When no session is open, the switch happens by itself.
 - From AiNecto on the web: `ainecto` (the PC connection) lists every term session of this PC in Terminal
   on the web — see a session as plain text (no colors yet), type into it, and start, rename or end
   sessions there. Allow it once with `ainecto remote on` (`ainecto remote off` blocks it). «Disconnect»
