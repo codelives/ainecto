@@ -500,7 +500,7 @@ export async function runAgentServe(deps: ServeDeps): Promise<ServeResult> {
           // 할 일 차례의 답 글은 카드 실행 대화로만 간다(«열기» 단추 없음) — 지시문 그대로.
           const text = offer.todoId === undefined
             ? agentPromptText(offer.text, offer.context, turnContext && offer.turnUuid ? unreadLine(offer.turnUuid, turnContext) : undefined,
-              offer.kind === "ROOM" ? offer.requester ?? {} : undefined)
+              offer.kind === "ROOM" ? offer.requester ?? {} : undefined, offer.turnUuid)
             : offer.text;
           // ★보낼지는 입력 직전에 잰 남은 시간 하나로 — 0 이하면 넣지 않는다(입력 전 종료 · 재개 칸 보존 · 재리뷰 r4 P1)
           const remaining = deadlineAt - Date.now();
