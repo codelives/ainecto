@@ -100,6 +100,8 @@ describe("우편함 — 읽음(check · ack)", () => {
     a.send(b, letter(b, 2, "둘째"));
     const first = b.check();
     if (!("receipt" in first)) throw new Error("expected mail");
+    // 명령줄에 그대로 치는 값이다(`term mail ack <수령표>`) — `--` 로 시작하면 옵션으로 읽혀 그 우편을 끝내 확인하지 못한다.
+    expect(first.receipt).toMatch(/^[0-9a-f]+$/);
     const before = b.status().revision;
     const acked = b.ack(first.receipt);
     expect(acked).toEqual({ status: "acked", mailId: first.mailId, remaining: 1 });

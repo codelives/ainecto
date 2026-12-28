@@ -322,7 +322,8 @@ interface Announced {
   reminded?: "typed" | "done";
 }
 
-const newReceipt = (): string => randomBytes(18).toString("base64url");
+/** 명령줄에 그대로 치는 값이라 16진수로 — base64url 은 `--` 로 시작할 수 있고, 그러면 `term mail ack` 가 옵션으로 읽는다. */
+const newReceipt = (): string => randomBytes(18).toString("hex");
 
 /** 아직 Enter 를 누르지 않은 안내인가 — 그 건은 상태만 보여 주고 본문을 주지 않는다. */
 const unsent = (state: NoticeState): boolean => state === "claimed" || state === "held";
