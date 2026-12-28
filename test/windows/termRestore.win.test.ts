@@ -11,6 +11,23 @@ async function manifestNames(): Promise<string[]> {
   return (await readManifest(rig.paths.manifest)).map((entry) => entry.name);
 }
 
+/**
+ * sessions.json 이 이 이름들만 담을 때까지 기다린다 — holder 는 끝 기록(session_exit)을 남긴 «뒤에» 파일을 쓴다(updateManifest). 기록을 봤어도 파일은 아직 옛 것일 수 있다.
+ * 끝내 안 되면 holder 가 파일을 못 쓴 까닭(manifest_error)을 함께 보인다 — 늦은 것과 못 쓴 것은 다르다.
+ */
+async function manifestSettles(expected: string[]): Promise<void> {
+  const from = Date.now();
+  let names: string[] = [];
+  await until(async () => {
+    names = (await manifestNames()).sort();
+    return JSON.stringify(names) === JSON.stringify(expected);
+  }, "sessions.json").catch(async (error: unknown) => {
+    const failed = (await holderLog()).filter((line) => line.event === "manifest_error");
+    throw new Error(`sessions.json holds ${JSON.stringify(names)}, not ${JSON.stringify(expected)} — manifest_error: ${JSON.stringify(failed)}`, { cause: error });
+  });
+  console.log(`[restore-measure] sessions.json = ${JSON.stringify(names)} after ${Date.now() - from}ms`);
+}
+
 async function sessionPid(name: string): Promise<number> {
   const listed = JSON.parse(await ok("term", "ls", "--json")) as { data: { sessions: { name: string; pid: number }[] } };
   const found = listed.data.sessions.find((session) => session.name === name);
@@ -34,7 +51,7 @@ describe.runIf(WINDOWS)("Windows 세션 복원 — 바깥에서 끝난 세션은
   it("taskkill 로 끝난 셸 → sessions.json 에 남음 → term restore 가 다시 띄움 · exit 로 끝낸 셸 → 지움", async () => {
     await ok("term", "new", "r1", "--", rig.shell);
     await ok("term", "new", "r2", "--", rig.shell);
-    expect((await manifestNames()).sort()).toEqual(["r1", "r2"]);
+    await manifestSettles(["r1", "r2"]);
 
     execFileSync("taskkill", ["/F", "/PID", String(await sessionPid("r1"))], { windowsHide: true });
     const killed = await exitRecord("r1");
@@ -48,7 +65,7 @@ describe.runIf(WINDOWS)("Windows 세션 복원 — 바깥에서 끝난 세션은
     const exited = await exitRecord("r2");
     console.log(`[restore-measure] r2 session_exit exitCode=${String(exited.exitCode)} signal=${String(exited.signal)} kept=${String(exited.kept)}`);
     expect(exited.kept).toBe(false);
-    expect(await manifestNames()).not.toContain("r2");
+    await manifestSettles(["r1"]);
 
     const run = await cli("term", "restore", "--json");
     expect(run.code, run.stderr).toBe(0);
