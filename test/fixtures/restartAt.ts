@@ -21,7 +21,8 @@ import { replaceFile } from "../support/replaceFile";
  *   `restartAt.ts pc`              PC 연결 하나를 띄운다
  *   `restartAt.ts restart <번호>`   도우미(제품이 띄우는 모양 `pc restart --request <번호>` 도 받는다)
  *   `restartAt.ts web`             단추가 있는 PC 연결 — `$HOME/restart-web` 가 있으면 위 «PC 연결 하나»가 이것이다({@link serveWeb})
- * `$HOME/restart-late` 가 있으면 PC 연결을 끄는 바로 그때 세션 «late» 하나가 생긴다 · `$HOME/restart-die` 가 있으면 도우미가 세션을 다 닫고 새로 띄우기 직전에 SIGKILL 로 죽는다 · `$HOME/restart-broken` 이면 새 판이 돌지 않는다.
+ * `$HOME/restart-late` 가 있으면 PC 연결을 끄는 바로 그때 세션 «late» 하나가 생긴다 · `$HOME/restart-die` 가 있으면 도우미가 세션을 다 닫고 새로 띄우기 직전에 SIGKILL 로 죽는다 · `$HOME/restart-broken` 이면 새 판이 돌지 않는다 ·
+ * `$HOME/restart-busy` 이면 시험 삼아 띄운 폴더를 지울 수 없다(Windows 는 막 끝난 프로그램의 폴더를 잠깐 못 지운다).
  */
 if (!/a(term|win)-/.test(homedir())) throw new Error("This fixture only runs in a test HOME.");
 const script = process.argv[1]!;
@@ -92,7 +93,10 @@ if (what === "web") {
   serveWeb();
 } else if (what === "restart") {
   process.exitCode = await executePcRestart({ request, pc, probe, log, makeTempDir: () => mkdtemp(join(tmpdir(), "art-")),
-    removeDir: (path) => rm(path, { recursive: true, force: true }) });
+    removeDir: async (path) => {
+      await rm(path, { recursive: true, force: true });
+      if (flagged("restart-busy")) throw Object.assign(new Error("EBUSY: resource busy or locked, rmdir"), { code: "EBUSY" });
+    } });
 } else {
   await startPcSession(pc);
 }

@@ -351,6 +351,18 @@ describe.runIf(VERIFIED)("모든 세션 다시 시작 — 실 holder", () => {
     expect(agentLog().filter((line) => line.event === "restart_failed").map((line) => line.step)).toEqual(["check", "lock"]);
   }, LONG * 2);
 
+  it("새 판을 띄워 본 임시 폴더를 못 지워도 — 다시 시작은 그대로 간다", async () => {
+    await ok("term", "new", "shell");
+    await run("pc");
+    const [old] = holderPids();
+    writeFileSync(join(rig.home, "restart-busy"), "");
+    expect(await restart()).toMatchObject({ code: 0 });
+    await done();
+    expect(await results()).toEqual({ shell: "shell" });
+    expect(holderPids()).not.toContain(old);
+    expect(agentLog().filter((line) => line.event === "restart_failed").map(({ step, reason }) => ({ step, reason }))).toEqual([{ step: "cleanup", reason: "EBUSY" }]);
+  }, LONG);
+
   it("세션이 0개라 저절로 — 새 holder 로 바뀌고 복원 대기 줄은 남는다 · 세션이 있으면 하지 않는다", async () => {
     await ok("term", "new", "nap");
     for (const pid of holderPids()) process.kill(pid, "SIGKILL");

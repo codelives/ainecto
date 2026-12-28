@@ -345,7 +345,7 @@ async function waitForEmptyHolder(pc: PcDeps, id: string): Promise<void> {
 /**
  * 이 판의 상주 프로세스가 이 PC 에서 뜨고 터미널 하나를 열 수 있는지 — 임시 홈에서 한 번. 진짜 자리의 파일·주소는 건드리지 않는다. 안 되면 던진다(아무것도 닫지 않은 때다).
  */
-async function tryHolder({ makeTempDir, removeDir, pc }: RestartDeps): Promise<void> {
+async function tryHolder({ makeTempDir, removeDir, pc, log, request }: RestartDeps): Promise<void> {
   const home = await makeTempDir();
   const paths = termPaths(home);
   try {
@@ -361,7 +361,8 @@ async function tryHolder({ makeTempDir, removeDir, pc }: RestartDeps): Promise<v
       throw new TermError("TERM_RESTART_FAILED", "the new terminal service did not stop after its test session ended");
     }
   } finally {
-    await removeDir(home);
+    // 못 지워도 그만두지 않는다 — Windows 는 막 끝난 프로그램이 쓰던 폴더를 잠깐 못 지운다(EBUSY). 새 판은 이미 떴고, 남는 것은 임시 폴더 하나다.
+    await removeDir(home).catch((error: unknown) => log.write({ event: "restart_failed", id: request, step: "cleanup", reason: message(error) }));
   }
 }
 
