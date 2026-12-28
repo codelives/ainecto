@@ -71,7 +71,8 @@ describe.runIf(VERIFIED)("우편 자동 깨우기 — agy(도구 없이 CLI 로 
   /** 그 세션이 안내대로 CLI 로 한 건 읽고 확인한다. */
   const readOne = async (session: string): Promise<any> => {
     const mail = (await inside(session, ["term", "mail", "check"])).out.data;
-    expect((await inside(session, ["term", "mail", "ack", mail.receipt])).out.data).toMatchObject({ status: "acked", remaining: 0 });
+    const acked = await inside(session, ["term", "mail", "ack", mail.receipt]);
+    expect(acked.out?.data, JSON.stringify(acked)).toMatchObject({ status: "acked", remaining: 0 });
     return mail;
   };
 
