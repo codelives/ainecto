@@ -351,8 +351,9 @@ ainecto term restore                              # after a reboot: start again 
   every session and reopens it on the new version with its name, folder, project and options: Claude Code, Codex and
   Antigravity continue the conversation they had open. If it can't be told for sure which conversation that was, the
   tool's own list of conversations opens instead (always so for a Codex that shares Codex's background server, such as one
-  you started yourself in a shell). Permissions go back to the ones the session was started with: a change you made inside
-  Claude Code or Antigravity is not kept. Codex started with full access keeps such a change, because it restores the
+  you started yourself in a shell, and on Windows for every tool except Claude Code installed as `claude.exe`). On Windows, a
+  tool you started yourself inside a Command Prompt session comes back as a plain Command Prompt. Permissions go back to
+  the ones the session was started with: a change you made inside Claude Code or Antigravity is not kept. Codex started with full access keeps such a change, because it restores the
   permissions saved in the conversation. If a tool was started with an option AiNecto doesn't know, or its account can't be
   read (on Windows, sessions opened from the PC with 0.27.0 or earlier), a plain shell opens in its folder and the web
   names it. What is lost is text you had not sent, unread mail, the links between sessions, an API key or token given only
