@@ -208,6 +208,14 @@ describe("agy · 셸 · 그 밖의 명령", () => {
     }
   });
 
+  it("앞서 목록으로 다시 연 agy 를 한 번 더 다시 시작해도 — 목록에서 고른 대화로, 모르면 다시 목록", async () => {
+    const listed = session({ command: ["agy", "agentview"] });
+    const at = { tables: { 100: direct(100, "agy") } };
+    expect(await plan(listed, probe({ ...at, open: { 100: [`/h/.gemini/antigravity-cli/presence/${A}.lock`] } }))).toEqual({ command: ["agy", "--conversation", A], how: "resume", list: ["agy", "agentview"] });
+    // 앞에 도는 프로그램도 연 파일도 볼 수 없는 Windows — agy 는 늘 목록으로 열리므로 다음 다시 시작마다 여기로 온다.
+    expect(await plan(listed, probe({ files: async () => undefined }))).toEqual({ command: ["agy", "agentview"], how: "list" });
+  });
+
   it("셸에서 띄운 도구 — 그 대화로 열고 끝나면 셸로 · 제한은 남고, 질문에 적힌 옵션은 읽지 않는다 · 옮긴 폴더에서 다시 열고, 폴더를 못 보면 셸만", async () => {
     await claudeNow(101, A);
     await claudeTalk(A);

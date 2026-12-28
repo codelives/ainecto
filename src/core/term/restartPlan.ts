@@ -170,10 +170,13 @@ function shellWord(word: string): string {
 /** agy 의 옵션 중 빠져도 권한이 넓어지지 않는 것. */
 const AGY_LOSABLE: readonly string[] = ["--dangerously-skip-permissions", "--model", "--effort", "--add-dir", "--log-file"];
 
+/** agy 의 목록 화면 — 앞선 다시 시작이 이것으로 열어 둔 세션도 다시 읽는다. */
+const AGY_LIST = "agentview";
+
 /** 그 도구의 대화 목록 — agy 는 목록 화면이 하위 명령이고 권한 옵션을 받지 않는다(1.6.4 도움말). 빠지면 권한이 넓어질 수 있는 옵션이 있으면 undefined. */
 function listWords(tool: TermAgentTool, options: readonly string[]): string[] | undefined {
   if (tool !== "agy") return [tool === "claude" ? "--resume" : "resume", ...options];
-  return options.every((word) => !word.startsWith("-") || AGY_LOSABLE.includes(word)) ? ["agentview"] : undefined;
+  return options.every((word) => !word.startsWith("-") || AGY_LOSABLE.includes(word)) ? [AGY_LIST] : undefined;
 }
 
 /** 옵션 뒤에 오는 값 — 0: 없음 · 1: 한 낱말 · "?": 다음 낱말이 옵션이 아니면 그것 · "*": 한 낱말과, 다음 옵션 앞까지 모두. */
@@ -244,7 +247,7 @@ export function toolOptions(tool: TermAgentTool, words: readonly string[]): Tool
     const word = words[at]!;
     at += 1;
     if (!/^-./.test(word)) {
-      const resumes = tool === "codex" && !given.resumes && (word === "resume" || word === "fork");
+      const resumes = !given.resumes && (tool === "codex" ? word === "resume" || word === "fork" : tool === "agy" && word === AGY_LIST);
       if (resumes) given.resumes = true;
       else if (!asked && !given.resumes && /^[a-z][a-z-]*$/.test(word)) return undefined;
       asked = true;
