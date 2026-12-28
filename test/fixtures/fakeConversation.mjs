@@ -3,8 +3,9 @@
 //   codex   thread-writer-locks/<번호>.lock 을 쥐고, 말을 걸면 <자료 폴더>/sessions/2026/01/01/rollout-<시각>-<번호>.jsonl 을 열어 둔다 ·
 //           $HOME/codex-shared 가 있으면 공용 서버에 붙은 것처럼 아무것도 쥐지 않는다
 //   agy     ~/.gemini/antigravity-cli/presence/<번호>.lock 을 열어 둔다
-// 뜰 때마다 $HOME/run-<세션>.jsonl 에 {pid, args, talk, claude, codex} 한 줄 — talk 는 이어받은 대화에 들어 있던 말. 치는 한 줄이 대화에 남는다.
+// 뜰 때마다 $HOME/run-<세션>.jsonl 에 {pid, cwd, args, talk, claude, codex} 한 줄 — talk 는 이어받은 대화에 들어 있던 말. 치는 한 줄이 대화에 남는다.
 // 치는 줄 «/new» 는 새 대화로 옮긴다.
+// 무슨 도구인지는 실행 파일의 이름으로 — 껍데기(Windows 의 .cmd·.exe)가 부르면 FAKE_TOOL 로. FAKE_PID 는 그 껍데기의 pid(실행 파일 하나로 된 도구처럼 보이게).
 // 없는 대화로 `--resume <번호>` 하면 진짜처럼 오류를 찍고 1 로 끝난다. $HOME/refuse-list 가 있으면 목록도 그렇다.
 import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -12,7 +13,8 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
-const tool = basename(process.execPath);
+const tool = process.env.FAKE_TOOL ?? basename(process.execPath);
+const pid = Number(process.env.FAKE_PID ?? process.pid);
 const args = process.argv.slice(2);
 if (args[0] === "--help") {
   process.stdout.write("  --append-system-prompt <prompt>  x\n  --system-prompt-snapshot <on|off>  x\n      --no-daemon\n          x\n");
@@ -38,12 +40,12 @@ if ((wanted && (!existsSync(file) || existsSync(join(home, `refuse-${id}`)))) ||
   process.exit(1);
 }
 const talk = wanted ? readFileSync(file, "utf8").split("\n").filter((line) => line.startsWith("said ")).map((line) => line.slice(5)) : [];
-appendFileSync(join(home, `run-${process.env.AINECTO_TERM_SESSION}.jsonl`), `${JSON.stringify({ pid: process.pid, args, talk, listing,
+appendFileSync(join(home, `run-${process.env.AINECTO_TERM_SESSION}.jsonl`), `${JSON.stringify({ pid: process.pid, cwd: process.cwd(), args, talk, listing,
   claude: process.env.CLAUDE_CONFIG_DIR ?? null, codex: process.env.CODEX_HOME ?? null })}\n`);
 const record = () => {
   if (tool !== "claude" || listing) return;
   mkdirSync(join(claude, "sessions"), { recursive: true });
-  writeFileSync(join(claude, "sessions", `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: id, startedAt: Date.now() }));
+  writeFileSync(join(claude, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: id, startedAt: Date.now() }));
 };
 record();
 const started = new Date().toISOString();
