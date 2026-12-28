@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { termPaths, type TermPaths } from "../../src/core/term/paths";
 import { readHolderInfo } from "../../src/core/term/residentInfo";
 
@@ -37,8 +37,13 @@ export function useWinRig(): void {
     const before = residents();
     await cli("term", "kill-server");
     for (const pid of await stillAlive(before)) forceKill(pid);
-    await rm(rig.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
-  });
+    // 한 번에 못 지우면 누가 폴더를 쥐고 있는지 남기고 기다린다 — 이 폴더나 시험 대역을 적은 명령줄만.
+    await rm(rig.home, { recursive: true, force: true }).catch(async (error: unknown) => {
+      const holding = runningProcesses().filter(({ command }) => command.includes(basename(rig.home)) || command.includes("fixtures"));
+      console.log(`[rig-cleanup] ${String(error)} — ${JSON.stringify(holding)}`);
+      await rm(rig.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+    });
+  }, LONG);
 }
 
 /** tsx 로더(file:// 주소) — 시험이 소스(.ts)를 그대로 띄울 때 `node --import <이것>`. */
@@ -125,6 +130,32 @@ export function descendants(root: number): number[] {
     }
   }
   return found;
+}
+
+export interface RunningProcess {
+  pid: number;
+  parent: number;
+  /** 만든 시각(UTC 틱) — Windows 는 끝난 pid 를 금방 다른 프로세스에 다시 준다. pid 와 이것이 함께 같아야 같은 프로세스다. */
+  created: string;
+  command: string;
+}
+
+/** 지금 도는 프로세스들(Win32_Process) — 시험 전용. */
+export function runningProcesses(): RunningProcess[] {
+  const json = execFileSync("powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | Select-Object @{n='pid';e={$_.ProcessId}},@{n='parent';e={$_.ParentProcessId}},"
+    + "@{n='created';e={if ($_.CreationDate) {[string]$_.CreationDate.ToUniversalTime().Ticks} else {''}}},@{n='command';e={$_.Name + ' ' + $_.CommandLine}} | ConvertTo-Json -Compress"],
+  { encoding: "utf8", windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  return JSON.parse(json) as RunningProcess[];
+}
+
+/** before 가운데 ms 안에 끝나지 않은 것 — 모두 끝나면 바로 빈 목록. */
+export async function survivors(before: readonly RunningProcess[], ms: number = 15_000): Promise<RunningProcess[]> {
+  for (const deadline = Date.now() + ms; ; await new Promise((wake) => setTimeout(wake, 200))) {
+    if (!before.some(({ pid }) => alive(pid))) return [];
+    const now = runningProcesses();
+    const left = before.filter((old) => now.some(({ pid, created }) => pid === old.pid && created === old.created));
+    if (left.length === 0 || Date.now() >= deadline) return left;
+  }
 }
 
 export async function until(check: () => boolean | Promise<boolean>, what: string, ms: number = 30_000): Promise<void> {

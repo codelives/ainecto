@@ -8,7 +8,7 @@ import { SERVE_CONNECTED_PREFIX } from "../../src/core/agent/serve";
 import { readRestartBook } from "../../src/core/term/restartBook";
 import { replaceFile } from "../support/replaceFile";
 import { putRestartBook } from "../support/restartBookFile";
-import { alive, holderPid, LONG, ok, rig, ROOT, TSX, until, useWinRig, WINDOWS } from "./winRig";
+import { alive, holderPid, LONG, ok, rig, ROOT, runningProcesses, survivors, TSX, until, useWinRig, WINDOWS, type RunningProcess } from "./winRig";
 
 /**
  * 웹의 «모든 세션 다시 시작» — Windows 에서 눌러도 세션을 잃지 않는가. 진짜 CLI·바깥·holder·ConPTY 이고, 도우미는 제품이 띄우는 그대로 PC 연결 세션 «안»에서 떠서 그 세션을 닫는다.
@@ -98,6 +98,13 @@ async function outcome(id: string): Promise<Record<string, any>> {
   return result;
 }
 
+/** 그 pid 들의 지금 프로세스 — 나중에 {@link survivors} 로 정말 끝났는지 본다. */
+function running(pids: readonly number[]): RunningProcess[] {
+  const found = runningProcesses().filter(({ pid }) => pids.includes(pid));
+  expect(found.map(({ pid }) => pid).sort()).toEqual([...pids].sort());
+  return found;
+}
+
 /** 떨어졌을 때 원인을 CI 기록에서 바로 읽게 — 도우미·바깥·holder 의 끝 줄들(이름·단계·오류 코드뿐이다). */
 function trail(): string {
   return [inHome("agent.log"), inHome(".ainecto", "agent", "agent.log"), rig.paths.log, rig.paths.holderLog]
@@ -126,7 +133,7 @@ describe.runIf(WINDOWS)("Windows — 모든 세션 다시 시작", () => {
     await open("agy", "agy", "--dangerously-skip-permissions");
     await connectPc(true);
     const before = await sessions();
-    const old = [holderPid()!, ...before.map((session) => session.pid), ...["claude", "codex", "agy"].map((name) => runs(name)[0]!.pid)];
+    const old = running([holderPid()!, ...before.map((session) => session.pid), ...["claude", "codex", "agy"].map((name) => runs(name)[0]!.pid)]);
     // 다시 열 때 이 도구만 뜨지 않는다.
     writeFileSync(bin("codex.cmd"), "@exit /b 1\r\n");
 
@@ -136,7 +143,7 @@ describe.runIf(WINDOWS)("Windows — 모든 세션 다시 시작", () => {
     expect(result.attention).toEqual([{ name: "claude", what: "list" }, { name: "codex", what: "failed" }, { name: "agy", what: "list" }]);
     expect(await names()).toEqual(["agy", "ainecto-pc", "claude", "shell"]);
     // 옛 프로그램은 하나도 남지 않는다 — 남으면 한 대화를 둘이 쓴다.
-    await until(() => !old.some(alive), `old processes gone: ${old.filter(alive).join(",")}`);
+    expect(await survivors(old)).toEqual([]);
     expect(alive(holderPid()!)).toBe(true);
     for (const { name, cwd } of await sessions()) expect(cwd, name).toBe(before.find((session) => session.name === name)!.cwd);
     expect(runs("claude").slice(1)).toMatchObject([{ cwd: inHome("claude"), args: ["--resume", "--permission-mode", "plan"] }]);
@@ -197,11 +204,13 @@ class Claude { static int Main(string[] words) {
     await open("work");
     await connectPc(true);
     const old = holderPid()!;
+    const holder = running([old]);
     expect(await ask({ action: "restart-result" })).toEqual({ state: "none" });
     expect(await names()).toEqual(["ainecto-pc", "work"]);
     expect(holderPid()).toBe(old);
     await ok("term", "kill", "work");
-    await until(async () => (await readRestartBook(rig.paths.restart))?.phase === "done" && !alive(old), "switched by itself", LONG);
+    await until(async () => (await readRestartBook(rig.paths.restart))?.phase === "done", "switched by itself", LONG);
+    expect(await survivors(holder)).toEqual([]);
     await until(async () => (await names()).includes("ainecto-pc"), "the PC connection is back");
     expect(await names()).toEqual(["ainecto-pc"]);
     expect(holderPid()).not.toBe(old);
@@ -246,7 +255,8 @@ describe.runIf(WINDOWS && CANDIDATE !== undefined)("Windows — 게시된 0.27.0
     await connectPc(false);
     const holderVersion = (): string => (JSON.parse(readFileSync(rig.paths.holderInfo, "utf8")) as { version: string }).version;
     expect(holderVersion()).toBe("0.27.0");
-    const [old, before] = [holderPid()!, await sessions()];
+    const before = await sessions();
+    const old = running([holderPid()!, ...before.map((session) => session.pid), runs("claude")[0]!.pid]);
 
     const id = randomUUID();
     await putRestartBook(rig.paths, { id, phase: "requested", sessions: [] });
@@ -256,7 +266,7 @@ describe.runIf(WINDOWS && CANDIDATE !== undefined)("Windows — 게시된 0.27.0
     const book = (await readRestartBook(rig.paths.restart))!;
     expect(book.sessions.map(({ name, tool, result }) => ({ name, tool, as: result && "as" in result ? result.as : result?.failed }))).toEqual([{ name: "shell", as: "shell" }, { name: "claude", tool: true, as: "shell" }]);
     expect(holderVersion()).toBe(version);
-    expect([old, ...before.map((session) => session.pid)].filter(alive)).toEqual([]);
+    expect(await survivors(old)).toEqual([]);
     expect(await names()).toEqual(["ainecto-pc", "claude", "shell"]);
     for (const { name, cwd } of await sessions()) expect(cwd, name).toBe(before.find((session) => session.name === name)!.cwd);
   }, LONG * 3);
